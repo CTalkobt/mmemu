@@ -1575,15 +1575,27 @@ sdk-cpp:
 	@echo "Documentation:"
 	@echo "  sdk/cpp/README.md (see sdk/cpp/CMakeLists.txt for build config)"
 
+# The docs are GitHub-flavoured Markdown: lists start straight after a
+# paragraph line with no blank line between. Pandoc's own "markdown" reader
+# needs that blank line, so it folded those lists into run-on paragraphs.
+# gfm reads them as GitHub does; -tex_math_dollars keeps "$FF22 .. $2000" literal.
+MAN_FROM = gfm-tex_math_dollars
+
 man:
 	mkdir -p $(MANDIR)
 	@echo "Generating man pages from documentation..."
 	@for f in doc/README-*.md; do \
 		base=$$(basename $$f .md | sed 's/README-//' | tr '[:upper:]' '[:lower:]'); \
-		pandoc -s -f markdown-tex_math_dollars -t man $$f -o $(MANDIR)/mmemu-$$base.7; \
+		pandoc -s -f $(MAN_FROM) -t man -M title=mmemu-$$base -M section=7 \
+			-M "footer=mmemu $(VERSION)" $$f -o $(MANDIR)/mmemu-$$base.7; \
+		tools/man-see-also.sh $$f mmemu-$$base >> $(MANDIR)/mmemu-$$base.7; \
 	done
-	@pandoc -s -f markdown-tex_math_dollars -t man doc/iec.md -o $(MANDIR)/mmemu-iec.7
-	@pandoc -s -f markdown-tex_math_dollars -t man README.md -o $(MANDIR)/mmemu.1
+	@pandoc -s -f $(MAN_FROM) -t man -M title=mmemu-iec -M section=7 \
+		-M "footer=mmemu $(VERSION)" doc/iec.md -o $(MANDIR)/mmemu-iec.7
+	@tools/man-see-also.sh doc/iec.md mmemu-iec >> $(MANDIR)/mmemu-iec.7
+	@pandoc -s -f $(MAN_FROM) -t man -M title=mmemu -M section=1 \
+		-M "footer=mmemu $(VERSION)" README.md -o $(MANDIR)/mmemu.1
+	@tools/man-see-also.sh README.md mmemu >> $(MANDIR)/mmemu.1
 
 clean:
 	rm -rf $(BINDIR) $(LIBDIR) $(ILIBDIR) $(MANDIR) $(COVDIR) sdk/cpp/build
