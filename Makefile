@@ -1590,9 +1590,9 @@ man:
 			-M "footer=mmemu $(VERSION)" $$f -o $(MANDIR)/mmemu-$$base.7; \
 		tools/man-see-also.sh $$f mmemu-$$base >> $(MANDIR)/mmemu-$$base.7; \
 	done
-	@pandoc -s -f $(MAN_FROM) -t man -M title=mmemu-iec -M section=7 \
-		-M "footer=mmemu $(VERSION)" doc/iec.md -o $(MANDIR)/mmemu-iec.7
-	@tools/man-see-also.sh doc/iec.md mmemu-iec >> $(MANDIR)/mmemu-iec.7
+	@pandoc -s -f $(MAN_FROM) -t man -M title=mmemu-iec-protocol -M section=7 \
+		-M "footer=mmemu $(VERSION)" doc/iec.md -o $(MANDIR)/mmemu-iec-protocol.7
+	@tools/man-see-also.sh doc/iec.md mmemu-iec-protocol >> $(MANDIR)/mmemu-iec-protocol.7
 	@pandoc -s -f $(MAN_FROM) -t man -M title=mmemu -M section=1 \
 		-M "footer=mmemu $(VERSION)" README.md -o $(MANDIR)/mmemu.1
 	@tools/man-see-also.sh README.md mmemu >> $(MANDIR)/mmemu.1

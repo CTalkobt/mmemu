@@ -26,7 +26,7 @@ page_for() {
             echo "mmemu-$(echo "$base" | tr '[:upper:]' '[:lower:]')"
             ;;
         iec.md)
-            echo mmemu-iec
+            echo mmemu-iec-protocol
             ;;
     esac
 }
