@@ -20,12 +20,16 @@ struct HyperFixture {
     }
 };
 
-TEST_CASE(hypervisor_regs_user_read_returns_ff) {
+TEST_CASE(hypervisor_regs_user_read_returns_00) {
     HyperFixture f;
-    // In user mode, reads to $D640-$D67F return $FF
-    uint8_t val = 0;
+    // In user mode $D640-$D67F are not decoded (gs4510.vhdl) and read $00,
+    // as a real MEGA65 reads $D67D (cc45 #951)
+    uint8_t val = 0xAA;
     f.regs.ioRead(nullptr, 0xD640, &val);
-    ASSERT_EQ((int)val, 0xFF);
+    ASSERT_EQ((int)val, 0x00);
+    val = 0xAA;
+    f.regs.ioRead(nullptr, 0xD67D, &val);
+    ASSERT_EQ((int)val, 0x00);
 }
 
 TEST_CASE(hypervisor_regs_hyper_mode_read_write) {
@@ -148,10 +152,10 @@ TEST_CASE(hdos_unhandled_trap_returns_false) {
 
 TEST_CASE(hypervisor_dma_state_user_mode_read) {
     HyperFixture f;
-    // In user mode, reads to DMA state registers return $FF
-    uint8_t val = 0;
+    // In user mode, reads to DMA state registers return $00
+    uint8_t val = 0xAA;
     ASSERT(f.regs.ioRead(nullptr, 0xD653, &val));
-    ASSERT_EQ((int)val, 0xFF);
+    ASSERT_EQ((int)val, 0x00);
 }
 
 TEST_CASE(hypervisor_dma_srcmb_register) {

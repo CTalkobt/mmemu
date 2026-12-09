@@ -9,6 +9,7 @@
 #include "libcore/main/core_registry.h"
 #include "cpu45gs02.h"
 #include "plugins/devices/sdcard/main/sdcard.h"
+#include "plugins/devices/mega65_hypervisor/main/hypervisor_regs.h"
 #include "plugins/devices/f018b_dma/main/f018b_dma.h"
 #include "plugins/devices/map_mmu/main/c64_bank_controller.h"
 #include "plugins/devices/map_mmu/main/key_register.h"
@@ -875,6 +876,13 @@ TEST_CASE(mega65_hyppo_boot_to_ready) {
         }
     }
     ASSERT(found);
+    // HYPPO write-protects the ROM's RAM through $D67D before starting it
+    auto* hv = dynamic_cast<HypervisorRegs*>(desc->ioRegistry->findHandler("HypervisorRegs"));
+    ASSERT(hv != nullptr);
+    ASSERT(hv->romWriteProtected());
+    uint8_t before = phys->peek8(0x2A000);
+    phys->write8(0x2A000, (uint8_t)~before);
+    ASSERT_EQ((int)phys->peek8(0x2A000), (int)before);
     delete desc;
 }
 

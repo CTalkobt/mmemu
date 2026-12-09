@@ -7,6 +7,42 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: the keyboard scanner, virtual keys, $D67D and the buffered UARTs, as the VHDL has them
+
+Checked against mega65-core's VHDL and cc45's runs on a real MEGA65.
+
+- **Typing events come from the hardware's tables.** `$D610`/`$D619` codes
+  are now generated from `matrix_to_ascii.vhdl` instead of a hand-made
+  list. Before, F1-F8 gave C64 PETSCII codes at `$D610` and the cursor keys
+  had no ASCII code; now F1-F14 are `$F1-$FE`, RUN/STOP is `$03`, the cursor
+  keys are `$11`/`$1D`/`$91`/`$9D`, and an event with no ASCII code reads
+  `$FF`. The table follows the modifiers held in the matrix (MEGA, ALT,
+  SHIFT or cursor UP/LEFT, CTRL, CAPS LOCK). CAPS LOCK now locks.
+- **The queue behaves as the hardware's:**
+  - it is five events deep, and an empty one reads `$00` at `$D610` and
+    `$FF` at `$D619`;
+  - writing `$D60A` bit 7 = 0 keeps it empty until bit 7 = 1;
+  - `$D611` bit 7 turns the modifiers off;
+  - `$D60F` shows cursor LEFT/UP.
+- **Virtual keys `$D615`-`$D617`**: a key number holds that key in the
+  matrix and through the scanner, as cc45's headless key tests use them.
+  `$7F` releases the key; `$52`/`$72` are RESTORE.
+- **The C65 key row** (NO SCROLL, TAB, ALT, HELP, F9, F11, F13, ESC) is in
+  the keyboard matrix. ESC is key 71; key 57 is the left arrow. F2, F4 and
+  the other even F-keys are SHIFT with the odd one. PC F2 is the MEGA65's
+  ALT; PC Alt is still MEGA.
+- **`$D67D`**, the hypervisor feature enables, is stored and read back in
+  the hypervisor. Bit 2 write-protects `$20000-$3FFFF` against everything
+  but the hypervisor; HYPPO sets it before starting the ROM. A program now
+  reads `$D640-$D67F` as `$00`, not `$FF`.
+- **Buffered UARTs at `$D0E0`-`$D0EF`** (`buffereduart.vhdl`): eight UARTs,
+  each with 256-byte rings, a bit-rate divisor and loopback mode.
+  `serial uart<N>:<spec>` wires one to a link.
+- A reset keeps RAM, as on the hardware; a test checks it.
+- 15 new tests (`test_mega65_io_accuracy.cpp`), including BASIC 65 reading
+  typed keys after a HYPPO boot. The boot test also checks that HYPPO
+  write-protects the ROM.
+
 ### Each device lives in one plugin; plugins link the ones they use (#395)
 
 - **No more duplicate copies.** 61 CPU and device sources were compiled

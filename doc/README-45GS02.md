@@ -152,9 +152,10 @@ In hypervisor mode, these registers provide read/write access to the saved user-
 | $0E-$0F | MAPMB | Saved MAP megabyte enables |
 | $10-$11 | PORT00/01 | Saved CPU port registers |
 | $12 | VICMODE | Saved VIC mode |
+| $3D | FEATURES | Hypervisor feature enables: bit 1 JMP32EN, bit 2 ROMPROT (write-protect $20000-$3FFFF outside the hypervisor), 3-7 stored only |
 | $3F | ENTEREXIT | Write exits hypervisor mode |
 
-In user mode, reads return $FF.
+In user mode, reads return $00: the registers are decoded only in the hypervisor (gs4510.vhdl), and a real MEGA65 reads $D67D as $00 from a program.
 
 ---
 

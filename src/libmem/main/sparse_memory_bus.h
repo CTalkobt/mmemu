@@ -2,6 +2,7 @@
 
 #include "ibus.h"
 #include "util/circular_buffer.h"
+#include <functional>
 #include <unordered_map>
 #include <vector>
 #include <string>
@@ -55,11 +56,22 @@ public:
 
     bool isHaltRequested() override;
 
+    /**
+     * Drop writes to [lo, hi] while `active` returns true (the MEGA65's ROM
+     * write protection of $20000-$3FFFF). Reads are not affected.
+     */
+    void setWriteProtect(uint32_t lo, uint32_t hi, std::function<bool()> active) {
+        m_wpLo = lo; m_wpHi = hi; m_wpActive = std::move(active);
+    }
+
 private:
     std::string m_name;
     BusConfig   m_config;
     uint32_t    m_addrMask;
     uint32_t    m_pageBits;  // log2(page size) = 12 (4 KB)
+
+    uint32_t    m_wpLo = 1, m_wpHi = 0;  // write-protected range (empty)
+    std::function<bool()> m_wpActive;
 
     std::unordered_map<uint32_t, uint8_t*> m_pages;  // pageAddr -> page data
     std::vector<SparseRegion>                m_regions;

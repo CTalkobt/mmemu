@@ -1,4 +1,5 @@
 #include "mega65_io_stub.h"
+#include "mega65_key_tables.h"
 #include "include/util/logging.h"
 #include <cstring>
 
@@ -16,7 +17,12 @@ void Mega65IoStub::reset() {
     std::memset(m_regs, 0, sizeof(m_regs));
     std::memset(m_colorRam, 0, sizeof(m_colorRam));
     m_keyQueue.clear();
-    m_currentMods = 0;
+    m_queueHeldEmpty = false;
+    m_disableMods = false;
+    for (int i = 0; i < 3; i++) {
+        if (m_virtKey[i] < M65_KEY_COUNT && m_kbd.virtualKey) m_kbd.virtualKey(m_virtKey[i], false);
+        m_virtKey[i] = 0x7F;
+    }
 
     // $D600: UART/VDC status — bit 7 = READY (data available / transmit ready)
     m_regs[0x00] = 0x80;
@@ -45,7 +51,18 @@ void Mega65IoStub::reset() {
 }
 
 void Mega65IoStub::pushKey(uint8_t ascii, uint8_t petscii, uint8_t mods) {
-    m_keyQueue.push_back({ascii, petscii, mods});
+    // Held empty ($D60A.7 = 0) or full: the event is lost, as in iomapper.vhdl
+    if (m_queueHeldEmpty || m_keyQueue.size() >= KEY_QUEUE_DEPTH) return;
+    m_keyQueue.push_back({ascii ? ascii : (uint8_t)0xFF, petscii, (uint8_t)(mods & 0x7F)});
+}
+
+void Mega65IoStub::typeKey(int keyNum) {
+    uint8_t mods = m_kbd.modifiers ? m_kbd.modifiers() : 0;
+    bool upLeft  = m_kbd.cursorLeftUp ? (m_kbd.cursorLeftUp() & 3) != 0 : false;
+    Mega65TypingCode tc = mega65TypingCode(keyNum, mods, upLeft, m_disableMods);
+    if (!tc.valid) return;
+    ioLog()->debug("key {} -> ascii=${:02X} petscii=${:02X} mods=${:02X}", keyNum, tc.ascii, tc.petscii, mods);
+    pushKey(tc.ascii, tc.petscii, mods);
 }
 
 bool Mega65IoStub::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
@@ -71,40 +88,45 @@ bool Mega65IoStub::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
 
         // --- Keyboard buffer registers ---
 
-        // $D60A: bit 7 = queue non-empty, bits 6-0 = modifier state at event
+        // $D60A: bit 7 = an event is presented, bits 6-0 = its modifiers
         if (addr == 0xD60A) {
-            if (!m_keyQueue.empty()) {
-                *val = 0x80 | (m_keyQueue.front().mods & 0x7F);
-            } else {
-                *val = 0x00;
-            }
+            *val = m_keyQueue.empty() ? 0x00 : (uint8_t)(0x80 | m_keyQueue.front().mods);
             return true;
         }
 
-        // $D610: ASCII key at top of queue (0 if empty)
-        // NOTE: Some keys (cursor keys, function keys) have ascii=0 but petscii!=0.
-        // Return petscii if ascii is 0 to avoid false "queue empty" indication.
+        // $D60F: cursor LEFT (bit 0) / UP (bit 1) held; bit 5 = real hardware
+        // (0 here, as in xemu); bits 6-7 as written
+        if (addr == 0xD60F) {
+            uint8_t lu = m_kbd.cursorLeftUp ? (uint8_t)(m_kbd.cursorLeftUp() & 3) : 0;
+            *val = (uint8_t)((m_regs[0x0F] & 0xC0) | lu);
+            return true;
+        }
+
+        // $D610: ASCII key at top of queue ($00 if empty)
         if (addr == 0xD610) {
-            if (m_keyQueue.empty()) {
-                *val = 0x00;
-            } else {
-                const auto& front = m_keyQueue.front();
-                *val = front.ascii ? front.ascii : front.petscii;
-                ioLog()->debug("$D610 read: key ascii=${:02X} petscii=${:02X} -> ${:02X}",
-                               front.ascii, front.petscii, *val);
-            }
+            *val = m_keyQueue.empty() ? 0x00 : m_keyQueue.front().ascii;
+            if (!m_keyQueue.empty())
+                ioLog()->debug("$D610 read: ascii=${:02X} petscii=${:02X}",
+                               m_keyQueue.front().ascii, m_keyQueue.front().petscii);
             return true;
         }
 
-        // $D611: Current modifier key state (immediate, not buffered)
+        // $D611: modifier keys now (bits 0-6), bit 7 = modifiers disabled
         if (addr == 0xD611) {
-            *val = m_currentMods;
+            uint8_t mods = m_kbd.modifiers ? (uint8_t)(m_kbd.modifiers() & 0x7F) : 0;
+            *val = (uint8_t)(mods | (m_disableMods ? 0x80 : 0x00));
             return true;
         }
 
-        // $D619: PETSCII key at top of queue (0 if empty)
+        // $D615-$D617: virtual keys, read back as written
+        if (addr >= 0xD615 && addr <= 0xD617) {
+            *val = m_virtKey[addr - 0xD615];
+            return true;
+        }
+
+        // $D619: PETSCII key at top of queue ($FF if empty)
         if (addr == 0xD619) {
-            *val = m_keyQueue.empty() ? 0x00 : m_keyQueue.front().petscii;
+            *val = m_keyQueue.empty() ? 0xFF : m_keyQueue.front().petscii;
             return true;
         }
 
@@ -132,21 +154,38 @@ bool Mega65IoStub::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
         if (addr >= 0xD640 && addr <= 0xD67F) return false;
         if (addr >= 0xD680 && addr <= 0xD693) return false;
 
-        // $D60A: writing 0 to bit 7 flushes the keyboard queue
+        // $D60A: bit 7 = 0 empties the queue and keeps it empty until a
+        // write with bit 7 = 1 (key_queue_flush is a level in c65uart.vhdl)
         if (addr == 0xD60A) {
-            if (!(val & 0x80)) flushKeyQueue();
+            m_queueHeldEmpty = !(val & 0x80);
+            if (m_queueHeldEmpty) flushKeyQueue();
             return true;
         }
 
-        // $D610: write clears top of queue (advance to next event)
-        if (addr == 0xD610) {
-            if (!m_keyQueue.empty()) m_keyQueue.erase(m_keyQueue.begin());
+        // $D610 / $D619: a write moves on to the next event
+        if (addr == 0xD610 || addr == 0xD619) {
+            if (!m_keyQueue.empty()) m_keyQueue.pop_front();
             return true;
         }
 
-        // $D619: write also clears top of queue (same event)
-        if (addr == 0xD619) {
-            if (!m_keyQueue.empty()) m_keyQueue.erase(m_keyQueue.begin());
+        // $D611: bit 7 disables the modifiers' table selection
+        if (addr == 0xD611) {
+            m_disableMods = (val & 0x80) != 0;
+            m_regs[0x11] = val;
+            return true;
+        }
+
+        // $D615-$D617: hold the key with this number ($7F or any number past
+        // the 72 keys: none). Bit 7 is the on-screen keyboard's (stored only).
+        if (addr >= 0xD615 && addr <= 0xD617) {
+            int slot = (int)(addr - 0xD615);
+            uint8_t oldKey = m_virtKey[slot] & 0x7F;
+            uint8_t newKey = val & 0x7F;
+            m_virtKey[slot] = val;
+            if (oldKey != newKey && m_kbd.virtualKey) {
+                if (oldKey < M65_KEY_COUNT || oldKey == 0x52 || oldKey == 0x72) m_kbd.virtualKey(oldKey, false);
+                if (newKey < M65_KEY_COUNT || newKey == 0x52 || newKey == 0x72) m_kbd.virtualKey(newKey, true);
+            }
             return true;
         }
 

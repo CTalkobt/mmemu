@@ -8,8 +8,12 @@
 /**
  * MEGA65 Hypervisor Virtualisation Control Registers ($D640-$D67F).
  *
- * In user mode: writes to $D640-$D67F trigger SYSCALL traps.
+ * In user mode: writes to $D640-$D67F trigger SYSCALL traps; reads give $00
+ * (the registers are decoded only in hypervisor mode, gs4510.vhdl; a real
+ * MEGA65 reads $D67D as $00 from a program).
  * In hypervisor mode: these are read/write registers for saved CPU state.
+ * $D67D holds the hypervisor feature enables (bit 1 JMP32EN, bit 2 ROMPROT:
+ * write-protect $20000-$3FFFF outside the hypervisor, ...).
  * Writing to $D67F (ENTEREXIT) exits hypervisor mode.
  *
  * Call intercepts: before HYPPO sees a user-mode trap, the machine's call
@@ -30,7 +34,7 @@ public:
 
     bool ioRead(IBus* bus, uint32_t addr, uint8_t* val) override;
     bool ioWrite(IBus* bus, uint32_t addr, uint8_t val) override;
-    void reset() override {}
+    void reset() override { m_features = FEATURES_RESET; }
     void tick(uint64_t) override {}
 
     std::vector<std::string> deviceAliases() const override { return {"MEGA65_HYPERVISOR", "M45_HYPERVISOR"}; }
@@ -44,8 +48,17 @@ public:
     using CallInterceptFn = std::function<bool(uint8_t trap, uint8_t function)>;
     void setCallIntercept(CallInterceptFn fn) { m_callIntercept = std::move(fn); }
 
+    /** $D67D as last written in the hypervisor. */
+    uint8_t features() const { return m_features; }
+    /** $D67D.2 ROMPROT: writes to $20000-$3FFFF are dropped outside the hypervisor. */
+    bool romWriteProtected() const { return (m_features & 0x04) != 0; }
+
 private:
+    // gs4510.vhdl: flat32_enabled = '1', rom_writeprotect = '0' at power-on
+    static constexpr uint8_t FEATURES_RESET = 0x02;
+
     MOS45GS02* m_cpu;
+    uint8_t m_features = FEATURES_RESET;
     std::string m_name = "HypervisorRegs";
     CallInterceptFn m_callIntercept;
 };

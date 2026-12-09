@@ -127,25 +127,24 @@ mmsim is presumed wrong when it disagrees with a reference. Fix mmsim to match; 
 ### MEGA65 facts (from cc45, verified on xemu and/or hardware)
 
 - **Boot**: through HYPPO (`roms/mega65/HICKUP.M65` + SD image), as xemu does: reset = trap $40, flash-utility stub at $50000, exit only via `STA $D67F`. No PC-address hacks for hypervisor entry/exit. Hypervisor entry: E=1, SP=$BEFF, B=$BF.
-- **User-mode writes to $D640-$D67F** trap into the hypervisor (trap = offset). cc45's `rom_ram.h` uses the $D641 trap to lift ROM write protection.
-- **$D67D**: bit 1 enables the 45GS02 opcodes, bit 2 write-protects the ROM area ($20000-$3FFFF). Reads $00 on a real MEGA65.
+- **User-mode writes to $D640-$D67F** trap into the hypervisor (trap = offset); user-mode reads give $00 (decoded only in the hypervisor). cc45's `rom_ram.h` uses HYPPO's traps to lift ROM write protection.
+- **$D67D** (hypervisor feature enables, gs4510.vhdl): bit 1 JMP32EN (32-bit JMP/JSR after a CLD CLD prefix), bit 2 ROMPROT (write-protect $20000-$3FFFF outside the hypervisor, CPU and DMA). HYPPO writes $6B at reset and sets bit 2 before it starts the ROM. Reads $00 from a program on a real MEGA65.
 - **C65 bank 0 $C000-$CFFF** reads as ROM when $D030 bit 5 (ROMC) is set; writes go to the RAM underneath. cc45's crt0 maps it out (stack top $CFFF).
-- **Keyboard**: typed keys wait in the hardware queue at **$D610** (ASCII; write to dequeue), $D619 PETSCII, $D60A modifiers (write bit 7 = 0 flushes), $D611 current modifiers. $D610 codes come from the VHDL's matrix-to-ASCII tables: PETSCII-compatible cursor/RETURN/DEL/HOME, **F1-F14 = $F1-$FE**, RUN/STOP = 3, letters as ASCII. The C65 KERNAL does not copy keys into its buffer ($02B0/$00D0); GETIN reads $D610.
-- **Virtual keys $D615/$D616/$D617**: write a C65 scan code (row*8+column) to hold a key; $7F releases. The key goes through the scanner into $D610 and the matrix, exactly like typing. cc45's headless key tests use this.
+- **Keyboard scanner** (c65uart.vhdl, matrix_to_ascii.vhdl, iomapper.vhdl): typed keys wait at **$D610** (ASCII, $00 empty; write = next), $D619 PETSCII ($FF empty), $D60A bit 7 waiting + its modifiers (writing bit 7 = 0 holds the queue empty until bit 7 = 1), $D611 modifiers now (bit 7 r/w disables them). Five events deep. Codes from the VHDL tables: **F1-F14 = $F1-$FE**, RUN/STOP = 3, letters ASCII, no-ASCII events = $FF. The C65 KERNAL does not copy keys into its buffer ($02B0/$00D0); GETIN reads $D610.
+- **Virtual keys $D615/$D616/$D617**: write a key number (CIA line*8+bit, 0-71; the C65 row is 64-71) to hold a key; $7F releases; $52/$72 are RESTORE. cc45's headless key tests use this. On hardware held keys repeat and are debounced (cc45 #956).
 - **VIC-IV hot registers** ($D05D.7): a write to $D011/$D016/$D018/$D031 re-derives line step, char count, screen pointer ($D060-$D063, back to $0800) and colour pointer. Programs must set $D060 after such writes.
 - **KERNAL IRQ** is the raster IRQ at line 255 only; a $D011 write with bit 7 set (compare ≥ 256) stops it.
-- **Paddles** $D620-$D623; **model ID** $D629; FPGA date/ID $D630-$D635; buffered UART at **$D0E0** (cc45 `serial.h`).
-- **Real hardware vs xemu**: RAM is not zero at power-on; PHP pushes bit 5 as 1 (and E=1 per the VHDL; xemu pushes the real E); the raster's frame, the hardware divider's rounding and the audio DMA's `sample_valid` bit differ.
+- **Buffered UARTs** at **$D0E0-$D0EF** (buffereduart.vhdl, C65/MEGA65 I/O only): 8 UARTs, 256-byte rings, no IRQ (the VHDL never raises it). cc45's `serial.h` uses them.
+- **Paddles** $D620-$D623; **model ID** $D629; FPGA date/ID $D630-$D635.
+- **Real hardware vs xemu**: RAM survives a reset (a program sees what an earlier one left; xemu clears it); PHP pushes bit 5 as 1 (E=1 per the VHDL; xemu pushes the real E); `$D67D` reads $00; the raster's frame, the hardware divider's rounding and the audio DMA's `sample_valid` bit differ.
 - **SD card**: the hypervisor reads its configuration from card sector 1; the MEGA65 mounts only unfragmented D81s.
 
-### Known MEGA65 gaps in mmsim (2026-12-09 audit)
+### Known MEGA65 gaps in mmsim
 
-- $D615-$D617 virtual keys are not implemented.
-- $D610 codes are invented in `machine_mega65.cpp` (`mega65KeyCode`) instead of the VHDL matrix tables: F-keys give C64 PETSCII $85-$8C, cursor keys give ASCII 0 (and $D610 falls back to PETSCII).
-- $D611 writes (disable the modifier selector) are ignored.
-- $D67D is not implemented: no ROM write protection, no opcode enable bit.
-- No buffered UART at $D0E0.
-- RAM is zero at boot (like xemu, unlike hardware).
+- Keyboard: no key repeat or debounce (one event per press, like xemu); no $D613/$D614 matrix peek.
+- $D67D: JMP32EN's 32-bit JMP/JSR and bits 3-7 are stored only.
+- Buffered UART timing counts each tick cycle as a 40.5 MHz clock.
+- Not yet checked against the VHDL: the hardware divider's rounding, the raster's frame, audio DMA `sample_valid`.
 
 ---
 
@@ -172,5 +171,5 @@ Run from the repository directory: copies under `~/.local/share/mmsim/machines/`
 
 - Build clean; 1919/1919 unit tests, MCP, GDB (8085, SM83) and Game Boy test-ROM suites pass.
 - Recent work: #395 one device per plugin; #391 GUI machine switching, `SampleQueue`; CoCo NitrOS-9 / DriveWire 4 (#356); Model 100 REXCPM, RAMPAC, TPDD2, Disk/Video Interface (#358); Alice 32/90 (#357); TRS-80 DOSes (#372).
-- Open: leftovers #355 (CoCo 1/2, Dragon), #356 (CoCo 3/6309), #358 (Model 100), #372 (TRS-80); new machines #397-#410 (8-bit consoles), #413 (LOBO Max-80). The MEGA65 gaps above have no issue yet.
+- Open: leftovers #355 (CoCo 1/2, Dragon), #356 (CoCo 3/6309), #358 (Model 100), #372 (TRS-80); new machines #397-#410 (8-bit consoles), #413 (LOBO Max-80).
 - No GitHub release has been published yet.

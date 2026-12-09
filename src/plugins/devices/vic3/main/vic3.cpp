@@ -114,8 +114,10 @@ bool VIC3::ioRead(IBus* bus, uint32_t addr, uint8_t* val) {
         return true;
     }
 
-    // $D0A0-$D0FF: mirrors or unused ($D080-$D09F reserved for F011 FDC)
+    // $D0A0-$D0FF: mirrors or unused ($D080-$D09F reserved for F011 FDC).
+    // Unlocked, $D0E0-$D0EF are the MEGA65's buffered UARTs (iomapper.vhdl)
     if (offset >= 0x00A0 && offset <= 0x00FF) {
+        if (!m_locked && offset >= 0x00E0 && offset <= 0x00EF) return false;
         *val = 0xFF;
         return true;
     }
@@ -193,6 +195,7 @@ bool VIC3::ioWrite(IBus* bus, uint32_t addr, uint8_t val) {
     }
 
     // $D0A0-$D0FF: mirrors or unused ($D080-$D09F reserved for F011 FDC)
+    if (!m_locked && offset >= 0x00E0 && offset <= 0x00EF) return false; // buffered UARTs
     if (offset >= 0x00A0 && offset <= 0x00FF) {
         return true; // Ignore
     }

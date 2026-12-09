@@ -65,8 +65,10 @@ The MEGA65 includes a privileged hypervisor mode implemented in the 45GS02 CPU:
 - **HYPPO ROM** (`HICKUP.M65`, 16KB) is loaded at `$8000-$BFFF` in hypervisor mode.
 - On reset, the CPU enters hypervisor at `$8100` (rather than reading the standard reset vector).
 - **SYSCALL traps** ($D640-$D67F): user-mode writes trigger hypervisor entry at computed trap addresses.
-- **Virtualisation control registers** ($D640-$D67F): in hypervisor mode, these provide read/write access to saved CPU state.
+- **Virtualisation control registers** ($D640-$D67F): in hypervisor mode, these provide read/write access to saved CPU state. A program (user mode) reads them as `$00`: `gs4510.vhdl` decodes them only in the hypervisor.
+- **`$D67D`**, the hypervisor feature enables: bit 2 (ROMPROT) write-protects `$20000-$3FFFF` for everything but the hypervisor, CPU and DMA writes alike. HYPPO sets it before it starts the ROM; its `rom_writeenable` / `rom_writeprotect` traps clear and set it. Bit 1 (JMP32EN) is stored, but the CLD CLD prefix's 32-bit JMP/JSR it enables is not emulated; bits 3-7 (speed gate, forced speed, 4502 personality, IRQ/NMI deferral) are stored only.
 - Writing `$D67F` exits hypervisor mode and restores user-mode state.
+- **RAM over a reset**: a reset keeps RAM, as a real MEGA65 does (a program sees what an earlier one left); only the ROM image at `$20000` is restored.
 
 The machine factory searches for `HICKUP.M65` in the `hyppo` paths of `machines/mega65.json` (`roms/mega65/`, the current directory, `~/.local/share/mmsim/`); `importmega65` extracts it from an installed xemu. If not found, the machine falls back to the standard C64 reset vector.
 
@@ -105,7 +107,43 @@ See [README-45GS02.md](README-45GS02.md) for detailed hypervisor register maps.
 
 ---
 
-### 4.7 RS-232 cartridge and modem
+### 4.7 Keyboard
+
+A key goes into the keyboard matrix (the CIA scan sees the 64 C64 keys) and through the hardware scanner, which queues a typing event for BASIC 65 and programs. The codes are `matrix_to_ascii.vhdl`'s tables (`src/plugins/devices/mega65_io/main/mega65_key_tables.cpp`, generated from it).
+
+| Register | |
+|---|---|
+| `$D610` | ASCII code of the event at the head of the queue, `$00` if empty (write: next event). F1-F14 are `$F1-$FE`, RUN/STOP `$03`, letters ASCII; an event with no ASCII code reads `$FF` |
+| `$D619` | PETSCII code of the same event, `$FF` if empty (write: next event) |
+| `$D60A` | bit 7 an event is waiting, bits 0-6 its modifiers. Writing bit 7 = 0 empties the queue and keeps it empty until bit 7 = 1 is written |
+| `$D611` | modifiers held now: LSHIFT, RSHIFT, CTRL, MEGA, ALT, NO SCROLL, CAPS LOCK (bits 0-6); bit 7 (r/w) stops the modifiers choosing the table |
+| `$D60F` | bit 0 cursor LEFT, bit 1 cursor UP held; bit 5 = 0 (not real hardware) |
+| `$D615-$D617` | virtual keys: write a key number to hold that key, `$7F` to release; `$52` holds RESTORE, `$72` taps it. Read back as written |
+
+The queue holds five events (one presented, four waiting); more are lost. The table follows the modifiers: MEGA, then ALT, then SHIFT (or cursor UP/LEFT), then CTRL, then CAPS LOCK. CAPS LOCK locks; it makes letters upper case.
+
+Key numbers are CIA port A line × 8 + port B bit (A = 10, LSHIFT = 15, RSHIFT = 52, CTRL = 58, MEGA = 61, RUN/STOP = 63) and the C65 row: NO SCROLL 64, TAB 65, ALT 66, HELP 67, F9 68, F11 69, F13 70, ESC 71. Key 57 is the left arrow (`_`).
+
+PC keys: ESC → RUN/STOP, F1 → ESC, F2 → ALT, F3 → CAPS LOCK, F4 → NO SCROLL, F5-F8 → F1/F3/F5/F7, F9-F12 → F9-F12, Alt → MEGA; Shift with an F key gives the even one.
+
+Not emulated: the scanner's key repeat and debounce. On a real MEGA65 a key held (also through `$D615`) repeats; here each press gives one event, as in xemu (cc45 #956). `$D613/$D614` (matrix peek) are not implemented.
+
+### 4.8 Buffered UARTs
+
+Eight UARTs at `$D0E0-$D0EF` in the C65 and MEGA65 I/O personalities (`buffereduart.vhdl`; in C64 mode `$D0E0` is VIC-II space). Each has a 256-byte receive ring and a 256-byte send ring (255 bytes usable).
+
+| Register | |
+|---|---|
+| `$D0E0` | bits 0-3 the UART the others show (8-15 read `$FF`); bit 4 loopback (UART *i* receives what UART 7-*i* sends); bits 5-7 IRQ enables (stored) |
+| `$D0E1` | bit 6 RX empty, 5 TX empty, 4 RX full, 3 TX full; bits 0-2 per-UART IRQ enables (r/w) |
+| `$D0E2` | the received byte presented; write to take the next |
+| `$D0E3` | write a byte to send; reads the last byte written |
+| `$D0E4-$D0E6` | bit-rate divisor: a bit lasts divisor + 1 clocks of 40.5 MHz |
+| `$D0EC-$D0EF` | RX write, RX read, TX write, TX read pointers |
+
+The VHDL never raises the UARTs' interrupt, so neither does mmsim. Nothing is connected by default; `serial uart<N>:<spec>` wires UART *N* to a link (`serial uart0:tcp:6400`, `serial uart1:loopback`, `file:PATH`).
+
+### 4.9 RS-232 cartridge and modem
 The `rs232` expansion slot takes a SwiftLink or Turbo232 on the expansion port (`expansion rs232 swiftlink [DE00|DF00|D700]`). It is a 6551 on /NMI, ticking with the 1 MHz devices at any CPU speed. `serial modem` puts a Hayes modem behind it that dials the internet (`ATDT host[:port]`, PETSCII); see `doc/README-C64.md` §2.12.
 
 As on the hardware, `$DE00-$DFFF` are the cartridge's only while nothing else is mapped there:
@@ -114,4 +152,6 @@ As on the hardware, `$DE00-$DFFF` are the cartridge's only while nothing else is
 
 ## 5. Development Status in mmsim
 
-The MEGA65 implementation includes the **45GS02 CPU** with hypervisor support, **VIC-IV** video (VIC-II/III/IV modes, FCM, NCM), **F018B DMA**, **MAP MMU**, **Math Accelerator**, dual SID, dual CIA, and **HYPPO hypervisor ROM** loading. Integration testing and further peripheral work is ongoing.
+The MEGA65 implementation includes the **45GS02 CPU** with hypervisor support, **VIC-IV** video (VIC-II/III/IV modes, FCM, NCM), **F018B DMA**, **MAP MMU**, **Math Accelerator**, dual SID, dual CIA, the **hardware keyboard scanner** and virtual keys, **buffered UARTs**, and **HYPPO hypervisor ROM** loading. Integration testing and further peripheral work is ongoing.
+
+The keyboard registers, `$D67D` and the buffered UARTs were checked against mega65-core's VHDL (`c65uart.vhdl`, `matrix_to_ascii.vhdl`, `iomapper.vhdl`, `gs4510.vhdl`, `buffereduart.vhdl`) and cc45's hardware runs: `src/plugins/machines/mega65/test/test_mega65_io_accuracy.cpp`.

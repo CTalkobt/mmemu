@@ -1388,7 +1388,7 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
     } else if (cmd == "serial") {
         if (!m_ctx.machine) { m_output("No machine created.\n"); return; }
         std::string spec;
-        if (!(ss >> spec)) { m_output("Usage: serial <modem|loopback|tcp:PORT|none>\n"); return; }
+        if (!(ss >> spec)) { m_output("Usage: serial <modem|loopback|tcp:PORT|none|uartN:spec>\n"); return; }
         std::vector<IOHandler*> handlers;
         if (m_ctx.machine->ioRegistry) m_ctx.machine->ioRegistry->enumerate(handlers);
         bool done = false;
@@ -3590,7 +3590,7 @@ void CliInterpreter::printHelpCategory(const std::string& category) {
                  "  tape save <path>    - Write captured buffer to .tap file\n"
                  "  tape 2 <subcommand> - The same for a second recorder (TRS-80 Model I)\n"
                  "  serial <spec>       - RS-232 far end: modem (Hayes AT: ATDT host[:port] dials TCP), loopback,\n"
-                 "                        tcp:PORT (a TCP server), none\n"
+                 "                        tcp:PORT (a TCP server), none; MEGA65 buffered UART N: uartN:<spec>\n"
                  "  drivewire [...]     - The DriveWire server (CoCo): drives and virtual channels;\n"
                  "                        drivewire channel term tcp:6809 puts /Term on a TCP port\n"
                  "  sid load <path>     - Load a SID music file (C64)\n"

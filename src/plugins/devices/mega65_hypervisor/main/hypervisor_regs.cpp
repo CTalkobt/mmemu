@@ -6,9 +6,10 @@ bool HypervisorRegs::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
     if ((addr & ~(uint32_t)0x3F) != 0xD640) return false;
     uint8_t off = addr & 0x3F;
 
-    // In user mode: reads return $FF (registers not accessible)
+    // In user mode the hypervisor registers are not decoded (gs4510.vhdl
+    // reads them only with hypervisor_mode = 1): a real MEGA65 reads $00
     if (!m_cpu->isHypervisor()) {
-        *val = 0xFF;
+        *val = 0x00;
         return true;
     }
 
@@ -42,6 +43,9 @@ bool HypervisorRegs::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
         case 0x17: *val = ((h.dmaListAddr >> 16) & 0xFF);   break; // $D657 — DMA list addr (bits 23:16)
         case 0x18: *val = ((h.dmaListAddr >> 24) & 0x0F);   break; // $D658 — DMA list addr bits 27:24 (upper nibble only, 4 bits)
         case 0x19: *val = 0;  break; // $D659 — SD virtualization (not yet implemented)
+        // $D67D: NMI pending (7), IEC bus active (6, 0 here), force 4502 (5),
+        // force fast (4), speed gate (3), ROMPROT (2), JMP32EN (1), cartridge (0, 0 here)
+        case 0x3D: *val = (uint8_t)(m_features & 0xBE); break;
         default:   *val = 0; break;
     }
     return true;
@@ -122,6 +126,7 @@ bool HypervisorRegs::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
         case 0x19:  // $D659 — SD virtualization (not yet implemented)
             break;
 
+        case 0x3D: m_features = val; break; // $D67D — hypervisor feature enables
         case 0x3F: // $D67F — ENTEREXIT: exit hypervisor mode
             m_cpu->exitHypervisor();
             break;

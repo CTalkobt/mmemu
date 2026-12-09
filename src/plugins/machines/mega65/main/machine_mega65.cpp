@@ -22,6 +22,7 @@
 #include "plugins/devices/sdcard/main/f011.h"
 // #include "plugins/devices/mega65_rtc/main/mega65_rtc.h"  // DISABLED (issue #109)
 #include "plugins/devices/mega65_io/main/mega65_io_stub.h"
+#include "plugins/devices/buffered_uart/main/buffered_uart.h"
 #include <fstream>
 #include "plugins/devices/sid_pair/main/sid_pair.h"
 #include "plugins/devices/cia6526/main/cia6526.h"
@@ -46,174 +47,6 @@ static spdlog::logger* m65Log() {
 }
 
 using json = nlohmann::json;
-
-// ---------------------------------------------------------------------------
-// MEGA65 keyboard buffer: map key names to ASCII + PETSCII codes
-// ---------------------------------------------------------------------------
-
-// Modifier bit positions for $D60A/$D611
-static constexpr uint8_t MOD_LSHIFT = 0x01;
-static constexpr uint8_t MOD_RSHIFT = 0x02;
-static constexpr uint8_t MOD_CTRL   = 0x04;
-static constexpr uint8_t MOD_MEGA   = 0x08;
-static constexpr uint8_t MOD_ALT    = 0x10;
-static constexpr uint8_t MOD_NOSCRL = 0x20;
-static constexpr uint8_t MOD_CAPS   = 0x40;
-
-struct Mega65KeyCode {
-    uint8_t ascii;
-    uint8_t petscii;
-};
-
-/// Map a key name (uppercase, as from pressKeyByName) + current modifier
-/// state to ASCII and PETSCII codes.  Returns {0,0} if the key should not
-/// produce a buffer event (pure modifier keys, unknown keys).
-static Mega65KeyCode mega65KeyCode(const std::string& name, uint8_t mods) {
-    bool shifted = (mods & (MOD_LSHIFT | MOD_RSHIFT)) != 0;
-
-    // Letters: ASCII is case-sensitive; PETSCII unshifted = uppercase
-    if (name.size() == 1 && name[0] >= 'A' && name[0] <= 'Z') {
-        char ch = name[0];
-        uint8_t ascii   = shifted ? ch : (ch + 32); // A→a unshifted, A shifted
-        uint8_t petscii = shifted ? (uint8_t)(ch + 32) : (uint8_t)ch; // PETSCII: unshifted=upper
-        return {ascii, petscii};
-    }
-
-    // Digits
-    if (name.size() == 1 && name[0] >= '0' && name[0] <= '9') {
-        static const char shiftDigit[] = ")!\"#$%&'()"; // shifted 0-9 → )!"#$%&'()
-        uint8_t ch = (uint8_t)name[0];
-        if (shifted) {
-            uint8_t sc = (uint8_t)shiftDigit[ch - '0'];
-            return {sc, sc};
-        }
-        return {ch, ch};
-    }
-
-    // Function keys — user-specified PC→MEGA65 mapping:
-    // PC F5→MEGA65 F1 (PETSCII $85), PC F6→F3 ($86), PC F7→F5 ($87), PC F8→F7 ($88)
-    // PC F9→F9 ($89), PC F10→F11 ($8A), PC F11→F13 ($8B)
-    // Shifted versions: F2 ($89→no, per C64 convention: F2=$89, F4=$8A, etc.)
-    // MEGA65 PETSCII: F1=$85, F2=$89, F3=$86, F4=$8A, F5=$87, F6=$8B, F7=$88, F8=$8C
-    //                 F9=$85+8=$8D, F10=$8E, F11=$8F (extended)
-    if (name == "F1") {
-        // PC F5 maps here via wxKeyToVic20Name. MEGA65 F1/F2.
-        return {0, shifted ? (uint8_t)0x89 : (uint8_t)0x85};
-    }
-    if (name == "F3") {
-        return {0, shifted ? (uint8_t)0x8A : (uint8_t)0x86};
-    }
-    if (name == "F5") {
-        return {0, shifted ? (uint8_t)0x8B : (uint8_t)0x87};
-    }
-    if (name == "F7") {
-        return {0, shifted ? (uint8_t)0x8C : (uint8_t)0x88};
-    }
-
-    // Extended function keys (F9-F14, MEGA65-only)
-    if (name == "F9")  return {0, shifted ? (uint8_t)0x8E : (uint8_t)0x8D};
-    if (name == "F10") return {0, shifted ? (uint8_t)0x8E : (uint8_t)0x8D}; // alias
-    if (name == "F11") return {0, shifted ? (uint8_t)0x90 : (uint8_t)0x8F};
-    if (name == "F12") return {0, shifted ? (uint8_t)0x90 : (uint8_t)0x8F}; // alias
-    if (name == "F13") return {0, (uint8_t)0x8F};
-    if (name == "F14") return {0, (uint8_t)0x90};
-
-    // MEGA65-specific keys mapped from PC keyboard
-    // PC ESC → RUN/STOP (PETSCII $03)
-    if (name == "RUNSTOP" || name == "RUN_STOP")
-        return {0x1B, 0x03};
-
-    // MEGA65 ESC key (row 7, col 1 on matrix)
-    if (name == "ESC")
-        return {0x1B, 0x1B};
-
-    // Standard keys
-    if (name == "RETURN" || name == "ENTER")
-        return {0x0D, 0x0D};
-    if (name == "SPACE")
-        return {0x20, 0x20};
-    if (name == "DEL" || name == "BACKSPACE" || name == "DELETE")
-        return {0x14, 0x14}; // PETSCII DEL
-    if (name == "HOME")
-        return {0x13, shifted ? (uint8_t)0x93 : (uint8_t)0x13};
-    if (name == "TAB")
-        return {0x09, 0x09};
-
-    // Cursor keys (PETSCII codes)
-    if (name == "UP")
-        return {0, 0x91};
-    if (name == "DOWN")
-        return {0, 0x11};
-    if (name == "LEFT")
-        return {0, 0x9D};
-    if (name == "RIGHT")
-        return {0, 0x1D};
-
-    // Shifted punctuation on the MEGA65/C64 layout
-    if (shifted) {
-        if (name == ",")   return {'<', '<'};
-        if (name == ".")   return {'>', '>'};
-        if (name == "/")   return {'?', '?'};
-        if (name == ":")   return {'[', '['};
-        if (name == ";")   return {']', ']'};
-        if (name == "'")   return {'"', '"'};   // PC Shift+' convenience
-    }
-
-    // Punctuation
-    if (name == "+")       return {'+', '+'};
-    if (name == "-")       return {'-', '-'};
-    if (name == "*")       return {'*', '*'};
-    if (name == "/")       return {'/', '/'};
-    if (name == "=")       return {'=', '='};
-    if (name == ".")       return {'.', '.'};
-    if (name == ",")       return {',', ','};
-    if (name == ":")       return {':', ':'};
-    if (name == ";")       return {';', ';'};
-    if (name == "@")       return {'@', '@'};
-    if (name == "^")       return {'^', '^'};
-    if (name == "POUND")   return {0x5C, 0x5C}; // backslash position
-
-    // Shifted punctuation combos (these arrive as their own key names)
-    if (name == "!")       return {'!', '!'};
-    if (name == "\"")      return {'"', '"'};
-    if (name == "#")       return {'#', '#'};
-    if (name == "$")       return {'$', '$'};
-    if (name == "%")       return {'%', '%'};
-    if (name == "&")       return {'&', '&'};
-    if (name == "'")       return {'\'', '\''};
-    if (name == "(")       return {'(', '('};
-    if (name == ")")       return {')', ')'};
-    if (name == "?")       return {'?', '?'};
-    if (name == "<")       return {'<', '<'};
-    if (name == ">")       return {'>', '>'};
-    if (name == "[")       return {'[', '['};
-    if (name == "]")       return {']', ']'};
-
-    // Pure modifier keys — update state but don't generate a buffer event
-    if (name == "SHIFT_L" || name == "LSHIFT" ||
-        name == "LEFT_SHIFT" || name == "SHIFT_R" || name == "RSHIFT" ||
-        name == "CTRL" || name == "CONTROL" ||
-        name == "COMMODORE" || name == "MEGA" ||
-        name == "ALT" || name == "CAPS" || name == "CAPS_LOCK" ||
-        name == "NOSCRL" || name == "RESTORE")
-        return {0, 0}; // no buffer event
-
-    return {0, 0};
-}
-
-/// Map a key name to the modifier bit it represents (0 if not a modifier).
-static uint8_t mega65ModBit(const std::string& name) {
-    if (name == "SHIFT_L" || name == "LSHIFT" || name == "LEFT_SHIFT") return MOD_LSHIFT;
-    if (name == "SHIFT_R" || name == "RSHIFT")                        return MOD_RSHIFT;
-    if (name == "CTRL" || name == "CONTROL")                          return MOD_CTRL;
-    if (name == "COMMODORE" || name == "MEGA")                        return MOD_MEGA;
-    if (name == "ALT")                                                return MOD_ALT;
-    if (name == "NOSCRL")                                             return MOD_NOSCRL;
-    if (name == "CAPS" || name == "CAPS_LOCK")                        return MOD_CAPS;
-    return 0;
-}
-
-// ---------------------------------------------------------------------------
 
 // Load mega65.json config, return empty object on failure
 static json loadMega65Config() {
@@ -587,6 +420,10 @@ MachineDescriptor* Mega65MachineFactory::create() {
     io->registerHandler(sdcard);
     io->registerHandler(fdc);
     desc->deleters.push_back([fdc]() { delete fdc; });
+    // Buffered UARTs $D0E0-$D0EF (buffereduart.vhdl)
+    auto* bufferedUart = new BufferedUart();
+    io->registerHandler(bufferedUart);
+    desc->deleters.push_back([bufferedUart]() { delete bufferedUart; });
     // rtc registration disabled (issue #109: RTC accessed via I2C on real hardware)
     io->registerHandler(ioStub);  // Catch-all for $D600-$D6FF and colour RAM $D800-$DBFF
     io->registerHandler(kbd); // For discovery via IKeyboardMatrix interface
@@ -613,21 +450,23 @@ MachineDescriptor* Mega65MachineFactory::create() {
         if (port == 1) joy2->setState(bits);
     };
 
-    // Keyboard: drive both the CIA matrix (for C64-compatible scanning)
-    // and the MEGA65 ASCII/PETSCII keyboard buffer ($D610/$D619).
-    // A shared modifier byte tracks current state for $D611.
+    // Keyboard: a key drives the matrix (the CIA scan sees the C64 keys) and
+    // the hardware scanner, which queues its typing event at $D610/$D619
+    // using the modifier keys held in the matrix (matrix_to_ascii.vhdl).
     //
     // PC→MEGA65 function key mapping:
     //   PC ESC → RUN/STOP      PC F1 → ESC         PC F2 → ALT
-    //   PC F3  → CAPS LOCK     PC F4 → NO SCROLL
+    //   PC F3  → CAPS LOCK     PC F4 → NO SCROLL   PC ALT → MEGA
     //   PC F5  → F1/F2         PC F6 → F3/F4       PC F7 → F5/F6
-    //   PC F8  → F7/F8         PC F9 → F9/F10      PC F10→ F11/F12
-    //   PC F11 → F13/F14
-    auto modState = std::make_shared<uint8_t>(0);
-    desc->onKey = [kbd, ioStub, modState](const std::string& keyName, bool down) {
+    //   PC F8  → F7/F8         PC F9 → F9/F10      PC F10 → F10
+    //   PC F11 → F11/F12       PC F12 → F12
+    desc->onKey = [kbd, ioStub](const std::string& keyName, bool down) {
         // Normalise key name to uppercase
         std::string name = keyName;
         std::transform(name.begin(), name.end(), name.begin(), ::toupper);
+
+        // PC ALT is the MEGA (C=) key; the MEGA65's ALT is on PC F2
+        if (name == "ALT") name = "COMMODORE";
 
         // PC→MEGA65 function key remapping
         if      (name == "F1") name = "ESC";
@@ -638,10 +477,6 @@ MachineDescriptor* Mega65MachineFactory::create() {
         else if (name == "F6") name = "F3";
         else if (name == "F7") name = "F5";
         else if (name == "F8") name = "F7";
-        // F9-F12: no C64 matrix equivalent, buffer-only below
-
-        // Map PC ALT to MEGA65 Commodore/MEGA key
-        if (name == "ALT") name = "COMMODORE";
 
         // GUI sends "CONTROL" for Ctrl key
         if (name == "CONTROL") name = "CTRL";
@@ -649,7 +484,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
         // GUI sends "RUN_STOP" for ESC key
         if (name == "RUN_STOP") name = "RUNSTOP";
 
-        // GUI/CLI key names -> MEGA65 key legends used by the matrix and key queue
+        // GUI/CLI key names -> MEGA65 key legends used by the matrix
         static const std::map<std::string, std::string> kAliases = {
             {"LEFT_SHIFT", "LSHIFT"}, {"RIGHT_SHIFT", "RSHIFT"},
             {"SEMICOLON", ";"}, {"COLON", ":"}, {"MINUS", "-"}, {"COMMA", ","},
@@ -659,30 +494,32 @@ MachineDescriptor* Mega65MachineFactory::create() {
             {"EXCLAIM", "!"}, {"DQUOTE", "\""}, {"HASH", "#"}, {"DOLLAR", "$"},
             {"PERCENT", "%"}, {"AMPERSAND", "&"}, {"LPAREN", "("}, {"RPAREN", ")"},
             {"QUESTION", "?"}, {"LESS", "<"}, {"GREATER", ">"},
+            {"BACKSPACE", "DEL"}, {"DELETE", "DEL"}, {"ENTER", "RETURN"},
+            {"SHIFT_L", "LSHIFT"}, {"SHIFT_R", "RSHIFT"}, {"MEGA", "COMMODORE"},
         };
         if (auto it = kAliases.find(name); it != kAliases.end()) name = it->second;
 
-        // Update the CIA matrix (for C64-compatible keyboard scanning)
         bool ok = kbd->pressKeyByName(name, down);
-
-        // Track modifier state for $D611
-        uint8_t modBit = mega65ModBit(name);
-        if (modBit) {
-            if (down) *modState |= modBit;
-            else      *modState &= ~modBit;
-            ioStub->setModifiers(*modState);
-            return ok;
-        }
-
-        // On key-down, push an event into the ASCII/PETSCII buffer
-        if (down) {
-            Mega65KeyCode kc = mega65KeyCode(name, *modState);
-            if (kc.ascii || kc.petscii) {
-                ioStub->pushKey(kc.ascii, kc.petscii, *modState);
-            }
+        if (ok && down) {
+            int keyNum = kbd->keyNumber(name);
+            if (keyNum >= 0) ioStub->typeKey(keyNum);
         }
         return ok;
     };
+    ioStub->setKeyboardHooks({
+        [kbd]() { return kbd->modifiers(); },
+        [kbd]() { return kbd->cursorLeftUp(); },
+        // $D615-$D617: the key goes into the matrix and through the scanner,
+        // as if typed; $52 holds RESTORE, $72 taps it (virtual_to_matrix.vhdl)
+        [kbd, ioStub](uint8_t keyNum, bool down) {
+            if (keyNum == 0x52 || keyNum == 0x72) {
+                kbd->pressKeyByName("RESTORE", down);
+                return;
+            }
+            kbd->setKey(keyNum, down);
+            if (down) ioStub->typeKey(keyNum);
+        },
+    });
     kbd->setKeySink(desc->onKey);
 
     desc->deleters.push_back([bankCtrl]() { delete bankCtrl; });
@@ -882,7 +719,15 @@ MachineDescriptor* Mega65MachineFactory::create() {
         // Wire hypervisor registers ($D640-$D67F)
         auto* hyperRegs = new HypervisorRegs(cpu45);
         io->registerHandler(hyperRegs);
-        desc->deleters.push_back([hyperRegs]() { delete hyperRegs; });
+        desc->deleters.push_back([hyperRegs, physBus]() {
+            physBus->setWriteProtect(1, 0, nullptr);
+            delete hyperRegs;
+        });
+        // $D67D.2: HYPPO write-protects the ROM's RAM ($20000-$3FFFF) before
+        // it starts the ROM; only the hypervisor may write it then (CPU and DMA)
+        physBus->setWriteProtect(0x20000, 0x3FFFF, [hyperRegs, cpu45]() {
+            return hyperRegs->romWriteProtected() && !cpu45->isHypervisor();
+        });
 
         // Call intercepts (machines/mega65.json "intercepts") see each user-mode trap first
         hyperRegs->setCallIntercept([desc, cpu45](uint8_t trap, uint8_t function) -> bool {
