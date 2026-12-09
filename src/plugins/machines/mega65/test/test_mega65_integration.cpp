@@ -953,7 +953,10 @@ TEST_CASE(mega65_dload_from_host_d81) {
     if (desc->onReset) desc->onReset(*desc);
     auto* phys = desc->buses[0].bus;
     auto run = [&](long n) { for (long s = 0; s < n; s++) desc->schedulerStep(*desc); };
-    run(7000000);
+    // The card's configuration (sector 1, $DE02) may choose NTSC, which HYPPO
+    // sets in $D06F: the VIC-IV then runs NTSC's frame and the boot takes
+    // longer
+    run(10000000);
     ASSERT(screenHas(phys, { 0x12, 0x05, 0x01, 0x04, 0x19, 0x2E }));   // READY.
 
     std::string d81 = makeTestD81();

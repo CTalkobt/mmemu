@@ -1,45 +1,45 @@
 # MEGA65 Math Accelerator
 
-The MEGA65 Math Accelerator is a hardware peripheral that provides fast 32-bit integer multiplication and division. In `mmsim`, it is emulated as an instantaneous computation device, though real hardware has a small latency.
+The MEGA65 math accelerator (`gs4510.vhdl`, `fast_divide.vhdl`) multiplies
+and divides two 32-bit numbers. mmsim's `Mega65MathDevice` covers
+`$D768`-`$D77F`, the random number generator (`$D7EF`, `$D7FE`) and the cycle
+counters (`$D7F2`-`$D7F9`). It computes at once; the hardware's divider takes a
+few clocks (`$D70F` bit 7, DIVBUSY, which mmsim always reads as 0).
 
 ## 1. Memory Map
 
-By default, the Math Accelerator is mapped to the `$D760–$D77F` range in the I/O area.
-
 | Address | Register | Description |
 |---------|----------|-------------|
-| `$D760–$D763` | `DIVIDEND` | 32-bit Dividend (Input for Division) |
-| `$D764–$D767` | `DIVISOR`  | 32-bit Divisor (Input for Division) |
-| `$D768–$D76B` | `QUOTIENT` | 32-bit Quotient (Output of Division, Read-only) |
-| `$D76E`       | `SIGN`     | Sign byte (Used by signed math routines) |
-| `$D770–$D773` | `MULA` / `REMAINDER` | 32-bit Multiplier A / Division Remainder (Output) |
-| `$D774–$D777` | `MULB`     | 32-bit Multiplier B (Input) |
-| `$D778–$D77B` | `PRODUCT`  | 32-bit Product (Output of Multiplication, Read-only) |
+| `$D768-$D76F` | `DIVOUT`  | `MULTINA / MULTINB` as 32.32 fixed point: `$D768-$D76B` the fraction, `$D76C-$D76F` the whole part (read-only) |
+| `$D770-$D773` | `MULTINA` | First input: multiplicand and dividend |
+| `$D774-$D777` | `MULTINB` | Second input: multiplier and divisor |
+| `$D778-$D77F` | `MULTOUT` | 64-bit product `MULTINA * MULTINB` (read-only) |
 
-*Note: All multi-byte registers are little-endian.*
+All multi-byte registers are little-endian. There are no separate divider
+inputs: an earlier mmsim had them at `$D760`/`$D764`, which the hardware does
+not.
 
 ## 2. Operation
 
-### 2.1 Multiplication
-To perform a multiplication:
-1. Write the first 32-bit factor to `MULA` (`$D770–$D773`).
-2. Write the second 32-bit factor to `MULB` (`$D774–$D777`).
-3. The result is immediately available in `PRODUCT` (`$D778–$D77B`).
+Each write to `$D770`-`$D777` recomputes the product and restarts the
+divider with the inputs as they are then.
 
-In the current implementation, the result is recomputed whenever any byte of `MULA` or `MULB` is written.
+### 2.1 Multiplication
+
+Write the factors to `MULTINA` and `MULTINB`; the 64-bit product is in
+`MULTOUT`.
 
 ### 2.2 Division
-To perform a division:
-1. Write the 32-bit dividend to `DIVIDEND` (`$D760–$D763`).
-2. Write the 32-bit divisor to `DIVISOR` (`$D764–$D767`).
-3. The quotient is immediately available in `QUOTIENT` (`$D768–$D76B`).
-4. The remainder is immediately available in `REMAINDER` (`$D770–$D773`).
 
-In the current implementation, the result is recomputed whenever any byte of `DIVIDEND` or `DIVISOR` is written.
+Write the dividend to `MULTINA` and the divisor to `MULTINB`; `DIVOUT` holds
+the quotient as 32.32 fixed point. There is no remainder register.
 
-## 3. Implementation Details
-
-- **Instantaneous Execution**: Unlike real hardware which requires ~16–40 clock cycles depending on the operation, `mmsim` updates the output registers immediately upon a write to the input registers.
-- **32-bit Limitation**: The current implementation computes a 32-bit product. (Note: Real MEGA65 hardware supports a 64-bit product, but only the lower 32 bits are currently emulated in this plugin).
-- **Unsigned Math**: The hardware registers themselves perform unsigned operations. Signed math is typically handled by software using the `SIGN` register as a scratchpad.
-- **Triggering**: While the documentation for the real hardware suggests that writing the most significant byte triggers the operation, this emulator recomputes on any write to the input range to ensure compatibility with various access patterns.
+- **A zero divisor is ignored**: the restart is dropped, so `DIVOUT` keeps the
+  last result.
+- **Rounding**: the divider is not a long division. It runs six Goldschmidt
+  steps on 68-bit fixed-point numbers, rounding at each step, so the result is
+  usually the rounded quotient. Sometimes it is one more than the truncated
+  quotient even when that is not the nearest: `2 / 3` is `$0.AAAAAAAB`, and
+  `$FFFFFFFF / 1` is `$FFFFFFFE.FFFFFFFF`. mmsim follows the VHDL bit for bit
+  (checked against a model of `fast_divide.vhdl` on 3000 random inputs), as
+  BASIC 65's floating point code depends on it.

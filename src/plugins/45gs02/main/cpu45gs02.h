@@ -70,6 +70,24 @@ struct HypervisorState {
 };
 
 /**
+ * Flat 32-bit JMP/JSR/RTS state (gs4510.vhdl). Two CLDs in a row arm the
+ * next JMP/JSR/RTS: JMP/JSR take a 32-bit address (bit 31 = virtual, looked
+ * up in the four page registers $D660-$D66F; a miss traps to the hypervisor,
+ * trap $41) and map its 16 KB page in at $4000-$7FFF; RTS pulls one.
+ */
+struct Flat32State {
+    bool     enabled = true;      ///< $D67D bit 1 (JMP32EN); RTS ignores it, as the VHDL does
+    bool     prime = false;       ///< flat32_address_prime: the last instruction was CLD
+    bool     armed = false;       ///< flat32_address: the last two were CLD CLD
+    uint32_t pageNumber = 0;      ///< reg_pagenumber (18 bits): page of the last far jump ($D65D-$D65F)
+    bool     pageActive = false;  ///< $D65D bit 4
+    uint8_t  pageId = 0;          ///< which page register matched
+    uint8_t  pagesDirty = 0;      ///< $D65D bits 0-3 (stored)
+    uint16_t logical[4] = {};     ///< $D660/1, $D664/5, $D668/9, $D66C/D
+    uint16_t physical[4] = {};    ///< $D662/3, $D666/7, $D66A/B, $D66E/F
+};
+
+/**
  * MEGA65 45GS02 CPU Implementation.
  */
 class MOS45GS02 : public ICore {
@@ -158,6 +176,20 @@ public:
         m_onHyperExit  = std::move(onExit);
     }
 
+    /** Flat 32-bit JMP/JSR/RTS state and virtual page registers. */
+    Flat32State& flat32() { return m_flat32; }
+    const Flat32State& flat32() const { return m_flat32; }
+
+    /**
+     * Interrupts (gs4510.vhdl): an NMI edge is latched as pending, an IRQ
+     * while its line is held; neither is taken in the hypervisor. While
+     * `deferred` returns true ($D67D bit 6's 65535-clock window) neither is
+     * latched.
+     */
+    bool nmiPending() const { return m_nmiPending; }
+    void setNmiPending(bool on) { m_nmiPending = on; }
+    void setInterruptDefer(std::function<bool()> deferred) { m_interruptsDeferred = std::move(deferred); }
+
     // Virtualisation control registers ($D640-$D67F)
     HypervisorState& hyperState() { return m_hyperState; }
     const HypervisorState& hyperState() const { return m_hyperState; }
@@ -191,6 +223,16 @@ private:
     const uint8_t*  m_hyperRom     = nullptr;
     uint8_t*        m_hyperRam     = nullptr;  // writable copy for hypervisor mode
     uint32_t        m_hyperRomSize = 0;
+
+    Flat32State     m_flat32;
+    bool            m_nmiPending = false;
+    std::function<bool()> m_interruptsDeferred;
+    /** Far JMP/JSR (op $4C/$6C/$20/$22/$23) after CLD CLD; returns extra cycles. */
+    int  flat32Jump(uint8_t op);
+    /** Far RTS: pull a 32-bit address; returns extra cycles. */
+    int  flat32Return();
+    /** Flat32Translate + Flat32Dispatch: false if it trapped (page fault). */
+    bool flat32Dispatch(uint32_t addr32);
 
     Timing          m_timing = Timing::Fast;
     bool            m_experimentalPrefixMode = false;  // false = buggy (always consume NEG/NEG), true = fixed (peek-ahead)

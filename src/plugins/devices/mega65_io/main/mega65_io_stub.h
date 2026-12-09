@@ -43,7 +43,8 @@ public:
     bool ioRead (IBus* bus, uint32_t addr, uint8_t* val) override;
     bool ioWrite(IBus* bus, uint32_t addr, uint8_t val) override;
     void reset() override;
-    void tick(uint64_t) override {}
+    /** Device-clocked (phi, ~1 MHz): runs the scanner's key repeat and debounce timers. */
+    void tick(uint64_t phiCycles) override;
 
     /// Access the colour RAM buffer (32KB, shared with VIC4 for rendering)
     uint8_t* colorRam() { return m_colorRam; }
@@ -61,6 +62,8 @@ public:
         std::function<uint8_t()> cursorLeftUp;  ///< bit 0 cursor LEFT, bit 1 cursor UP held
         /// A virtual key register ($D615-$D617) presses (true) or releases a key number
         std::function<void(uint8_t keyNum, bool down)> virtualKey;
+        /// Is key number keyNum (0-71) down in the combined matrix now?
+        std::function<bool(int keyNum)> keyDown;
     };
     void setKeyboardHooks(KeyboardHooks hooks) { m_kbd = std::move(hooks); }
 
@@ -69,6 +72,16 @@ public:
      * the modifier state now, as the scanner does (nothing for a modifier).
      */
     void typeKey(int keyNum);
+
+    // matrix_to_ascii.vhdl timing, in scan steps (one key checked per step;
+    // keyscan_delay = 50 MHz / 72 kHz = 694, a step every 695 clocks of the
+    // 40.5 MHz CPU clock) and CPU clocks
+    static constexpr uint32_t SCAN_STEP_CLOCKS    = 695;
+    static constexpr uint32_t REPEAT_START_STEPS  = 18269; // 50e6/1000/2*19/26: ~0.31 s
+    static constexpr uint32_t REPEAT_AGAIN_STEPS  = 2500;  // 50e6/1000/20: ~44 ms with the scan
+    static constexpr uint32_t DEBOUNCE_CLOCKS     = 20000; // cherry_mx_debounce_time: ~0.49 ms
+    static constexpr uint64_t PHI_HZ              = 985248;
+    static constexpr uint64_t CPU_CLOCK_HZ        = 40500000;
 
     /** Queue a typing event as-is (ASCII $00 is stored as $FF). */
     void pushKey(uint8_t ascii, uint8_t petscii, uint8_t mods);
@@ -96,5 +109,18 @@ private:
     bool    m_queueHeldEmpty = false;  // $D60A bit 7 written 0
     bool    m_disableMods = false;     // $D611 bit 7
     uint8_t m_virtKey[3] = {0x7F, 0x7F, 0x7F}; // $D615-$D617 as written
+    uint8_t m_matrixSegment = 0;               // $D614: segment $D613 reads
+
+    // Key repeat and debounce (matrix_to_ascii.vhdl)
+    void scanStep();
+    uint64_t m_clockAcc = 0;        // phi cycles * CPU_CLOCK_HZ, remainder below PHI_HZ
+    uint64_t m_stepClocks = 0;      // clocks towards the next scan step
+    uint32_t m_scanPos = 0;         // key_num: the key the scanner looks at
+    int      m_repeatKey = -1;      // repeat_key
+    uint32_t m_repeatTimer = 0;     // repeat_key_timer, in steps
+    bool     m_repeatExpired = false;
+    int      m_lastEventKey = -1;   // cur_key_num
+    int      m_lastAcceptedKey = -1;// prev_key_num
+    uint64_t m_debounce = 0;        // key_num_timeout, in clocks
     KeyboardHooks m_kbd;
 };

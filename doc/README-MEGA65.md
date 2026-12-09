@@ -47,6 +47,8 @@ The VIC-IV supports traditional C64 modes plus advanced features:
 - **H640**: 80-column text mode.
 - **FCM**: Full Colour Mode (8x8 glyphs with unique colours per pixel).
 - **Palette**: 256 entries from a 4096-colour space.
+- **Raster frame** (`viciv.vhdl`; a MEGA65 measured by cc45 #955): `$D06F` bit 7 chooses PAL (63 cycles × 313 lines, the raster reading 0-312) or NTSC (65 × 263; the counter starts at 7 and holds at 262, and is read a line behind, so `$D012` reads 6-261 and a raster compare of 0-5 or 262 never matches). `$D05D` bit 6 (on at reset) is that one-line delay: off, the raster reads and matches one line on. xemu's frames are 0-311 and 0-262. HYPPO sets `$D06F` bit 7 from the SD card's configuration.
+- **CIA TOD**: the CIAs' TOD input is the VIC-IV's frame (`iomapper.vhdl`), so it counts 50 Hz in PAL and 60 Hz in NTSC.
 
 ### 4.2 F018B DMA Controller
 The F018B handles high-speed memory transfers within the 28-bit address space:
@@ -56,7 +58,7 @@ The F018B handles high-speed memory transfers within the 28-bit address space:
 - Enhanced DMA mode with extended option lists.
 
 ### 4.3 Math Accelerator
-Hardware registers at `$D760–$D77F` provide fast 32-bit integer multiplication and division.
+Hardware registers at `$D768–$D77F` multiply and divide 32-bit numbers: the product is 64 bits, the quotient 32.32 fixed point with the VHDL divider's rounding (see README-MEGA65-MATH.md).
 
 See [README-MEGA65-MATH.md](README-MEGA65-MATH.md) for detailed register maps and usage.
 
@@ -66,7 +68,16 @@ The MEGA65 includes a privileged hypervisor mode implemented in the 45GS02 CPU:
 - On reset, the CPU enters hypervisor at `$8100` (rather than reading the standard reset vector).
 - **SYSCALL traps** ($D640-$D67F): user-mode writes trigger hypervisor entry at computed trap addresses.
 - **Virtualisation control registers** ($D640-$D67F): in hypervisor mode, these provide read/write access to saved CPU state. A program (user mode) reads them as `$00`: `gs4510.vhdl` decodes them only in the hypervisor.
-- **`$D67D`**, the hypervisor feature enables: bit 2 (ROMPROT) write-protects `$20000-$3FFFF` for everything but the hypervisor, CPU and DMA writes alike. HYPPO sets it before it starts the ROM; its `rom_writeenable` / `rom_writeprotect` traps clear and set it. Bit 1 (JMP32EN) is stored, but the CLD CLD prefix's 32-bit JMP/JSR it enables is not emulated; bits 3-7 (speed gate, forced speed, 4502 personality, IRQ/NMI deferral) are stored only.
+- **`$D67D`**, the hypervisor feature enables (`gs4510.vhdl`; `$2A` at power-on, `$6B` from HYPPO's reset):
+  - bit 1 (JMP32EN) enables the flat 32-bit JMP/JSR (below);
+  - bit 2 (ROMPROT) write-protects `$20000-$3FFFF` for everything but the hypervisor, CPU and DMA writes alike. HYPPO sets it before it starts the ROM; its `rom_writeenable` / `rom_writeprotect` traps clear and set it;
+  - bit 3 (ASCFAST) is stored: the VHDL wires it to nothing. A locked ASC/DIN (CAPS LOCK) key runs a program at full speed regardless;
+  - bit 4 (CPUFAST) is the force_fast that `POKE 0,65` sets and `POKE 0,64` clears;
+  - bit 5 (F4502) is stored; mmsim always runs the 4502 (see the gaps below);
+  - bit 6, written 1, holds off IRQ and NMI, and for 65535 clocks (~1.6 ms) after it is cleared; it reads the IEC bus state (0);
+  - bit 7 is the pending NMI, read and written.
+- **Interrupts in the hypervisor**: none is taken. An NMI that arrives there stays pending (`$D67D` bit 7) and is taken after the exit; HYPPO clears it before starting the ROM.
+- **Flat 32-bit JMP/JSR/RTS**: `CLD CLD` before `JMP $nnnnnnnn` (`$4C`, four operand bytes), `JMP ($nnnn)`, `JSR $nnnnnnnn`, `JSR ($nnnn)`, `JSR ($nnnn,X)` (X scaled by 4) or `RTS` jumps to a 32-bit address: its 16 KB page is MAPped in at `$4000-$7FFF` and PC = `$4000` + the offset in it. As in the VHDL, the code runs from the address + `$4000`, and only `JSR $nnnnnnnn` pushes a return address (4 bytes: the page of the last far jump and the PC's low 14 bits). An address with bit 31 set is virtual: it is looked up in the four page registers `$D660-$D66F` (logical and physical page each), and a miss traps to the hypervisor (trap `$41`). `$D65D-$D65F` show the current page.
 - Writing `$D67F` exits hypervisor mode and restores user-mode state.
 - **RAM over a reset**: a reset keeps RAM, as a real MEGA65 does (a program sees what an earlier one left); only the ROM image at `$20000` is restored.
 
@@ -126,7 +137,9 @@ Key numbers are CIA port A line × 8 + port B bit (A = 10, LSHIFT = 15, RSHIFT =
 
 PC keys: ESC → RUN/STOP, F1 → ESC, F2 → ALT, F3 → CAPS LOCK, F4 → NO SCROLL, F5-F8 → F1/F3/F5/F7, F9-F12 → F9-F12, Alt → MEGA; Shift with an F key gives the even one.
 
-Not emulated: the scanner's key repeat and debounce. On a real MEGA65 a key held (also through `$D615`) repeats; here each press gives one event, as in xemu (cc45 #956). `$D613/$D614` (matrix peek) are not implemented.
+A key held (also through `$D615`) repeats, as `matrix_to_ascii.vhdl` times it: the first repeat after ~0.31 s, then every ~44 ms, with the modifiers held then. A press within ~0.49 ms of the last accepted one is taken for a glitch (the VHDL's debounce). xemu does neither (cc45 #956).
+
+`$D614` chooses a segment of the combined matrix (0-8: keys 8*n to 8*n+7) and `$D613` reads it, a 0 bit for a key down; segments 9 and up read `$FF`.
 
 ### 4.8 Buffered UARTs
 
@@ -138,7 +151,7 @@ Eight UARTs at `$D0E0-$D0EF` in the C65 and MEGA65 I/O personalities (`bufferedu
 | `$D0E1` | bit 6 RX empty, 5 TX empty, 4 RX full, 3 TX full; bits 0-2 per-UART IRQ enables (r/w) |
 | `$D0E2` | the received byte presented; write to take the next |
 | `$D0E3` | write a byte to send; reads the last byte written |
-| `$D0E4-$D0E6` | bit-rate divisor: a bit lasts divisor + 1 clocks of 40.5 MHz |
+| `$D0E4-$D0E6` | bit-rate divisor: a bit lasts divisor + 1 clocks of 40.5 MHz, whatever the CPU speed |
 | `$D0EC-$D0EF` | RX write, RX read, TX write, TX read pointers |
 
 The VHDL never raises the UARTs' interrupt, so neither does mmsim. Nothing is connected by default; `serial uart<N>:<spec>` wires UART *N* to a link (`serial uart0:tcp:6400`, `serial uart1:loopback`, `file:PATH`).
@@ -154,4 +167,6 @@ As on the hardware, `$DE00-$DFFF` are the cartridge's only while nothing else is
 
 The MEGA65 implementation includes the **45GS02 CPU** with hypervisor support, **VIC-IV** video (VIC-II/III/IV modes, FCM, NCM), **F018B DMA**, **MAP MMU**, **Math Accelerator**, dual SID, dual CIA, the **hardware keyboard scanner** and virtual keys, **buffered UARTs**, and **HYPPO hypervisor ROM** loading. Integration testing and further peripheral work is ongoing.
 
-The keyboard registers, `$D67D` and the buffered UARTs were checked against mega65-core's VHDL (`c65uart.vhdl`, `matrix_to_ascii.vhdl`, `iomapper.vhdl`, `gs4510.vhdl`, `buffereduart.vhdl`) and cc45's hardware runs: `src/plugins/machines/mega65/test/test_mega65_io_accuracy.cpp`.
+The keyboard registers, `$D67D`, the flat 32-bit jumps, the buffered UARTs, the divider and the raster frame were checked against mega65-core's VHDL (`c65uart.vhdl`, `matrix_to_ascii.vhdl`, `iomapper.vhdl`, `gs4510.vhdl`, `buffereduart.vhdl`, `fast_divide.vhdl`, `viciv.vhdl`) and cc45's hardware runs: `src/plugins/machines/mega65/test/test_mega65_io_accuracy.cpp`, `src/plugins/devices/vic4/test/test_vic4.cpp`.
+
+Not emulated: the 6502 personality (`$D67D` bit 5 clear runs C64-I/O-mode code as a 6502; mmsim always runs the 4502), NTSC's 1.0227 MHz phi clock (NTSC uses PAL's), and DIVBUSY (`$D70F`; the divider is never busy).

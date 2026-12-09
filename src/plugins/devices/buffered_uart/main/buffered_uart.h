@@ -26,8 +26,9 @@ class SerialEndpoint;
  *
  * Each UART can be wired to a serial endpoint with the CLI's
  * `serial uartN:<spec>` (e.g. `serial uart0:tcp:6400`); nothing is connected
- * by default. Bytes move at the bit rate, ten bits a byte, counting each tick
- * cycle as one 40.5 MHz clock.
+ * by default. Bytes move at the bit rate, ten bits a byte. The UART is ticked
+ * with the ~1 MHz phi clock and converts it to the 40.5 MHz clock the bit-rate
+ * divisors count.
  */
 class BufferedUart : public IOHandler {
 public:
@@ -42,7 +43,11 @@ public:
     bool ioRead (IBus* bus, uint32_t addr, uint8_t* val) override;
     bool ioWrite(IBus* bus, uint32_t addr, uint8_t val) override;
     void reset() override;
-    void tick(uint64_t cycles) override;
+    /** Device-clocked: `phiCycles` of the ~1 MHz phi clock. */
+    void tick(uint64_t phiCycles) override;
+
+    static constexpr uint64_t PHI_HZ       = 985248;
+    static constexpr uint64_t CPU_CLOCK_HZ = 40500000;
     bool attachSerial(const std::string& spec) override;
 
     /** Wire UART `n` (0-7) to `ep` (nullptr: nothing connected). */
@@ -51,6 +56,7 @@ public:
     static constexpr int NUM_UARTS = 8;
 
 private:
+    uint64_t m_clockAcc = 0;   // phi cycles * CPU_CLOCK_HZ, remainder below PHI_HZ
     struct Uart {
         uint8_t  rx[256] = {};
         uint8_t  tx[256] = {};

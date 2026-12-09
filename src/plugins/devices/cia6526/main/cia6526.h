@@ -55,6 +55,21 @@ public:
 
     void setName(const std::string& name) override { m_name = name; }
     void setBaseAddr(uint32_t addr) override       { m_baseAddr = addr; }
+    /**
+     * The frequency of the TOD input, in Hz (default: 50 below a 1 MHz clock,
+     * else 60). The MEGA65 clocks it with the VIC-IV's frame, so it follows
+     * the video standard.
+     */
+    void setPowerHz(uint32_t hz) {
+        if (!hz) return;
+        m_powerHz = hz;
+        m_powerTickCounter = 0;
+        m_powerTicks = 0;
+        m_todTicks = m_clockHz / hz;
+        m_todCountdown = m_todTicks ? m_todTicks : 1;
+    }
+    uint32_t powerHz() const { return m_powerHz; }
+
     void setClockHz(uint32_t hz) override {
         m_clockHz = hz ? hz : 1022727;
         m_powerHz = m_clockHz < 1000000 ? 50 : 60;      // PAL machines: 50 Hz mains

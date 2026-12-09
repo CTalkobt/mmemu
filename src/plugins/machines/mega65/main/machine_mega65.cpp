@@ -326,8 +326,18 @@ MachineDescriptor* Mega65MachineFactory::create() {
     auto* joy1     = new Joystick();
     auto* joy2     = new Joystick();
 
-    vic4->setPal(true);  // MEGA65 defaults to PAL timing
+    // PAL timing: the VIC-IV takes its frame from $D06F (313 lines)
     sidPair->setClockHz(985248);  // PAL clock for SID
+    // The CIAs run on the phi clock; their TOD input is the VIC-IV's frame
+    // pulse (iomapper.vhdl todclock => viciv_frame_indicate): 50 Hz in PAL,
+    // 60 Hz in NTSC
+    cia1->setClockHz(985248);
+    cia2->setClockHz(985248);
+    vic4->setStandardHook([cia1, cia2](bool ntsc) {
+        cia1->setPowerHz(ntsc ? 60 : 50);
+        cia2->setPowerHz(ntsc ? 60 : 50);
+    });
+    vic4->applyVideoStandard();
 
     // Wire $D030 ROM banking query from VIC3 to bank controller.
     // When VIC-III is locked (C64 mode), $D030 reads as $FF but the ROM
@@ -499,11 +509,12 @@ MachineDescriptor* Mega65MachineFactory::create() {
         };
         if (auto it = kAliases.find(name); it != kAliases.end()) name = it->second;
 
+        // Only a key going down is typed: a host's auto-repeat sends more
+        // key-downs, and the scanner repeats a held key itself
+        const int keyNum = kbd->keyNumber(name);
+        const bool wasDown = keyNum >= 0 && kbd->isKeyDown(keyNum);
         bool ok = kbd->pressKeyByName(name, down);
-        if (ok && down) {
-            int keyNum = kbd->keyNumber(name);
-            if (keyNum >= 0) ioStub->typeKey(keyNum);
-        }
+        if (ok && down && keyNum >= 0 && !wasDown) ioStub->typeKey(keyNum);
         return ok;
     };
     ioStub->setKeyboardHooks({
@@ -519,6 +530,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
             kbd->setKey(keyNum, down);
             if (down) ioStub->typeKey(keyNum);
         },
+        [kbd](int keyNum) { return kbd->isKeyDown(keyNum); },
     });
     kbd->setKeySink(desc->onKey);
 
@@ -719,10 +731,19 @@ MachineDescriptor* Mega65MachineFactory::create() {
         // Wire hypervisor registers ($D640-$D67F)
         auto* hyperRegs = new HypervisorRegs(cpu45);
         io->registerHandler(hyperRegs);
-        desc->deleters.push_back([hyperRegs, physBus]() {
+        desc->deleters.push_back([hyperRegs, physBus, cpu45]() {
             physBus->setWriteProtect(1, 0, nullptr);
+            cpu45->setInterruptDefer(nullptr);
             delete hyperRegs;
         });
+        // $D67D bit 4 is the force_fast "POKE 0,65" sets; bit 6's interrupt
+        // defer window is timed on the device (phi) clock
+        hyperRegs->setFeatureHooks({
+            [bankCtrl]() { return bankCtrl->forceFast(); },
+            [bankCtrl](bool on) { bankCtrl->setForceFast(on); },
+            [desc]() -> uint64_t { return desc->deviceCycles ? desc->deviceCycles() : 0; },
+        });
+        cpu45->setInterruptDefer([hyperRegs]() { return hyperRegs->interruptsDeferred(); });
         // $D67D.2: HYPPO write-protects the ROM's RAM ($20000-$3FFFF) before
         // it starts the ROM; only the hypervisor may write it then (CPU and DMA)
         physBus->setWriteProtect(0x20000, 0x3FFFF, [hyperRegs, cpu45]() {
@@ -798,12 +819,14 @@ MachineDescriptor* Mega65MachineFactory::create() {
         7,   // 110: 3.5 MHz
         81,  // 111: 40.5 MHz
     };
-    auto halfRatio = [vic4, bankCtrl, cpu45]() -> int {
-        // The hypervisor and force_fast ("POKE 0,65") always run at full speed
-        if (cpu45->isHypervisor() || bankCtrl->forceFast()) return 81;
+    auto halfRatio = [vic4, bankCtrl, cpu45, kbd]() -> int {
+        // The hypervisor, force_fast ("POKE 0,65", $D67D bit 4) and a locked
+        // ASC/DIN (CAPS LOCK) key, the keyboard's fast key, run at full speed
+        // (gs4510.vhdl: the slow-down needs fast_key = '1')
+        if (cpu45->isHypervisor() || bankCtrl->forceFast() || kbd->capsLock()) return 81;
         return kHalfRatioBySelect[vic4->cpuSpeedSelect() & 7];
     };
-    for (IOHandler* h : std::initializer_list<IOHandler*>{ vic4, sidPair, cia1, cia2, kbd })
+    for (IOHandler* h : std::initializer_list<IOHandler*>{ vic4, sidPair, cia1, cia2, kbd, ioStub, bufferedUart })
         io->setDeviceClocked(h);
 
     desc->getWarp = [speed]() { return speed->warp; };

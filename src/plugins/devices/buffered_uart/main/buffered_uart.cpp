@@ -12,6 +12,7 @@ void BufferedUart::reset() {
         u.endpoint = ep;
     }
     m_selected = 0;
+    m_clockAcc = 0;
     m_control = 0;
 }
 
@@ -104,7 +105,12 @@ bool BufferedUart::ioWrite(IBus*, uint32_t addr, uint8_t val) {
     return true;
 }
 
-void BufferedUart::tick(uint64_t cycles) {
+void BufferedUart::tick(uint64_t phiCycles) {
+    // Device-clocked: phi cycles (~1 MHz) to the 40.5 MHz clock the bit-rate
+    // divisors count, keeping the remainder
+    m_clockAcc += phiCycles * CPU_CLOCK_HZ;
+    uint64_t cycles = m_clockAcc / PHI_HZ;
+    m_clockAcc %= PHI_HZ;
     bool loopback = (m_control & 0x10) != 0;
     for (int i = 0; i < NUM_UARTS; i++) {
         Uart& u = m_uart[i];

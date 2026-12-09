@@ -10,12 +10,13 @@
  *
  *   $D70F        MATHBUSY — bit 7: DIVBUSY (0 = result valid, always 0 in emu)
  *
- *   $D760-$D763  DIVINA   — Dividend (32-bit LE)
- *   $D764-$D767  DIVINB   — Divisor  (32-bit LE)
- *   $D768-$D76F  DIVOUT   — Quotient (64-bit LE, valid when DIVBUSY=0)
+ *   $D768-$D76F  DIVOUT   — MULTINA / MULTINB as 32.32 fixed point ($D768-$D76B
+ *                           the fraction, $D76C-$D76F the whole part), as
+ *                           fast_divide.vhdl computes it (Goldschmidt, with its
+ *                           rounding); a zero divisor leaves the last result
  *
- *   $D770-$D773  MULTINA  — Multiplicand / Div Remainder (32-bit LE)
- *   $D774-$D777  MULTINB  — Multiplier (32-bit LE)
+ *   $D770-$D773  MULTINA  — Multiplicand and dividend (32-bit LE)
+ *   $D774-$D777  MULTINB  — Multiplier and divisor (32-bit LE)
  *   $D778-$D77F  MULTOUT  — Product (64-bit LE, always valid)
  *
  *   $D7EF        RNDREG   — Random byte (read advances LFSR)
@@ -51,6 +52,10 @@ public:
 private:
     void computeMultiply();
     void computeDivide();
+public:
+    /** fast_divide.vhdl's 32.32 quotient of n / d (d non-zero). */
+    static uint64_t hardwareDivide(uint32_t n, uint32_t d);
+private:
     void advanceRng();
     void updateCycleCounters();
 

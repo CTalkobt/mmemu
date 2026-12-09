@@ -48,6 +48,8 @@ void MOS45GS02::reset() {
     m_state.irqLine = 0; m_state.nmiLine = 0; m_state.nmiPrev = 0; m_state.haltLine = 0;
     m_state.mapInterruptInhibit = false;
     memset(&m_hyperState, 0, sizeof(m_hyperState));
+    m_nmiPending = false;
+    m_flat32.prime = m_flat32.armed = false;
 
     if (m_hyperRom) {
         // MEGA65 reset, as in xemu: leave hypervisor mode and clear MAP, take the
@@ -339,10 +341,21 @@ int MOS45GS02::step() {
     }
     m_state.haltLine = 0;
 
-    // NMI handling (edge-sensitive: triggers on 0→1 transition)
-    // Deferred if MAP interrupt inhibit flag is set
-    if (m_state.nmiLine && !m_state.nmiPrev && !m_state.mapInterruptInhibit) {
-        m_state.nmiPrev = 1;
+    // Interrupts, as gs4510.vhdl's check_for_interrupts: between MAP and EOM
+    // nothing is latched (and the NMI edge detector waits); in $D67D bit 6's
+    // defer window neither is latched. An NMI edge stays pending until taken;
+    // nothing is taken in the hypervisor (InstructionFetch), so an NMI that
+    // arrives there waits for the exit ($D67D bit 7 shows it).
+    const bool deferred = m_interruptsDeferred && m_interruptsDeferred();
+    bool irqPending = false;
+    if (!m_state.mapInterruptInhibit) {
+        if (m_state.nmiLine && !m_state.nmiPrev && !deferred) m_nmiPending = true;
+        m_state.nmiPrev = m_state.nmiLine;
+        irqPending = m_state.irqLine && !(m_state.p & FLAG_I) && !deferred;
+    }
+    if (m_nmiPending && !m_state.hypervisor) {
+        m_nmiPending = false;
+        m_flat32.prime = m_flat32.armed = false;
         push8((uint8_t)(m_state.pc >> 8));
         push8((uint8_t)(m_state.pc & 0xFF));
         push8((m_state.p & ~FLAG_B) | FLAG_E);
@@ -353,11 +366,10 @@ int MOS45GS02::step() {
         m_state.cycles += 7;
         return 7;
     }
-    m_state.nmiPrev = m_state.nmiLine;
 
-    // IRQ handling (level-sensitive: triggers while line asserted and I flag clear)
-    // Deferred if MAP interrupt inhibit flag is set
-    if (m_state.irqLine && !(m_state.p & FLAG_I) && !m_state.mapInterruptInhibit) {
+    // IRQ (level-sensitive: while the line is held and I is clear)
+    if (irqPending && !m_state.hypervisor) {
+        m_flat32.prime = m_flat32.armed = false;
         push8((uint8_t)(m_state.pc >> 8));
         push8((uint8_t)(m_state.pc & 0xFF));
         push8((m_state.p & ~FLAG_B) | FLAG_E);
@@ -558,6 +570,32 @@ int MOS45GS02::step() {
     auto doAnd32 = [&](uint32_t v) { uint32_t q = regRead(8) & v; regWrite(8, q); updateNZ32(q); m_state.cycles += 4; };
     auto doOra32 = [&](uint32_t v) { uint32_t q = regRead(8) | v; regWrite(8, q); updateNZ32(q); m_state.cycles += 4; };
     auto doEor32 = [&](uint32_t v) { uint32_t q = regRead(8) ^ v; regWrite(8, q); updateNZ32(q); m_state.cycles += 4; };
+
+    // Flat 32-bit JMP/JSR/RTS (gs4510.vhdl): each instruction clears
+    // flat32_address(_prime); CLD sets prime and passes the old prime on, so
+    // CLD CLD arms the next JMP/JSR/RTS. $7C is not among them; RTS #imm ($62)
+    // keeps the flag but is fast-tracked to the normal RTS.
+    {
+        const bool prime = m_flat32.prime, armed = m_flat32.armed;
+        m_flat32.prime = m_flat32.armed = false;
+        if (op == 0xD8) {
+            m_flat32.prime = true;
+            m_flat32.armed = prime;
+        } else if (armed) {
+            int extra = -1;
+            if (op == 0x60)
+                extra = flat32Return();
+            else if (m_flat32.enabled &&
+                     (op == 0x4C || op == 0x6C || op == 0x20 || op == 0x22 || op == 0x23))
+                extra = flat32Jump(op);
+            if (extra >= 0) {
+                if (!m_state.haltLine)
+                    m_state.cycles = cyclesAtStart + extra +
+                        instructionCycles(op, opPc, isQuad, is32BitInd, negNegPrefixes, nopPrefixes, false);
+                return (int)(m_state.cycles - cyclesAtStart);
+            }
+        }
+    }
 
     switch (op) {
         case 0x00: { // BRK — software interrupt
@@ -2055,4 +2093,89 @@ bool MOS45GS02::isProgramEnd(IBus* bus) {
 }
 int MOS45GS02::writeCallHarness(IBus* bus, uint32_t scratch, uint32_t routineAddr) {
     bus->write8(scratch, 0x20); bus->write8(scratch+1, routineAddr&0xFF); bus->write8(scratch+2, routineAddr>>8); bus->write8(scratch+3, 0x00); return 4;
+}
+
+// ---------------------------------------------------------------------------
+// Flat 32-bit JMP/JSR/RTS (gs4510.vhdl Flat32Got2ndArgument .. Flat32Dispatch)
+// ---------------------------------------------------------------------------
+
+int MOS45GS02::flat32Jump(uint8_t op) {
+    uint32_t a32;
+    int extra;
+    const uint16_t lo = read8(m_state.pc++);
+    const uint16_t hi = read8(m_state.pc++);
+    uint16_t ptr = (uint16_t)((hi << 8) | lo);
+    if (op == 0x4C || op == 0x20) {
+        // Absolute: the operand is the 32-bit address, LSB first
+        uint32_t b2 = read8(m_state.pc++);
+        uint32_t b3 = read8(m_state.pc++);
+        a32 = ptr | (b2 << 16) | (b3 << 24);
+        extra = 4;
+    } else {
+        // ($nnnn): four bytes at $nnnn. ($nnnn,X) ($23) scales X by 4:
+        // reg_addr(15 downto 2) <= ($nnnn >> 2) + X
+        if (op == 0x23)
+            ptr = (uint16_t)(((((ptr >> 2) + m_state.x) & 0x3FFF) << 2) | (ptr & 3));
+        a32 = (uint32_t)read8(ptr) | ((uint32_t)read8((uint16_t)(ptr + 1)) << 8) |
+              ((uint32_t)read8((uint16_t)(ptr + 2)) << 16) | ((uint32_t)read8((uint16_t)(ptr + 3)) << 24);
+        extra = 6;
+    }
+    // Only JSR absolute saves a return address (Flat32Byte4 -> SaveAddress;
+    // the indirect forms go straight to Flat32Translate): the page number of
+    // the last far jump and the low 14 bits of the PC, most significant byte
+    // pushed first, so a far RTS pulls it LSB first
+    if (op == 0x20) {
+        uint32_t save = (m_flat32.pageNumber << 14) | (m_state.pc & 0x3FFF);
+        push8((uint8_t)(save >> 24));
+        push8((uint8_t)(save >> 16));
+        push8((uint8_t)(save >> 8));
+        push8((uint8_t)save);
+        extra += 4;
+    }
+    flat32Dispatch(a32);
+    return extra;
+}
+
+int MOS45GS02::flat32Return() {
+    uint32_t a32 = pull8();
+    a32 |= (uint32_t)pull8() << 8;
+    a32 |= (uint32_t)pull8() << 16;
+    a32 |= (uint32_t)pull8() << 24;
+    flat32Dispatch(a32);
+    return 6;
+}
+
+bool MOS45GS02::flat32Dispatch(uint32_t a32) {
+    // Flat32Translate: remember the page for a far RTS; bit 31 = virtual
+    m_flat32.pageNumber = (a32 >> 14) & 0x3FFFF;
+    if (a32 & 0x80000000u) {
+        const uint16_t logical = (uint16_t)((a32 >> 14) & 0xFFFF);
+        int hit = -1;
+        for (int i = 0; i < 4 && hit < 0; i++)
+            if (m_flat32.logical[i] == logical) hit = i;
+        if (hit < 0) {
+            // Page fault: trap #65 ($41)
+            _ensureLogger();
+            if (m_logger) m_logger->debug("Far JMP/JSR/RTS to ${:08X}: page fault, trap $41", a32);
+            enterHypervisor((uint16_t)(0x8000 + 0x41 * 4));
+            return false;
+        }
+        a32 = (a32 & 0x3FFF) | ((uint32_t)m_flat32.physical[hit] << 14);
+        m_flat32.pageActive = true;
+        m_flat32.pageId = (uint8_t)hit;
+    }
+    // Flat32Dispatch: PC = $4000 + the offset in the page; MAP the lower
+    // 32 KB's blocks 2-3 (reg_map_low = "1100") with offset bits 19-14 and
+    // megabyte bits 27-20 of the address. The VHDL does not take off the
+    // $4000 the PC adds ("the hypervisor's job"), so code runs from the
+    // address + $4000.
+    m_state.pc = (uint16_t)(0x4000 | (a32 & 0x3FFF));
+    if (m_mapMmu) {
+        MapState ms = m_mapMmu->getMapState();
+        for (int i = 0; i < 4; i++) ms.offsets[i] = a32 & 0xFC000;
+        ms.megabyteLow = ((a32 >> 20) & 0xFF) << 20;
+        ms.enables = (uint8_t)((ms.enables & 0xF0) | 0x0C);
+        m_mapMmu->setMapState(ms);
+    }
+    return true;
 }

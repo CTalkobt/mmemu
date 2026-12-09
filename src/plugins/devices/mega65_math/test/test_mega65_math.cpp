@@ -47,28 +47,42 @@ TEST_CASE(mega65_math_multiply_zero) {
     ASSERT_EQ(read64(dev, 0xD778), (uint64_t)0);
 }
 
+// The divider (fast_divide.vhdl) divides MULTINA by MULTINB on every write to
+// them: DIVOUT is 32.32 fixed point, $D76C-$D76F the whole part
 TEST_CASE(mega65_math_divide_with_remainder) {
     Mega65MathDevice dev(0xD700);
-    write32(dev, 0xD760, 1000);
-    write32(dev, 0xD764, 3);
-    ASSERT_EQ(read64(dev, 0xD768), (uint64_t)333);
-    ASSERT_EQ(read32(dev, 0xD770), (uint32_t)1);
+    write32(dev, 0xD770, 1000);
+    write32(dev, 0xD774, 3);
+    ASSERT_EQ(read64(dev, 0xD768), 0x0000014D55555555ULL);   // 333.333...
+    ASSERT_EQ(read32(dev, 0xD770), (uint32_t)1000);         // inputs unchanged
+    ASSERT_EQ(read64(dev, 0xD778), (uint64_t)3000);         // and the product
 }
 
 TEST_CASE(mega65_math_divide_exact) {
     Mega65MathDevice dev(0xD700);
-    write32(dev, 0xD760, 42);
-    write32(dev, 0xD764, 6);
-    ASSERT_EQ(read64(dev, 0xD768), (uint64_t)7);
-    ASSERT_EQ(read32(dev, 0xD770), (uint32_t)0);
+    write32(dev, 0xD770, 42);
+    write32(dev, 0xD774, 6);
+    ASSERT_EQ(read64(dev, 0xD768), (uint64_t)7 << 32);
 }
 
+// Goldschmidt with rounding at each step: 2/3 gives $AAAAAAAB, not the
+// truncated $AAAAAAAA (checked against a model written from the VHDL)
+TEST_CASE(mega65_math_divide_rounds_as_the_vhdl) {
+    ASSERT_EQ(Mega65MathDevice::hardwareDivide(2, 3), 0x00000000AAAAAAABULL);
+    ASSERT_EQ(Mega65MathDevice::hardwareDivide(1, 3), 0x0000000055555555ULL);
+    // ...and $FFFFFFFF / 1 comes out just below $FFFFFFFF
+    ASSERT_EQ(Mega65MathDevice::hardwareDivide(0xFFFFFFFF, 1), 0xFFFFFFFEFFFFFFFFULL);
+    ASSERT_EQ(Mega65MathDevice::hardwareDivide(1, 0xFFFFFFFF), 0x0000000000000001ULL);
+}
+
+// A zero divisor is ignored: DIVOUT keeps the last result
 TEST_CASE(mega65_math_divide_by_zero) {
     Mega65MathDevice dev(0xD700);
-    write32(dev, 0xD760, 42);
-    write32(dev, 0xD764, 0);
-    ASSERT_EQ(read64(dev, 0xD768), 0xFFFFFFFFFFFFFFFFULL);
-    ASSERT_EQ(read32(dev, 0xD770), 0xFFFFFFFFU);
+    write32(dev, 0xD770, 42);
+    write32(dev, 0xD774, 6);
+    write32(dev, 0xD774, 0);
+    ASSERT_EQ(read64(dev, 0xD768), (uint64_t)7 << 32);
+    ASSERT_EQ(read32(dev, 0xD770), (uint32_t)42);
 }
 
 TEST_CASE(mega65_math_divbusy_zero) {

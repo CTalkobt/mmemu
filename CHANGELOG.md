@@ -7,6 +7,51 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: key repeat, flat 32-bit jumps, all of $D67D, the divider and the raster frame, from the VHDL
+
+The rest of what mmsim had not emulated or not checked against mega65-core's
+VHDL.
+
+- **Keyboard**:
+  - A held key repeats (first after ~0.31 s, then every ~44 ms).
+  - A press within ~0.49 ms of the last is dropped as a glitch, as
+    `matrix_to_ascii.vhdl` does.
+  - `$D613`/`$D614` read the keyboard matrix a segment at a time.
+- **Flat 32-bit JMP/JSR/RTS** (`CLD CLD` before them, `$D67D` bit 1),
+  including the virtual pages (`$D65D`-`$D66F`) and the page-fault trap
+  `$41`. They follow the VHDL's own quirks: the code runs from the address
+  + `$4000`, and the indirect far JSRs push nothing.
+- **`$D67D` bits 3-7**:
+  - bit 4 is the force-fast flag `POKE 0,65` sets;
+  - bit 6 holds off IRQ/NMI for 65535 clocks after it is cleared;
+  - bit 7 is the pending NMI;
+  - bits 3 and 5 are stored (bit 3 has no effect in the VHDL either);
+  - power-on reads `$2A`.
+- **Interrupts in the hypervisor**: no interrupt is taken there any more. An
+  NMI waits until HYPPO exits, as in the VHDL.
+- **CAPS LOCK (ASC/DIN)** locked runs a program at full speed.
+- **The hardware divider** works as the hardware's does:
+  - it divides `$D770` by `$D774`, giving 32.32 fixed point at `$D768`;
+  - it rounds as `fast_divide.vhdl` does, matching bit for bit on 3000
+    random inputs;
+  - a zero divisor keeps the last result.
+
+  It was an integer divider on `$D760`/`$D764`, which the hardware doesn't
+  have, and it wrote a remainder over `$D770`.
+- **The raster frame** is a MEGA65's (cc45 #955):
+  - PAL is 313 lines (`$D012` reads 0-312);
+  - NTSC (`$D06F` bit 7, from the SD card's config) is 65 × 263, and
+    `$D012` reads 6-261;
+  - `$D05D` bit 6 delays the raster by a line.
+
+  It was 312 lines, and `$D06F` didn't change the timing.
+- **The CIA TOD clock** counts the VIC-IV's frames, so it runs at 50 Hz in
+  PAL and 60 Hz in NTSC. The CIAs had been left on a 1.0227 MHz clock, which
+  made their TOD count 60 Hz.
+- **The buffered UARTs** count their bit rate in 40.5 MHz clocks whatever the
+  CPU speed.
+- 23 new tests.
+
 ### MEGA65: the keyboard scanner, virtual keys, $D67D and the buffered UARTs, as the VHDL has them
 
 Checked against mega65-core's VHDL and cc45's runs on a real MEGA65.

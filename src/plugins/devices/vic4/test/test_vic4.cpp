@@ -4,6 +4,7 @@
 #include "libmem/main/memory_bus.h"
 #include "libdebug/main/gfx_view.h"
 #include <vector>
+#include <algorithm>
 
 TEST_CASE(vic4_personality_lock) {
     VIC4 vic;
@@ -1010,6 +1011,94 @@ TEST_CASE(vic4_pal_ntsc) {
     // Set NTSC
     f.vic.ioWrite(nullptr, 0xD06F, 0x80);
     ASSERT(f.vic.isPalNtsc());
+}
+
+// The raster as a MEGA65 reads it (viciv.vhdl; measured on hardware by cc45
+// #955): PAL 0-312, NTSC 6-261 (the counter starts at 7, holds at 262 and is
+// read a line behind). xemu has 0-311 and 0-262.
+namespace {
+int rasterNow(VIC4& v) {
+    uint8_t lo = 0, hi = 0;
+    v.ioRead(nullptr, 0xD012, &lo);
+    v.ioRead(nullptr, 0xD011, &hi);
+    return ((hi & 0x80) << 1) | lo;
+}
+/** The lowest and highest raster read over two frames, a read per cycle. */
+std::pair<int, int> rasterRange(VIC4& v, int cyclesPerLine, int lines) {
+    int lo = 999, hi = -1;
+    for (int c = 0; c < 2 * cyclesPerLine * lines; c++) {
+        v.tick(1);
+        int r = rasterNow(v);
+        lo = std::min(lo, r);
+        hi = std::max(hi, r);
+    }
+    return {lo, hi};
+}
+} // namespace
+
+TEST_CASE(vic4_raster_frame_pal_ntsc) {
+    Vic4Fixture f;
+    f.unlock();
+    ASSERT(f.vic.isPal());
+    ASSERT_EQ(f.vic.linesPerFrame(), 313);
+    auto pal = rasterRange(f.vic, 63, 313);
+    ASSERT_EQ(pal.first, 0);
+    ASSERT_EQ(pal.second, 312);
+
+    f.vic.ioWrite(nullptr, 0xD06F, 0x80);     // NTSC
+    ASSERT(!f.vic.isPal());
+    ASSERT_EQ(f.vic.linesPerFrame(), 263);
+    ASSERT_EQ(f.vic.cyclesPerLine(), 65);
+    auto ntsc = rasterRange(f.vic, 65, 263);
+    ASSERT_EQ(ntsc.first, 6);
+    ASSERT_EQ(ntsc.second, 261);
+
+    f.vic.ioWrite(nullptr, 0xD06F, 0x00);
+    ASSERT_EQ(f.vic.linesPerFrame(), 313);
+}
+
+// The raster IRQ matches the line as read: PAL line 312 interrupts; in NTSC a
+// compare of 0-5 or 262 never matches, and 261 once a frame
+TEST_CASE(vic4_raster_irq_follows_the_frame) {
+    auto irqsPerTwoFrames = [](bool ntsc, int line) {
+        Vic4Fixture f;
+        f.unlock();
+        if (ntsc) f.vic.ioWrite(nullptr, 0xD06F, 0x80);
+        uint8_t d011 = 0;
+        f.vic.ioRead(nullptr, 0xD011, &d011);
+        f.vic.ioWrite(nullptr, 0xD011, (uint8_t)((d011 & 0x7F) | ((line >> 1) & 0x80)));
+        f.vic.ioWrite(nullptr, 0xD012, (uint8_t)line);
+        for (int c = 0; c < 10 * f.vic.cyclesPerLine(); c++) f.vic.tick(1);   // off line 0
+        f.vic.ioWrite(nullptr, 0xD019, 0xFF);
+        int n = 0, cycles = 2 * f.vic.cyclesPerLine() * f.vic.linesPerFrame();
+        for (int c = 0; c < cycles; c++) {
+            f.vic.tick(1);
+            uint8_t irq = 0;
+            f.vic.ioRead(nullptr, 0xD019, &irq);
+            if (irq & 0x01) { n++; f.vic.ioWrite(nullptr, 0xD019, 0x01); }
+        }
+        return n;
+    };
+    ASSERT_EQ(irqsPerTwoFrames(false, 312), 2);
+    ASSERT_EQ(irqsPerTwoFrames(false, 0), 2);
+    ASSERT_EQ(irqsPerTwoFrames(true, 3), 0);
+    ASSERT_EQ(irqsPerTwoFrames(true, 262), 0);
+    ASSERT_EQ(irqsPerTwoFrames(true, 261), 2);
+    ASSERT_EQ(irqsPerTwoFrames(true, 6), 2);
+}
+
+// $D05D bit 6 (raster delay, on at reset): off, the raster reads and matches
+// one line on
+TEST_CASE(vic4_raster_delay_bit) {
+    Vic4Fixture f;
+    f.unlock();
+    uint8_t v = 0;
+    f.vic.ioRead(nullptr, 0xD05D, &v);
+    ASSERT_EQ((int)(v & 0x40), 0x40);
+    for (int c = 0; c < 63 * 100 + 10; c++) f.vic.tick(1);
+    int withDelay = rasterNow(f.vic);
+    f.vic.ioWrite(nullptr, 0xD05D, (uint8_t)(v & ~0x40));
+    ASSERT_EQ(rasterNow(f.vic), withDelay + 1);
 }
 
 // --- 16-colour bitplanes ---

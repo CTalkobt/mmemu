@@ -12,8 +12,16 @@
  * (the registers are decoded only in hypervisor mode, gs4510.vhdl; a real
  * MEGA65 reads $D67D as $00 from a program).
  * In hypervisor mode: these are read/write registers for saved CPU state.
- * $D67D holds the hypervisor feature enables (bit 1 JMP32EN, bit 2 ROMPROT:
- * write-protect $20000-$3FFFF outside the hypervisor, ...).
+ * $D65D-$D66F: the virtual page registers of the flat 32-bit JMP/JSR/RTS
+ * (Flat32State in the CPU).
+ * $D67D, the hypervisor feature enables (gs4510.vhdl):
+ *   bit 0 cartridge enable (reads 0), bit 1 JMP32EN, bit 2 ROMPROT
+ *   (write-protect $20000-$3FFFF outside the hypervisor), bit 3 ASCFAST
+ *   (stored: the VHDL wires it to nothing), bit 4 CPUFAST (the force_fast
+ *   that POKE 0,65 also sets), bit 5 F4502 (stored: mmsim has no 6502
+ *   personality), bit 6 written: hold IRQ/NMI off, and for 65535 clocks
+ *   (~1.6 ms) after it is cleared; read: IEC bus active (0), bit 7 NMI
+ *   pending (read/write).
  * Writing to $D67F (ENTEREXIT) exits hypervisor mode.
  *
  * Call intercepts: before HYPPO sees a user-mode trap, the machine's call
@@ -34,7 +42,7 @@ public:
 
     bool ioRead(IBus* bus, uint32_t addr, uint8_t* val) override;
     bool ioWrite(IBus* bus, uint32_t addr, uint8_t val) override;
-    void reset() override { m_features = FEATURES_RESET; }
+    void reset() override;
     void tick(uint64_t) override {}
 
     std::vector<std::string> deviceAliases() const override { return {"MEGA65_HYPERVISOR", "M45_HYPERVISOR"}; }
@@ -53,9 +61,28 @@ public:
     /** $D67D.2 ROMPROT: writes to $20000-$3FFFF are dropped outside the hypervisor. */
     bool romWriteProtected() const { return (m_features & 0x04) != 0; }
 
+    /** What $D67D reaches outside the CPU, and the device clock for its defer window. */
+    struct FeatureHooks {
+        std::function<bool()>     forceFast;     ///< force_fast now
+        std::function<void(bool)> setForceFast;  ///< bit 4 written
+        std::function<uint64_t()> now;           ///< the ~1 MHz phi clock, in cycles
+    };
+    void setFeatureHooks(FeatureHooks hooks) { m_hooks = std::move(hooks); }
+
+    /** IRQ/NMI held off by $D67D bit 6 (irq_defer_active). */
+    bool interruptsDeferred() const;
+
+    /** 65535 clocks of 40.5 MHz, in phi cycles (985248 Hz). */
+    static constexpr uint64_t DEFER_PHI_CYCLES = 65535ULL * 985248ULL / 40500000ULL;
+
 private:
-    // gs4510.vhdl: flat32_enabled = '1', rom_writeprotect = '0' at power-on
-    static constexpr uint8_t FEATURES_RESET = 0x02;
+    // gs4510.vhdl power-on values: flat32_enabled = '1', rom_writeprotect =
+    // '0', speed_gate_enable_internal = '1', force_4502 = '1'
+    static constexpr uint8_t FEATURES_RESET = 0x2A;
+    FeatureHooks m_hooks;
+    bool     m_deferRequest = false;   // irq_defer_request ($D67D bit 6 written 1)
+    bool     m_deferHeld = false;      // irq_defer_active while the request is held
+    uint64_t m_deferUntil = 0;         // phi cycle the window ends
 
     MOS45GS02* m_cpu;
     uint8_t m_features = FEATURES_RESET;

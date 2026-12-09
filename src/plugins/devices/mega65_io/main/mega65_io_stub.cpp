@@ -19,6 +19,14 @@ void Mega65IoStub::reset() {
     m_keyQueue.clear();
     m_queueHeldEmpty = false;
     m_disableMods = false;
+    m_matrixSegment = 0;
+    m_clockAcc = m_stepClocks = 0;
+    m_scanPos = 0;
+    m_repeatKey = -1;
+    m_repeatTimer = 0;
+    m_repeatExpired = false;
+    m_lastEventKey = m_lastAcceptedKey = -1;
+    m_debounce = 0;
     for (int i = 0; i < 3; i++) {
         if (m_virtKey[i] < M65_KEY_COUNT && m_kbd.virtualKey) m_kbd.virtualKey(m_virtKey[i], false);
         m_virtKey[i] = 0x7F;
@@ -61,8 +69,76 @@ void Mega65IoStub::typeKey(int keyNum) {
     bool upLeft  = m_kbd.cursorLeftUp ? (m_kbd.cursorLeftUp() & 3) != 0 : false;
     Mega65TypingCode tc = mega65TypingCode(keyNum, mods, upLeft, m_disableMods);
     if (!tc.valid) return;
+
+    // matrix_to_ascii.vhdl: a press within cherry_mx_debounce_time of the
+    // last accepted one is a glitch, unless the last event was itself refused
+    // and was another key (prev_key_num /= cur_key_num)
+    int lastEvent = m_lastEventKey;
+    m_lastEventKey = keyNum;
+    if (m_lastAcceptedKey == lastEvent && m_debounce != 0) {
+        ioLog()->debug("key {} ignored: within the debounce time", keyNum);
+        return;
+    }
+    m_lastAcceptedKey = keyNum;
+    m_debounce        = DEBOUNCE_CLOCKS;
+    m_repeatKey       = keyNum;
+    m_repeatTimer     = REPEAT_START_STEPS;
+    m_repeatExpired   = false;
+
     ioLog()->debug("key {} -> ascii=${:02X} petscii=${:02X} mods=${:02X}", keyNum, tc.ascii, tc.petscii, mods);
     pushKey(tc.ascii, tc.petscii, mods);
+}
+
+void Mega65IoStub::tick(uint64_t phiCycles) {
+    // phi cycles to 40.5 MHz CPU clocks, keeping the remainder
+    m_clockAcc += phiCycles * CPU_CLOCK_HZ;
+    uint64_t clocks = m_clockAcc / PHI_HZ;
+    m_clockAcc %= PHI_HZ;
+    m_debounce = clocks >= m_debounce ? 0 : m_debounce - clocks;
+
+    // Nothing repeats: skip whole scans (the position still advances)
+    if (m_repeatKey < 0) {
+        m_stepClocks = (m_stepClocks + clocks) % (SCAN_STEP_CLOCKS * M65_KEY_COUNT);
+        return;
+    }
+    m_stepClocks += clocks;
+    while (m_stepClocks >= SCAN_STEP_CLOCKS) {
+        m_stepClocks -= SCAN_STEP_CLOCKS;
+        scanStep();
+    }
+}
+
+void Mega65IoStub::scanStep() {
+    // One key_num of matrix_to_ascii.vhdl's scan, for a key whose state has
+    // not changed (presses arrive through typeKey)
+    int pos = (int)m_scanPos;
+    if (m_repeatTimer != 0) {
+        m_repeatTimer--;
+    } else if (m_repeatExpired && pos == m_repeatKey &&
+               m_kbd.keyDown && m_kbd.keyDown(pos)) {
+        // Republished with the modifiers held now; CAPS LOCK's case change
+        // is applied only to the first event
+        uint8_t mods = m_kbd.modifiers ? m_kbd.modifiers() : 0;
+        bool upLeft  = m_kbd.cursorLeftUp ? (m_kbd.cursorLeftUp() & 3) != 0 : false;
+        Mega65TypingCode tc = mega65TypingCode(pos, mods & ~M65_BUCKY_CAPS, upLeft, m_disableMods);
+        if (tc.valid) {
+            // The PETSCII code still follows CAPS LOCK's table
+            Mega65TypingCode capsTc = mega65TypingCode(pos, mods, upLeft, m_disableMods);
+            ioLog()->debug("key {} repeats -> ascii=${:02X}", pos, tc.ascii);
+            pushKey(tc.ascii, capsTc.valid ? capsTc.petscii : tc.petscii, mods);
+        }
+    }
+    if (pos == M65_KEY_COUNT - 1) {
+        if (m_repeatExpired) {
+            m_repeatTimer = REPEAT_AGAIN_STEPS;
+            m_repeatExpired = false;
+        } else if (m_repeatTimer == 0) {
+            m_repeatExpired = true;
+        }
+        m_scanPos = 0;
+    } else {
+        m_scanPos++;
+    }
 }
 
 bool Mega65IoStub::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
@@ -118,6 +194,21 @@ bool Mega65IoStub::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
             return true;
         }
 
+        // $D613: segment $D614 of the combined keyboard matrix (keys n*8 to
+        // n*8+7, a 0 bit is down); segments past 8 read $FF (keyboard_complex.vhdl)
+        if (addr == 0xD613) {
+            uint8_t v = 0xFF;
+            if (m_matrixSegment < 9 && m_kbd.keyDown)
+                for (int b = 0; b < 8; b++)
+                    if (m_kbd.keyDown(m_matrixSegment * 8 + b)) v &= (uint8_t)~(1u << b);
+            *val = v;
+            return true;
+        }
+        // $D614: the segment number, read back as written
+        if (addr == 0xD614) {
+            *val = m_matrixSegment;
+            return true;
+        }
         // $D615-$D617: virtual keys, read back as written
         if (addr >= 0xD615 && addr <= 0xD617) {
             *val = m_virtKey[addr - 0xD615];
@@ -175,6 +266,11 @@ bool Mega65IoStub::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
             return true;
         }
 
+        // $D614: choose the matrix segment $D613 reads
+        if (addr == 0xD614) {
+            m_matrixSegment = val;
+            return true;
+        }
         // $D615-$D617: hold the key with this number ($7F or any number past
         // the 72 keys: none). Bit 7 is the on-screen keyboard's (stored only).
         if (addr >= 0xD615 && addr <= 0xD617) {

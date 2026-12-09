@@ -4,10 +4,8 @@
 
 // Offsets from base ($D700)
 static constexpr int OFF_MATHBUSY = 0x0F; // $D70F — bit 7 = DIVBUSY
-static constexpr int OFF_DIVINA   = 0x60; // $D760-$D763
-static constexpr int OFF_DIVINB   = 0x64; // $D764-$D767
-static constexpr int OFF_DIVOUT   = 0x68; // $D768-$D76F (8 bytes)
-static constexpr int OFF_MULTINA  = 0x70; // $D770-$D773 (also div remainder)
+static constexpr int OFF_DIVOUT   = 0x68; // $D768-$D76F: MULTINA / MULTINB, 32.32
+static constexpr int OFF_MULTINA  = 0x70; // $D770-$D773 (also the dividend)
 static constexpr int OFF_MULTINB  = 0x74; // $D774-$D777
 static constexpr int OFF_MULTOUT  = 0x78; // $D778-$D77F (8 bytes)
 static constexpr int OFF_RNDREG   = 0xEF; // $D7EF — random byte
@@ -79,26 +77,77 @@ void Mega65MathDevice::computeMultiply() {
     store64(&m_regs[OFF_MULTOUT], a * b);
 }
 
-void Mega65MathDevice::computeDivide() {
-    uint32_t dividend = load32(&m_regs[OFF_DIVINA]);
-    uint32_t divisor  = load32(&m_regs[OFF_DIVINB]);
+// The divider (mega65-core fast_divide.vhdl): not a long division but six
+// Goldschmidt steps on 68-bit fixed point numbers, rounding at each, so the
+// 32.32 result is usually the rounded quotient and sometimes one more than
+// the truncated one where that is not the nearest. Numbers are three 32-bit
+// words, least significant first (as xemu's model of the same VHDL).
+namespace {
 
-    uint64_t quotient  = 0xFFFFFFFFFFFFFFFFULL;
-    uint32_t remainder = 0xFFFFFFFFU;
-    if (divisor != 0) {
-        quotient  = dividend / divisor;
-        remainder = dividend % divisor;
+void fdivMul(const uint32_t* a, const uint32_t* b, uint32_t* p) {   // p[6] = a[3] * b[3]
+    for (int i = 0; i < 6; i++) p[i] = 0;
+    for (int i = 0; i < 3; i++) {
+        uint64_t carry = 0;
+        for (int j = 0; j < 3; j++) {
+            uint64_t t = (uint64_t)a[i] * b[j] + p[i + j] + carry;
+            p[i + j] = (uint32_t)t;
+            carry = t >> 32;
+        }
+        p[i + 3] = (uint32_t)carry;
     }
+}
 
-    store64(&m_regs[OFF_DIVOUT], quotient);
+// x = bits 135..68 of x * f, plus 1 if bit 67 is set (for dd, not when the
+// result is all ones)
+void fdivMulRound(uint32_t* x, const uint32_t* f, bool checkOnes) {
+    uint32_t p[6];
+    fdivMul(x, f, p);
+    for (int i = 0; i < 3; i++) x[i] = (p[i + 2] >> 4) | (p[i + 3] << 28);
+    x[2] &= 0xF;
+    if ((p[2] >> 3) & 1) {
+        if (checkOnes && x[0] == 0xFFFFFFFFu && x[1] == 0xFFFFFFFFu && x[2] == 0xF) return;
+        if (!++x[0] && !++x[1]) x[2]++;
+        x[2] &= 0xF;
+    }
+}
 
-    // Remainder goes to MULTINA ($D770)
-    m_regs[OFF_MULTINA]     = remainder & 0xFF;
-    m_regs[OFF_MULTINA + 1] = (remainder >> 8) & 0xFF;
-    m_regs[OFF_MULTINA + 2] = (remainder >> 16) & 0xFF;
-    m_regs[OFF_MULTINA + 3] = (remainder >> 24) & 0xFF;
+} // namespace
 
-    // DIVBUSY = 0 (bit 7 of $D70F) — already 0 since we compute instantly
+uint64_t Mega65MathDevice::hardwareDivide(uint32_t n, uint32_t d) {
+    // Normalise: dd = d shifted to bits 67..36, nn = n << (4 + leading zeros of d)
+    uint32_t nn[3] = {0, 0, 0}, dd[3], f[3];
+    int lz = 0;
+    while (!(d & (0x80000000u >> lz))) lz++;
+    dd[0] = 0;
+    dd[1] = (d << lz) << 4;
+    dd[2] = (d << lz) >> 28;
+    const int sh = 4 + lz;
+    nn[sh >> 5] = n << (sh & 31);
+    if (sh & 31) nn[(sh >> 5) + 1] = n >> (32 - (sh & 31));
+    for (int steps = 5;; steps--) {
+        // The end test looks at dd before this step's update
+        const bool done = !steps || (dd[0] == 0xFFFFFFFFu && dd[1] == 0xFFFFFFFFu && dd[2] == 0xF);
+        // f = 2 - dd (70 bits)
+        f[0] = (uint32_t)-dd[0];
+        f[1] = (uint32_t)(-dd[1] - (dd[0] != 0));
+        f[2] = 0x20 - dd[2] - ((dd[0] != 0 || dd[1] != 0) ? 1 : 0);
+        fdivMulRound(nn, f, false);
+        fdivMulRound(dd, f, true);
+        if (done) break;
+    }
+    // Output: (nn + 8) >> 4
+    if ((nn[0] += 8) < 8 && !++nn[1]) nn[2]++;
+    return ((uint64_t)(nn[2] & 0xF) << 60) | ((uint64_t)nn[1] << 28) | (nn[0] >> 4);
+}
+
+void Mega65MathDevice::computeDivide() {
+    // gs4510.vhdl: every write to $D770-$D777 restarts the divider with
+    // MULTINA / MULTINB; a restart with a zero divisor is ignored, so DIVOUT
+    // keeps the last result. Nothing is written back to MULTINA.
+    uint32_t n = load32(&m_regs[OFF_MULTINA]);
+    uint32_t d = load32(&m_regs[OFF_MULTINB]);
+    if (d == 0) return;
+    store64(&m_regs[OFF_DIVOUT], hardwareDivide(n, d));
 }
 
 bool Mega65MathDevice::ioPeek(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
@@ -132,15 +181,12 @@ bool Mega65MathDevice::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
 
     m_regs[off] = val;
 
-    // Recompute on writes to input registers
-    if (off >= OFF_MULTINA && off < OFF_MULTINA + 4)
+    // A write to the inputs ($D770-$D777) recomputes the product and
+    // restarts the divider (the VHDL takes 6 steps; here it is at once)
+    if (off >= OFF_MULTINA && off < OFF_MULTINB + 4) {
         computeMultiply();
-    if (off >= OFF_MULTINB && off < OFF_MULTINB + 4)
-        computeMultiply();
-    if (off >= OFF_DIVINA && off < OFF_DIVINA + 4)
         computeDivide();
-    if (off >= OFF_DIVINB && off < OFF_DIVINB + 4)
-        computeDivide();
+    }
 
     return true;
 }
