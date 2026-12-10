@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 
 #include "plugins/devices/vic3/main/vic3.h"
 #include <vector>
@@ -100,6 +101,20 @@ public:
     void setCpuSpeedSelect(int sel);
     bool isPalNtsc() const;         // $D06F.7 (0=PAL, 1=NTSC)
 
+    /**
+     * The frame by $D06F bit 7 (viciv.vhdl): PAL 63 cycles x 313 lines, the
+     * raster reading 0-312; NTSC 65 x 263, the raster counting from line 7
+     * and held at 262, so $D012 reads 6-261 (a MEGA65's, measured by cc45
+     * #955; xemu has 0-311 and 0-262).
+     */
+    void applyVideoStandard();
+    /** Called with true for NTSC, false for PAL when the standard is applied. */
+    void setStandardHook(std::function<void(bool ntsc)> hook) { m_onStandard = std::move(hook); }
+    static constexpr int PAL_FRAME_LINES  = 313;
+    static constexpr int NTSC_FRAME_LINES = 263;
+    static constexpr int NTSC_FIRST_READ  = 6;    // vicii_first_raster 7, read one line behind
+    static constexpr int NTSC_LAST_READ   = 261;  // vicii_max_raster 262, read one line behind
+
     // Override VIC2 sprite rendering with VIC-IV extensions
     /**
      * Draw the enabled sprites over a V4_FRAME_W x FRAME_H frame, clipped to
@@ -119,6 +134,11 @@ public:
     std::vector<std::string> deviceAliases() const override { return {"VIC4", "VICIV", "VIC-IV"}; }
 
 private:
+    std::function<void(bool)> m_onStandard;
+
+    /** $D012 / raster compare line for the counter's line (see applyVideoStandard). */
+    int reportedLine(int line) const override;
+
     bool m_c128Fast = false;  // C128 2 MHz bit ($D030.0 in VIC-II I/O mode)
     void interpretLegacyRegisters();
     void renderFCM(uint32_t* buf);

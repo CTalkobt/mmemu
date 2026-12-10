@@ -9,6 +9,7 @@
 #include "libcore/main/core_registry.h"
 #include "cpu45gs02.h"
 #include "plugins/devices/sdcard/main/sdcard.h"
+#include "plugins/devices/mega65_hypervisor/main/hypervisor_regs.h"
 #include "plugins/devices/f018b_dma/main/f018b_dma.h"
 #include "plugins/devices/map_mmu/main/c64_bank_controller.h"
 #include "plugins/devices/map_mmu/main/key_register.h"
@@ -726,8 +727,10 @@ TEST_CASE(mega65_cpu_speed_model) {
     int real1 = ciaTicksPer(8100);                 // 1 MHz: still one tick per cycle
     ASSERT(real1 >= 8090 && real1 <= 8110);
     io->dispatchWrite(nullptr, 0x0000, 0x41);      // 40.5 MHz
-    int real40 = ciaTicksPer(8100);                // 8100 / 40.5 = 200 phi ticks
-    ASSERT(real40 >= 195 && real40 <= 205);
+    // 8100 clocks of 40.5 MHz are 197 ticks of PAL's 984375 Hz phi, less the
+    // timer's start
+    int real40 = ciaTicksPer(8100);
+    ASSERT(real40 >= 190 && real40 <= 198);
 
     desc->setWarp(true);
     int warp40 = ciaTicksPer(8100);                // warp ignores the speed
@@ -789,7 +792,7 @@ TEST_CASE(mega65_device_cycles_follow_phi_clock) {
     ASSERT(desc != nullptr);
     auto* cpu = static_cast<MOS45GS02*>(desc->cpus[0].cpu);
     if (cpu->isHypervisor()) cpu->exitHypervisor();
-    ASSERT_EQ(desc->clockHz, 985248.0);
+    ASSERT_EQ(desc->clockHz, 984375.0);           // PAL phi (pixel_driver.vhdl)
     ASSERT(desc->deviceCycles);
 
     // Count the cycles schedulerStep() reports (CPU steps plus DMA/badline stalls)
@@ -875,6 +878,13 @@ TEST_CASE(mega65_hyppo_boot_to_ready) {
         }
     }
     ASSERT(found);
+    // HYPPO write-protects the ROM's RAM through $D67D before starting it
+    auto* hv = dynamic_cast<HypervisorRegs*>(desc->ioRegistry->findHandler("HypervisorRegs"));
+    ASSERT(hv != nullptr);
+    ASSERT(hv->romWriteProtected());
+    uint8_t before = phys->peek8(0x2A000);
+    phys->write8(0x2A000, (uint8_t)~before);
+    ASSERT_EQ((int)phys->peek8(0x2A000), (int)before);
     delete desc;
 }
 
@@ -945,7 +955,10 @@ TEST_CASE(mega65_dload_from_host_d81) {
     if (desc->onReset) desc->onReset(*desc);
     auto* phys = desc->buses[0].bus;
     auto run = [&](long n) { for (long s = 0; s < n; s++) desc->schedulerStep(*desc); };
-    run(7000000);
+    // The card's configuration (sector 1, $DE02) may choose NTSC, which HYPPO
+    // sets in $D06F: the VIC-IV then runs NTSC's frame and the boot takes
+    // longer
+    run(10000000);
     ASSERT(screenHas(phys, { 0x12, 0x05, 0x01, 0x04, 0x19, 0x2E }));   // READY.
 
     std::string d81 = makeTestD81();

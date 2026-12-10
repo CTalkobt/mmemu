@@ -69,6 +69,8 @@ void F018bDmaDevice::reset() {
 bool F018bDmaDevice::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
     uint32_t offset = addr - m_base;
     if (offset >= 16) return false;
+    // gs4510.vhdl: $D70F bit 7 DIVBUSY; MULBUSY (bit 6) is never set
+    if (offset == 0x0F) { *val = (m_divBusy && m_divBusy()) ? 0x80 : 0x00; return true; }
     *val = m_regs[offset];
     return true;
 }

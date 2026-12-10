@@ -47,6 +47,9 @@ The VIC-IV supports traditional C64 modes plus advanced features:
 - **H640**: 80-column text mode.
 - **FCM**: Full Colour Mode (8x8 glyphs with unique colours per pixel).
 - **Palette**: 256 entries from a 4096-colour space.
+- **Raster frame** (`viciv.vhdl`; a MEGA65 measured by cc45 #955): `$D06F` bit 7 chooses PAL (63 cycles × 313 lines, the raster reading 0-312) or NTSC (65 × 263; the counter starts at 7 and holds at 262, and is read a line behind, so `$D012` reads 6-261 and a raster compare of 0-5 or 262 never matches). `$D05D` bit 6 (on at reset) is that one-line delay: off, the raster reads and matches one line on. xemu's frames are 0-311 and 0-262. HYPPO sets `$D06F` bit 7 from the SD card's configuration.
+- **CIA TOD**: the CIAs' TOD input is the VIC-IV's frame (`iomapper.vhdl`), so it counts 50 Hz in PAL and 60 Hz in NTSC.
+- **Phi clock**: the ~1 MHz clock of the CIAs, SIDs, the 1 MHz CPU speed and the VIC-II timing comes from the video frame (`pixel_driver.vhdl`): 63 cycles a raster, 984375 Hz, in PAL and 65, 1022727 Hz, in NTSC. Real time paces it.
 
 ### 4.2 F018B DMA Controller
 The F018B handles high-speed memory transfers within the 28-bit address space:
@@ -56,17 +59,53 @@ The F018B handles high-speed memory transfers within the 28-bit address space:
 - Enhanced DMA mode with extended option lists.
 
 ### 4.3 Math Accelerator
-Hardware registers at `$D760–$D77F` provide fast 32-bit integer multiplication and division.
+Hardware registers at `$D768–$D77F` multiply and divide 32-bit numbers: the product is 64 bits, the quotient 32.32 fixed point with the VHDL divider's rounding (see README-MEGA65-MATH.md).
 
 See [README-MEGA65-MATH.md](README-MEGA65-MATH.md) for detailed register maps and usage.
+
+#### 4.3.1 Audio DMA
+
+Four channels play samples from chip RAM in the background (`gs4510.vhdl`). Their mix plays through the same output as the SIDs.
+
+| Register | |
+|---|---|
+| `$D711` | bit 7 AUDEN: the mix goes to the audio output; bit 6 a fetch is waiting (read only); bits 5, 4 (NOMIX), 3 stored |
+| `$D712` | bits 7 / 6: the left / right side clipped (read only); bit 1 swaps left and right |
+| `$D713` | bits 7-4 the IRQ flags of channels 0-3, bits 3-0 their IRQ enables |
+| `$D714-$D717` | each channel's IRQ offset, in pages before the top address |
+| `$D71C-$D71F` | pan volumes: the right side of channels 0 and 1, the left of 2 and 3 |
+| `$D720` + 16 × *n* | channel *n*'s control: bit 7 enable, 6 repeat, 5 signed (the sample's sign bit is flipped), 4 sine (a 32-step sine table), 3 stop, 2 `sample_valid` (read only), 1-0 width (`00` low nybble, `01` high nybble, `10` 8-bit, `11` 16-bit) |
+| +1-+3 | base address (where repeat restarts) |
+| +4-+6 | time base: a sample every 2^24 / time base clocks of 40.5 MHz |
+| +7-+8 | top address (16 bits): there the channel stops or, with repeat, restarts at the base |
+| +9 | volume (channels 0 and 1 left, 2 and 3 right) |
+| +A-+C | current address (it changes when +C is written) |
+| +D-+F | timing counter (it changes when +F is written) |
+
+- **Fetches** happen only while the CPU runs at 40 MHz. Below that, a channel stops after its first fetch until the CPU is back at full speed.
+- **`sample_valid`** is set by the first sample and is reset only by a power-off, not by a reset. It is not in the MEGA65 Book, and xemu reads it as 0 (cc45 #971).
+- **IRQ**: when a channel's address reaches its IRQ point, it sets its flag, clears its enable and raises an IRQ. The CPU takes it only if I is clear; with I set the IRQ is lost.
+- **Power-on**: every channel starts at its top address, so `$D720` reads with stop set (`$08`).
+- **Not emulated**: the audio mixer (`$D6F4`/`$D6F5`, NOMIX), so the mix is simply added to the SIDs' output, and the CPU's direct PCM registers (`$D6F8`-`$D6FB`).
 
 ### 4.4 Hypervisor (HYPPO)
 The MEGA65 includes a privileged hypervisor mode implemented in the 45GS02 CPU:
 - **HYPPO ROM** (`HICKUP.M65`, 16KB) is loaded at `$8000-$BFFF` in hypervisor mode.
 - On reset, the CPU enters hypervisor at `$8100` (rather than reading the standard reset vector).
 - **SYSCALL traps** ($D640-$D67F): user-mode writes trigger hypervisor entry at computed trap addresses.
-- **Virtualisation control registers** ($D640-$D67F): in hypervisor mode, these provide read/write access to saved CPU state.
+- **Virtualisation control registers** ($D640-$D67F): in hypervisor mode, these provide read/write access to saved CPU state. A program (user mode) reads them as `$00`: `gs4510.vhdl` decodes them only in the hypervisor.
+- **`$D67D`**, the hypervisor feature enables (`gs4510.vhdl`; `$2A` at power-on, `$6B` from HYPPO's reset):
+  - bit 1 (JMP32EN) enables the flat 32-bit JMP/JSR (below);
+  - bit 2 (ROMPROT) write-protects `$20000-$3FFFF` for everything but the hypervisor, CPU and DMA writes alike. HYPPO sets it before it starts the ROM; its `rom_writeenable` / `rom_writeprotect` traps clear and set it;
+  - bit 3 (ASCFAST) is stored: the VHDL wires it to nothing. A locked ASC/DIN (CAPS LOCK) key runs a program at full speed regardless;
+  - bit 4 (CPUFAST) is the force_fast that `POKE 0,65` sets and `POKE 0,64` clears;
+  - bit 5 (F4502), cleared, lets C64-I/O code run as a 6502 (below);
+  - bit 6, written 1, holds off IRQ and NMI, and for 65535 clocks (~1.6 ms) after it is cleared; it reads the IEC bus state (0);
+  - bit 7 is the pending NMI, read and written.
+- **Interrupts in the hypervisor**: none is taken. An NMI that arrives there stays pending (`$D67D` bit 7) and is taken after the exit; HYPPO clears it before starting the ROM.
+- **Flat 32-bit JMP/JSR/RTS**: `CLD CLD` before `JMP $nnnnnnnn` (`$4C`, four operand bytes), `JMP ($nnnn)`, `JSR $nnnnnnnn`, `JSR ($nnnn)`, `JSR ($nnnn,X)` (X scaled by 4) or `RTS` jumps to a 32-bit address: its 16 KB page is MAPped in at `$4000-$7FFF` and PC = `$4000` + the offset in it. As in the VHDL, the code runs from the address + `$4000`, and only `JSR $nnnnnnnn` pushes a return address (4 bytes: the page of the last far jump and the PC's low 14 bits). An address with bit 31 set is virtual: it is looked up in the four page registers `$D660-$D66F` (logical and physical page each), and a miss traps to the hypervisor (trap `$41`). `$D65D-$D65F` show the current page.
 - Writing `$D67F` exits hypervisor mode and restores user-mode state.
+- **RAM over a reset**: a reset keeps RAM, as a real MEGA65 does (a program sees what an earlier one left); only the ROM image at `$20000` is restored.
 
 The machine factory searches for `HICKUP.M65` in the `hyppo` paths of `machines/mega65.json` (`roms/mega65/`, the current directory, `~/.local/share/mmsim/`); `importmega65` extracts it from an installed xemu. If not found, the machine falls back to the standard C64 reset vector.
 
@@ -105,7 +144,45 @@ See [README-45GS02.md](README-45GS02.md) for detailed hypervisor register maps.
 
 ---
 
-### 4.7 RS-232 cartridge and modem
+### 4.7 Keyboard
+
+A key goes into the keyboard matrix (the CIA scan sees the 64 C64 keys) and through the hardware scanner, which queues a typing event for BASIC 65 and programs. The codes are `matrix_to_ascii.vhdl`'s tables (`src/plugins/devices/mega65_io/main/mega65_key_tables.cpp`, generated from it).
+
+| Register | |
+|---|---|
+| `$D610` | ASCII code of the event at the head of the queue, `$00` if empty (write: next event). F1-F14 are `$F1-$FE`, RUN/STOP `$03`, letters ASCII; an event with no ASCII code reads `$FF` |
+| `$D619` | PETSCII code of the same event, `$FF` if empty (write: next event) |
+| `$D60A` | bit 7 an event is waiting, bits 0-6 its modifiers. Writing bit 7 = 0 empties the queue and keeps it empty until bit 7 = 1 is written |
+| `$D611` | modifiers held now: LSHIFT, RSHIFT, CTRL, MEGA, ALT, NO SCROLL, CAPS LOCK (bits 0-6); bit 7 (r/w) stops the modifiers choosing the table |
+| `$D60F` | bit 0 cursor LEFT, bit 1 cursor UP held; bit 5 = 0 (not real hardware) |
+| `$D615-$D617` | virtual keys: write a key number to hold that key, `$7F` to release; `$52` holds RESTORE, `$72` taps it. Read back as written |
+
+The queue holds five events (one presented, four waiting); more are lost. The table follows the modifiers: MEGA, then ALT, then SHIFT (or cursor UP/LEFT), then CTRL, then CAPS LOCK. CAPS LOCK locks; it makes letters upper case.
+
+Key numbers are CIA port A line × 8 + port B bit (A = 10, LSHIFT = 15, RSHIFT = 52, CTRL = 58, MEGA = 61, RUN/STOP = 63) and the C65 row: NO SCROLL 64, TAB 65, ALT 66, HELP 67, F9 68, F11 69, F13 70, ESC 71. Key 57 is the left arrow (`_`).
+
+PC keys: ESC → RUN/STOP, F1 → ESC, F2 → ALT, F3 → CAPS LOCK, F4 → NO SCROLL, F5-F8 → F1/F3/F5/F7, F9-F12 → F9-F12, Alt → MEGA; Shift with an F key gives the even one.
+
+A key held (also through `$D615`) repeats, as `matrix_to_ascii.vhdl` times it: the first repeat after ~0.31 s, then every ~44 ms, with the modifiers held then. A press within ~0.49 ms of the last accepted one is taken for a glitch (the VHDL's debounce). xemu does neither (cc45 #956).
+
+`$D614` chooses a segment of the combined matrix (0-8: keys 8*n to 8*n+7) and `$D613` reads it, a 0 bit for a key down; segments 9 and up read `$FF`.
+
+### 4.8 Buffered UARTs
+
+Eight UARTs at `$D0E0-$D0EF` in the C65 and MEGA65 I/O personalities (`buffereduart.vhdl`; in C64 mode `$D0E0` is VIC-II space). Each has a 256-byte receive ring and a 256-byte send ring (255 bytes usable).
+
+| Register | |
+|---|---|
+| `$D0E0` | bits 0-3 the UART the others show (8-15 read `$FF`); bit 4 loopback (UART *i* receives what UART 7-*i* sends); bits 5-7 IRQ enables (stored) |
+| `$D0E1` | bit 6 RX empty, 5 TX empty, 4 RX full, 3 TX full; bits 0-2 per-UART IRQ enables (r/w) |
+| `$D0E2` | the received byte presented; write to take the next |
+| `$D0E3` | write a byte to send; reads the last byte written |
+| `$D0E4-$D0E6` | bit-rate divisor: a bit lasts divisor + 1 clocks of 40.5 MHz, whatever the CPU speed |
+| `$D0EC-$D0EF` | RX write, RX read, TX write, TX read pointers |
+
+The VHDL never raises the UARTs' interrupt, so neither does mmsim. Nothing is connected by default; `serial uart<N>:<spec>` wires UART *N* to a link (`serial uart0:tcp:6400`, `serial uart1:loopback`, `file:PATH`).
+
+### 4.9 RS-232 cartridge and modem
 The `rs232` expansion slot takes a SwiftLink or Turbo232 on the expansion port (`expansion rs232 swiftlink [DE00|DF00|D700]`). It is a 6551 on /NMI, ticking with the 1 MHz devices at any CPU speed. `serial modem` puts a Hayes modem behind it that dials the internet (`ATDT host[:port]`, PETSCII); see `doc/README-C64.md` §2.12.
 
 As on the hardware, `$DE00-$DFFF` are the cartridge's only while nothing else is mapped there:
@@ -114,4 +191,30 @@ As on the hardware, `$DE00-$DFFF` are the cartridge's only while nothing else is
 
 ## 5. Development Status in mmsim
 
-The MEGA65 implementation includes the **45GS02 CPU** with hypervisor support, **VIC-IV** video (VIC-II/III/IV modes, FCM, NCM), **F018B DMA**, **MAP MMU**, **Math Accelerator**, dual SID, dual CIA, and **HYPPO hypervisor ROM** loading. Integration testing and further peripheral work is ongoing.
+The MEGA65 implementation includes the **45GS02 CPU** with hypervisor support, **VIC-IV** video (VIC-II/III/IV modes, FCM, NCM), **F018B DMA**, **MAP MMU**, **Math Accelerator**, dual SID, dual CIA, the **hardware keyboard scanner** and virtual keys, **buffered UARTs**, and **HYPPO hypervisor ROM** loading. Integration testing and further peripheral work is ongoing.
+
+The keyboard registers, `$D67D`, the flat 32-bit jumps, the buffered UARTs, the divider and the raster frame were checked against mega65-core's VHDL (`c65uart.vhdl`, `matrix_to_ascii.vhdl`, `iomapper.vhdl`, `gs4510.vhdl`, `buffereduart.vhdl`, `fast_divide.vhdl`, `viciv.vhdl`) and cc45's hardware runs: `src/plugins/machines/mega65/test/test_mega65_io_accuracy.cpp`, `src/plugins/devices/vic4/test/test_vic4.cpp`.
+
+#### 6502 personality
+
+With `$D67D` bit 5 clear, the CPU decodes code as a 6502 (`gs4510.vhdl` emu6502). This needs all of the following:
+- C64 I/O (`$D02F` personality C64);
+- the CPU is outside the hypervisor;
+- nothing is MAPped;
+- the PC is not in the KERNAL test's range.
+
+The VHDL means that test to keep the C65's C64-mode KERNAL on the 4502. But `reg_pc(15 downto 11) = "111"` compares as numbers, so in practice it covers `$3800-$3FFF` with HIRAM on, not `$E000-$FFFF`.
+
+The 6502's documented opcodes run as the 4502 runs them. The other 106, the 4502's own opcodes, decode as the VHDL's 6502 table has them:
+- **NOPs**: `$1A`, `$80`, `$04`, `$0C`, `$1C`, ... take their operands but read no memory.
+- **LAX**: loads A and X.
+- **SAX**: stores X, because the VHDL's store of A is overridden.
+- **SLO, RLA, SRE, RRA, DCP, ISC**: only shift, increment or decrement memory; the accumulator half is gated off.
+- **ANC, ALR**: AND, with the shift's flags.
+- **ARR**: only sets ROR's flags.
+- **AXS**: only ANDs.
+- **LAS**: loads the byte after the instruction.
+- **`$EB`**: is SBC.
+- **Traps**: XAA, AHX, SHX, SHY and TAS trap to the hypervisor (`$46`), and KIL too (`$47`).
+
+Cycles are the NMOS 6502's. Not emulated: ARR's stray write of its result (to an address left over from an earlier instruction).

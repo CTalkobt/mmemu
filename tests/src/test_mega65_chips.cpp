@@ -276,33 +276,22 @@ TEST_CASE(mega65_chips_math) {
 
     ASSERT_EQ(prod, (uint64_t)0x00010000);
 
-    // Math divide
-    write32(dev, 0xD760, 0x00010000);
-    write32(dev, 0xD764, 0x0100);
+    // Math divide: MULTINA / MULTINB as 32.32 fixed point (fast_divide.vhdl)
+    write32(dev, 0xD770, 0x00010000);
+    write32(dev, 0xD774, 0x0100);
 
     uint8_t qb[8];
     for (int i = 0; i < 8; ++i) dev.ioRead(nullptr, 0xD768 + i, &qb[i]);
     uint64_t qlo = qb[0] | (uint64_t(qb[1]) << 8) | (uint64_t(qb[2]) << 16) | (uint64_t(qb[3]) << 24);
     uint64_t qhi = qb[4] | (uint64_t(qb[5]) << 8) | (uint64_t(qb[6]) << 16) | (uint64_t(qb[7]) << 24);
     uint64_t quot = qlo | (qhi << 32);
+    ASSERT_EQ(quot, (uint64_t)0x0100 << 32);
 
-    uint8_t rb[4];
-    for (int i = 0; i < 4; ++i) dev.ioRead(nullptr, 0xD770 + i, &rb[i]);
-    uint32_t rem = rb[0] | (uint32_t(rb[1]) << 8) | (uint32_t(rb[2]) << 16) | (uint32_t(rb[3]) << 24);
-
-    ASSERT_EQ(quot, (uint64_t)0x0100);
-    ASSERT_EQ(rem, (uint32_t)0x0000);
-
-    // Math divide by zero
-    write32(dev, 0xD760, 42);
-    write32(dev, 0xD764, 0);
-
+    // Divide by zero is ignored: the last result stays
+    write32(dev, 0xD774, 0);
     for (int i = 0; i < 8; ++i) dev.ioRead(nullptr, 0xD768 + i, &qb[i]);
-    qlo = qb[0] | (uint64_t(qb[1]) << 8) | (uint64_t(qb[2]) << 16) | (uint64_t(qb[3]) << 24);
     qhi = qb[4] | (uint64_t(qb[5]) << 8) | (uint64_t(qb[6]) << 16) | (uint64_t(qb[7]) << 24);
-    quot = qlo | (qhi << 32);
-
-    ASSERT_EQ(quot & 0xFFFF, 0xFFFF);
+    ASSERT_EQ(qhi, (uint64_t)0x0100);
 }
 
 TEST_CASE(mega65_chips_sid_dispatch) {

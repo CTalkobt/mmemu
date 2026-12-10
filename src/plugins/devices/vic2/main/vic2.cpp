@@ -589,14 +589,17 @@ void VIC2::nextLine() {
         if (m_stallBacklog && isBadline(m_rasterLine))
             *m_stallBacklog += 40 + m_badlineExtra;
 
-        // Check for raster IRQ (line 0's waits for the frame start)
-        if (!m_frameStartPending) rasterCompare();
+        // Check for raster IRQ (line 0's waits for the frame start); a line
+        // that reads as the one before (the VIC-IV's clamped counter) does not
+        // match again
+        const int prevLine = m_rasterLine == 0 ? m_linesPerFrame - 1 : m_rasterLine - 1;
+        if (!m_frameStartPending && reportedLine(m_rasterLine) != reportedLine(prevLine)) rasterCompare();
     }
 }
 
 void VIC2::rasterCompare() {
     uint16_t rasterCmp = ((m_regs[SCR1] & SCR1_RASTER8) << 1) | m_regs[RASTER];
-    if (m_rasterLine == rasterCmp) {
+    if (reportedLine(m_rasterLine) == rasterCmp) {
         if (!(m_regs[IRQ] & IRQ_RST)) {
             m_regs[IRQ] |= IRQ_RST;
             updateIrq();
@@ -611,7 +614,7 @@ void VIC2::frameStart() {
     m_frameStartPending = false;
     m_lpTriggered = false;
     if (m_lpLow) triggerLightPen(true);
-    rasterCompare();
+    if (reportedLine(0) != reportedLine(m_linesPerFrame - 1)) rasterCompare();
 }
 
 void VIC2::log(int level, const char* msg) const {
@@ -1072,8 +1075,9 @@ void VIC2::triggerLightPen(bool retrigger) {
     if (m_lpTriggered) return;
     m_lpTriggered = true;
     const int c = (int)(m_cycleAccum % (uint64_t)m_cyclesPerLine);
-    const int line = visibleLine();
-    if (line == m_linesPerFrame - 1 && c > 0) return;            // not on the last line
+    const int raw = m_frameStartPending ? m_linesPerFrame - 1 : m_rasterLine;
+    const int line = reportedLine(raw);
+    if (raw == m_linesPerFrame - 1 && c > 0) return;             // not on the last line
     int x = cycleXpos(c) / 2 + 2;
     if (retrigger) x = m_cyclesPerLine == NTSC_CYCLES_PER_LINE ? 0xD5 : 0xD1;
     m_regs[LPX] = (uint8_t)x;

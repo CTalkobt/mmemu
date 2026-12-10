@@ -111,7 +111,7 @@ TEST_CASE(mega65_keyboard_matches_c64_matrix) {
         {"9", "I", "J", "0", "M", "K", "O", "N"},
         {"+", "P", "L", "-", ".", ":", "@", ","},
         {"POUND", "*", ";", "HOME", "RSHIFT", "=", "^", "/"},
-        {"1", "ESC", "CTRL", "2", "SPACE", "COMMODORE", "Q", "RUNSTOP"},
+        {"1", "_", "CTRL", "2", "SPACE", "COMMODORE", "Q", "RUNSTOP"},
     };
     KbdMega65 kbd;
     IPortDevice* colPort = kbd.getPort(0);

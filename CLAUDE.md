@@ -4,387 +4,177 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-**mmsim** (Multi-Machine Simulator) is a universal 8/16-bit emulation platform with a modular, plugin-based architecture. It supports Commodore computers (C64, VIC-20, PET) and MEGA65. The system is organized into core libraries, plugins, and three independent frontends (CLI, GUI, MCP).
+**mmsim** (Multi-Machine Simulator; binaries `mmemu-*`) is an 8/16-bit emulation platform with a plugin architecture. Version **0.4.0** (unreleased; `VERSION`). Core libraries, CPU/device/machine plugins and three frontends (CLI, GUI, MCP).
+
+**98 machines** in 19 families (`echo list | bin/mmemu-cli` lists them):
+
+| Family | Machines (examples) |
+|--------|---------------------|
+| Commodore | PET, VIC-20, C64, C128, C16/Plus/4, MEGA65 (`mega65`, `rawMega65`) |
+| Commander X16 | X16 (VERA, YM2151) |
+| Atari | 400/800/XL/XE, 2600 |
+| Apple | Apple II family, IIgs |
+| Acorn | BBC Micro, Electron |
+| Sinclair | ZX Spectrum (AY, DivMMC/esxDOS) |
+| Tandy/Radio Shack | TRS-80 Model I/III/4/4P, CoCo 1/2/3, MC-10 |
+| Model 100 family | Tandy 100/102/200, Kyocera KC-85, NEC PC-8201, Olivetti M10 |
+| Dragon / Matra | Dragon 32/64/200-E/Pro, Tano, Alice 32/90 |
+| Nintendo | NES/Famicom, SNES (Super Game Boy), Game Boy, Game Boy Color |
+| Raw CPUs | `raw6502`, `raw6809`, `rawz80`, `rawMega65`, ... for bare CPU work |
+
+CPU cores: 6502/6510/65C02, 45GS02, 65816, 6801/6803, 6809/HD6309, Z80, 8085, SM83 (Game Boy), ARM.
 
 ---
 
 ## Build System & Common Commands
 
-### Build Targets
+- **`make -j 12 all`** — CLI, GUI, MCP and all plugins (~70 `.so` in `lib/`).
+- **`make cli` / `gui` / `mcp`** — `bin/mmemu-cli`, `bin/mmemu-gui` (wxWidgets, SDL2, ALSA), `bin/mmemu-mcp`.
+- **`make -j 12 test`** — unit tests (**1919**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
+- **`make test-mega65`** — 45GS02 cross-validation (needs `ca45`). **`make test-mcp`**, **`make test-gdb`**.
+- **`make man`** — man pages from the Markdown docs (`pandoc`; docs are read as GitHub Markdown).
+- **`make clean`**, **`make serve`**.
 
-- **`make all`** — Build everything: CLI, GUI, MCP binaries, and all plugins.
-- **`make cli`** — Build the command-line interface (`bin/mmemu-cli`).
-- **`make gui`** — Build the graphical debugger (`bin/mmemu-gui`), requires wxWidgets.
-- **`make mcp`** — Build the MCP server (`bin/mmemu-mcp`).
-- **`make plugins`** — Build all `.so` plugin modules in `lib/`.
-- **`make libs`** — Build static archive libraries (for internal development use).
-- **`make test`** — Build and run the complete test suite (~517 tests) plus extended test suites (MCP, GDB).
-- **`make test-mega65`** — Run MEGA65 45GS02 cross-validation tests (requires `ca45` assembler).
-- **`make test-mcp`** — Run MCP Python integration tests.
-- **`make test-gdb`** — Run GDB RSP protocol integration tests.
-- **`make man`** — Generate man pages from Markdown documentation (requires `pandoc`).
-- **`make clean`** — Remove all build artifacts.
-- **`make serve`** — Start the MCP server with configuration examples.
+Always build with `make -j 12`. A clean build takes about a minute; it currently prints ~90 compiler warnings (no errors).
 
-### Parallel Build Performance
-
-**IMPORTANT:** Always use `make -j 12` for faster builds and test execution. The Makefile is highly parallelizable:
+Run a subset of the unit tests with a glob:
 
 ```bash
-make -j 12 all                 # Build everything in parallel (~4-5x faster)
-make -j 12 test                # Run full test suite in parallel
-make -j 12 plugins             # Build all plugins concurrently
-make -j 12 cli gui mcp         # Build all frontends in parallel
+bin/mmemu-test "*vic20*"
+bin/mmemu-test "*mega65*"
+./tests/45gs02/validate.py tests/45gs02/arithmetic.s
+python3 tests/45gs02/opcode_compare.py      # every 45GS02 opcode, mmsim vs xemu
 ```
 
-Parallel builds complete in **~30-60 seconds** vs. **2-3 minutes** serially. This is essential for iterative development and CI/CD. The `-j 12` flag uses up to 12 concurrent jobs; adjust based on your CPU core count (typically `nproc / 2` is optimal to avoid system overload).
-
-### Running Individual Tests
-
-The test suite is compiled into a single binary (`bin/mmemu-test`). You can filter tests:
-
-```bash
-make test                              # Run all tests
-bin/mmemu-test "*vic20*"               # Run VIC-20 tests
-bin/mmemu-test "*cpu6502*"             # Run 6502 CPU tests
-bin/mmemu-test "*sparse*"              # Run SparseMemoryBus tests
-./tests/45gs02/validate.py tests/45gs02/arithmetic.s  # Run single 45GS02 validation
-```
-
-Test source files are colocated with their modules: `src/libmem/test/test_flatmembus.cpp`, `src/plugins/6502/test/test_cpu6502.cpp`, etc.
+Tests run at max speed (`--speed max`); the GUI and CLI default to real time.
 
 ---
 
 ## Architecture Overview
 
-### Core Libraries (Static Archives in `lib/internal/`)
+### Core Libraries (static archives in `lib/internal/`)
 
 | Library | Purpose |
 |---------|---------|
-| **libmem** | Abstract address bus (`IBus`), `FlatMemoryBus`, `SparseMemoryBus` (28-bit for MEGA65) |
-| **libcore** | CPU core interface (`ICore`), machine configuration, machine registry |
-| **libdevices** | I/O handler infrastructure (`IOHandler`, `IORegistry`), device interfaces (`IPortDevice`, `ISignalLine`) |
-| **libtoolchain** | Symbol table, disassembly, assembly, expression evaluator |
-| **libdebug** | Breakpoints, watchpoints, trace buffer, debug context, stack tracing |
-| **libplugins** | Plugin loader (`dlopen`/`dlsym`), logging infrastructure |
+| **libmem** | Address bus (`IBus`), `FlatMemoryBus`, `SparseMemoryBus` (28-bit, MEGA65) |
+| **libcore** | CPU interface (`ICore`), machine descriptors, `MachineRegistry`, `SimConfig` |
+| **libdevices** | `IOHandler`, `IORegistry`, `IPortDevice`, `ISignalLine`, `IOHandler::deviceCommand` |
+| **libtoolchain** | Symbols, disassemblers, assemblers, expression evaluator |
+| **libdebug** | Breakpoints, watchpoints, trace buffer, reverse step, stack tracing |
+| **libplugins** | Plugin loader (`dlopen`/`dlsym`), logging |
 
 ### Plugin System
 
-All CPU cores, devices, and machine presets are **dynamically loaded** `.so` modules at startup. The plugin loader:
-1. Scans `./lib/` for `.so` files
-2. Calls the `mmemuPluginInit()` entry point
-3. Registers cores, devices, disassemblers, assemblers, and machine factories
+CPU cores, devices and machine presets are `.so` plugins loaded from `./lib/` at startup (`mmemuPluginInit()`), with `RTLD_GLOBAL`. Each plugin's soname is its file name and it finds the plugins it links to in its own directory (`$ORIGIN`).
 
-Key plugins:
-- **mmemu-plugin-6502.so** — MOS 6502, 6510 CPU cores; 6502 disassembler/assembler
-- **mmemu-plugin-45gs02.so** — MEGA65 45GS02 CPU core (with hypervisor mode)
-- **mmemu-plugin-vic20.so**, **mmemu-plugin-c64.so**, **mmemu-plugin-pet.so** — Machine presets
-- **mmemu-plugin-vic2.so**, **mmemu-plugin-sid6581.so** — Commodore devices
-- **mmemu-plugin-map-mmu.so**, **mmemu-plugin-f018b-dma.so** — MEGA65 peripherals
-- **mmemu-plugin-mega65.so** — MEGA65 machine preset (includes hypervisor registers, HYPPO ROM loading)
-- **mmemu-plugin-cbm-loader.so** — `.prg`, `.crt`, `.d64`, `.d71`, `.d80`, `.d81`, `.d82`, `.g64`, `.t64` file loaders
-- **mmemu-plugin-datasette.so** — Tape (`.tap`) support
+**One device, one plugin (#395).** Each CPU or device source is compiled into exactly one plugin. A plugin that uses another plugin's CPU or device lists `$(LIBDIR)/mmemu-plugin-<name>.so` as a prerequisite of its `.so` rule and links to it; never add the other plugin's sources to its `_SRCS`. An extension links to its base (VIC4 → VIC3 → VIC2, SID pair → SID, SNES → Game Boy). A chip shared by several machines gets its own plugin (`spectrum_ay`, `sn76489`, `coco_tape`, `mc6847`, `serial_endpoint`).
+
+### Frontends
+
+- **CLI** (`src/cli/main/`): interpreter, Lua scripting, GDB RSP server (`--gdb-port`), VICE binary monitor protocol (`--vice-monitor-port`), MEGA65 serial monitor (`--serial-monitor-port`), BASIC tokeniser (`--tokenize`), hardware/xemu cross-validation bridges.
+- **GUI** (`src/gui/main/`): wxWidgets dockable panes (screen, registers, memory, disassembly, breakpoints, symbols, trace, tape, drive status, SID scope, MEGA65 status, ...). The machine list is a tree of vendors. Viewers/editors are GUI panes, not separate programs.
+- **MCP** (`src/mcp/main/main.cpp`): **95 tools** (machine control, memory, assembler, snapshots, diff, routine analysis, test generation, audio recording, SID, reverse step, graphics rendering).
+
+### Key Patterns
+
+- **Data-driven machines**: JSON presets (e.g. `c64.json`) plus C++ factories, assembled by `JsonMachineLoader`/`MachineRegistry`.
+- **Expression evaluator** (libdebug) everywhere: CLI, GUI dialogs, breakpoint conditions, MCP.
+- **Breakpoints**: `EXEC`, `READ_WATCH`, `WRITE_WATCH`; conditions are evaluated after the CPU event.
+- **Audio**: devices hand samples to the audio thread through `SampleQueue` (locked). Never share an unlocked container with the audio thread.
+- **Machine teardown**: stop the audio stream first; delete the old machine only once no pane points at it.
+- **Assemblers**: `ToolchainRegistry` with `resolveAssembler()` precedence runtime override → machine-preferred (`"assembler"` in the machine JSON) → ISA default. Tool paths come from `config.json` (`./`, `~/.local/share/mmsim/`, `/usr/local/share/mmsim/`). `CA45Assembler` for the 45GS02.
 
 ---
 
 ## Directory Structure
 
 ```
-mmsim/
-├── src/                           # All source code
-│   ├── libmem/main/               # Memory bus abstractions
-│   │   └── sparse_memory_bus.cpp  # SparseMemoryBus (28-bit MEGA65)
-│   ├── libcore/main/              # Machine descriptor, CPU interface
-│   │   └── json_machine_loader.cpp
-│   ├── libdevices/main/           # IOHandler, IORegistry
-│   ├── libtoolchain/main/         # Disassembler, assembler, symbols
-│   ├── libdebug/main/             # Breakpoints, expressions, trace
-│   ├── cli/main/                  # CLI target
-│   ├── gui/main/                  # GUI target (wxWidgets)
-│   │   └── dialogs/               # Modal dialogs (Assembly, Calculator, etc.)
-│   ├── mcp/main/                  # MCP server target
-│   ├── plugins/
-│   │   ├── 6502/main/             # 6502/6510 CPU cores
-│   │   ├── 45gs02/main/           # 45GS02 CPU core
-│   │   ├── devices/               # Individual I/O devices
-│   │   │   ├── vic2/              # VIC-II chip (C64)
-│   │   │   ├── sid6581/           # SID chip (C64)
-│   │   │   ├── f018b_dma/         # DMA controller (MEGA65)
-│   │   │   ├── map_mmu/           # Memory map MMU (MEGA65)
-│   │   │   ├── hypervisor/        # Hypervisor virtualisation registers (MEGA65)
-│   │   │   └── ... (others)
-│   │   └── machines/              # Machine presets
-│   │       ├── vic20/
-│   │       ├── c64/
-│   │       ├── pet/
-│   │       └── mega65/
-│   ├── include/                   # Common headers (mmemu_plugin_api.h, etc.)
-│   └── plugin_loader/main/        # Plugin discovery and loading
-├── tests/                         # Integration tests, test utilities
-│   └── 45gs02/                    # 45GS02 cross-validation suite
-├── doc/                           # Device documentation (README-*.md)
-├── roms/                          # ROM images (.bin files) organized by machine
-├── lib/                           # Built plugins (.so files)
-├── bin/                           # Built binaries
-├── CHANGELOG.md                   # Release notes (keep up-to-date with recent work)
-├── STYLEGUIDE.md                  # C++ naming, formatting conventions
-└── Makefile                       # Build automation
+src/libmem|libcore|libdevices|libtoolchain|libdebug/main/   core libraries
+src/plugin_loader/main/                                     plugin loader
+src/cli|gui|mcp/main/                                       frontends
+src/plugins/<cpu>/                                          6502 45gs02 65816 6801 6809 8085 z80 arm
+src/plugins/devices/<chip>/                                 ~75 devices (vic2..vic4, sid6581, f018b_dma, map_mmu, gime, wd17xx, ...)
+src/plugins/machines/<family>/                              apple2 atari atari2600 bbc c128 c64 coco gameboy m100 mc10 mega65 nes pet plus4 snes spectrum trs80 vic20 x16
+src/plugins/cbm-loader, cbm-hle, viceImporter, mega65Importer
+src/include/                                                mmemu_plugin_api.h etc.
+tests/                                                      harness, integration tests, tests/45gs02/
+doc/README-*.md                                             per-chip / per-machine docs (also built into man pages)
+roms/<machine>/                                             ROMs; many are local only (gitignored)
 ```
 
-### Test Organization
-
-Unit tests are colocated with modules: `src/libmem/test/`, `src/plugins/6502/test/`, etc. Integration tests are in `tests/`. The test binary links all plugin object files (but not plugin entry points) to allow direct unit testing.
+Unit tests live beside their module (`src/<module>/test/test_*.cpp`) and are listed in `TEST_SRCS` in the Makefile. To add one: include `tests/src/test_harness.h`, write `TEST_CASE("name") { ... }`, add the file to `TEST_SRCS`.
 
 ---
 
-## Key Architectural Patterns
+## Conventions
 
-### Data-Driven Machine Composition
-
-Machine presets (e.g., `c64.json`) describe CPUs, buses, devices, and ROM overlays declaratively. The `JsonMachineLoader` assembles them at runtime via the `MachineRegistry`.
-
-**Example**: C64 includes a 6510 CPU, 6567/6569 VIC-II, 6581 SID, two 6526 CIAs, C64 PLA, and BASIC/KERNAL/Character ROMs.
-
-### Expression Evaluator Integration
-
-The `ExpressionEvaluator` (libdebug) parses complex address expressions with symbols, registers, and math. It's integrated everywhere: CLI, GUI dialogs, breakpoint conditions, and MCP tools.
-
-### Breakpoint & Watchpoint System
-
-Conditional breakpoints use the evaluator. Breakpoints support `EXEC`, `READ_WATCH`, and `WRITE_WATCH` modes. Conditions are evaluated after the CPU event to allow state inspection.
-
-### Sparse Memory for MEGA65
-
-The `SparseMemoryBus` manages the MEGA65's 28-bit address space with 4KB lazy-allocated pages. The `MapMmu` acts as a pure address translator, called by the CPU during reads/writes to map logical addresses to physical memory.
+- **Style** (STYLEGUIDE.md): classes `PascalCase`, functions/variables `camelCase`, members `m_name`, constants `UPPER_SNAKE_CASE`, files `snake_case`.
+- C++17, `#pragma once`, fixed-width integer types, `/** */` on public interfaces.
+- Plugin entry points: `extern "C" SimPluginManifest* mmemuPluginInit(const SimPluginHostAPI* host)`. Plugins use the host's callbacks; they do not link `spdlog`/`fmt` directly.
+- Commit subjects name the area and the issue: `CoCo: DriveWire over the bit banger (#356) (#392)`. Keep `CHANGELOG.md` up to date under `[0.4.0] - Unreleased`.
+- Every GitHub release gets a screenshot of the GUI running a machine.
 
 ---
 
-## Important Conventions
+## Reference Accuracy
 
-### Naming (from STYLEGUIDE.md)
+mmsim is presumed wrong when it disagrees with a reference. Fix mmsim to match; don't preserve existing behaviour.
 
-- **Classes/Structs**: `PascalCase` (e.g., `MachineDescriptor`, `FlatMemoryBus`)
-- **Functions/Methods**: `camelCase` (e.g., `readByte()`, `setObserver()`)
-- **Variables/Parameters**: `camelCase` (e.g., `addrBits`, `m_isActive`)
-- **Constants/Macros**: `UPPER_SNAKE_CASE` (e.g., `REGFLAG_INTERNAL`)
-- **Files**: `snake_case` (e.g., `machine_desc.h`, `cpu_6502.cpp`)
+- **45GS02 / MEGA65**: `../../mega65-core/src/vhdl/` (`gs4510.vhdl`, `viciv.vhdl`, ...) is the tiebreaker, then xemu (`~/src/xemu-cc45-dev/targets/mega65/`), then the MEGA65 Book (`../refs/mega65-book.txt`, wrong in places). BASIC 65 behaviour: the ROM source `~/m65/mega65-rom/b65.src`.
+- **cc45** (`../m65compiler`, its `CLAUDE.md` and its Claude memories) is tested against xemu and real MEGA65 hardware. Its hardware notes are more accurate than older mmsim notes; see below.
+- Other machines: reference emulators and test ROMs under `../refs/` (Mesen2, MAME, fuse, b-em, SameBoy, gambatte, nes-test-roms, ...).
 
-### C++ Standards
+### MEGA65 facts (from cc45, verified on xemu and/or hardware)
 
-- **Standard**: C++17 (`-std=c++17`)
-- **Header Guards**: `#pragma once`
-- **Integer Types**: Fixed-width types (`uint8_t`, `uint16_t`, `uint32_t`, `int32_t`)
-- **Comments**: `//` for single-line; `/** ... */` for public interfaces
-- **Visibility**: Classes and public methods should be documented unless they are obvious.
+- **Boot**: through HYPPO (`roms/mega65/HICKUP.M65` + SD image), as xemu does: reset = trap $40, flash-utility stub at $50000, exit only via `STA $D67F`. No PC-address hacks for hypervisor entry/exit. Hypervisor entry: E=1, SP=$BEFF, B=$BF.
+- **User-mode writes to $D640-$D67F** trap into the hypervisor (trap = offset); user-mode reads give $00 (decoded only in the hypervisor). cc45's `rom_ram.h` uses HYPPO's traps to lift ROM write protection.
+- **$D67D** (hypervisor feature enables, gs4510.vhdl): bit 1 JMP32EN (32-bit JMP/JSR after a CLD CLD prefix), bit 2 ROMPROT (write-protect $20000-$3FFFF outside the hypervisor, CPU and DMA). HYPPO writes $6B at reset and sets bit 2 before it starts the ROM. Reads $00 from a program on a real MEGA65.
+- **C65 bank 0 $C000-$CFFF** reads as ROM when $D030 bit 5 (ROMC) is set; writes go to the RAM underneath. cc45's crt0 maps it out (stack top $CFFF).
+- **Keyboard scanner** (c65uart.vhdl, matrix_to_ascii.vhdl, iomapper.vhdl): typed keys wait at **$D610** (ASCII, $00 empty; write = next), $D619 PETSCII ($FF empty), $D60A bit 7 waiting + its modifiers (writing bit 7 = 0 holds the queue empty until bit 7 = 1), $D611 modifiers now (bit 7 r/w disables them). Five events deep. Codes from the VHDL tables: **F1-F14 = $F1-$FE**, RUN/STOP = 3, letters ASCII, no-ASCII events = $FF. The C65 KERNAL does not copy keys into its buffer ($02B0/$00D0); GETIN reads $D610.
+- **Virtual keys $D615/$D616/$D617**: write a key number (CIA line*8+bit, 0-71; the C65 row is 64-71) to hold a key; $7F releases; $52/$72 are RESTORE. cc45's headless key tests use this. Held keys repeat (~0.31 s, then ~44 ms) and a press within ~0.49 ms of the last is a glitch (matrix_to_ascii.vhdl; cc45 #956). $D613 reads segment $D614 of the matrix.
+- **VIC-IV hot registers** ($D05D.7): a write to $D011/$D016/$D018/$D031 re-derives line step, char count, screen pointer ($D060-$D063, back to $0800) and colour pointer. Programs must set $D060 after such writes.
+- **KERNAL IRQ** is the raster IRQ at line 255 only; a $D011 write with bit 7 set (compare ≥ 256) stops it.
+- **Buffered UARTs** at **$D0E0-$D0EF** (buffereduart.vhdl, C65/MEGA65 I/O only): 8 UARTs, 256-byte rings, no IRQ (the VHDL never raises it). cc45's `serial.h` uses them.
+- **Raster** (viciv.vhdl, cc45 #955): PAL reads 0-312 (313 lines), NTSC 6-261 (counts from 7, held at 262, read a line behind; `$D05D` bit 6). The CIA TOD clock is the VIC-IV's frame. The SD card's config (`$DE02`) can choose NTSC.
+- **Hardware divider** (fast_divide.vhdl): `$D770 / $D774` → `$D768-$D76F` as 32.32 fixed point, Goldschmidt with its own rounding; a zero divisor keeps the last result. Busy (`$D70F` bit 7) for up to 8 clocks, and the old quotient shows till then.
+- **Phi clock** (pixel_driver.vhdl): 984375 Hz in PAL, 1022727 Hz in NTSC; the 1 MHz CPU speed, CIAs and SIDs run on it. mmsim's machine also counts the 40.5 MHz clock (divider, audio DMA, `$D67D` deferral).
+- **6502 personality** (gs4510.vhdl emu6502): C64 I/O with `$D67D` bit 5 clear, outside the hypervisor, with no MAP and not at PC $3800-$3FFF with HIRAM (the VHDL's KERNAL test compares numerically), runs the VHDL's 6502 opcode table: 106 opcodes differ from the 4502. Its illegal opcodes are the VHDL's own (SAX stores X; SLO/RLA/SRE/RRA/DCP/ISC only shift/count); XAA/AHX/SHX/SHY/TAS trap $46, KIL $47.
+- **Audio DMA** (gs4510.vhdl, `$D711-$D75F`): 4 channels, fetched only with the CPU at 40 MHz; control bit 2 `sample_valid` is 1 once a sample was fetched, until power-off (cc45 #971; xemu 0). Its mix plays through the SIDs' output.
+- **Paddles** $D620-$D623; **model ID** $D629; FPGA date/ID $D630-$D635.
+- **Real hardware vs xemu**: RAM survives a reset (a program sees what an earlier one left; xemu clears it); PHP pushes bit 5 as 1 (E=1 per the VHDL; xemu pushes the real E); `$D67D` reads $00; the raster's frame, the hardware divider's rounding and the audio DMA's `sample_valid` bit differ.
+- **SD card**: the hypervisor reads its configuration from card sector 1; the MEGA65 mounts only unfragmented D81s.
 
-### Plugin ABI Stability
+### Known MEGA65 gaps in mmsim
 
-Plugin entry points must use C calling convention: `extern "C" SimPluginManifest* mmemuPluginInit(const SimPluginHostAPI* host)`. Plugins receive stable function pointers for registry operations; they do not link against `spdlog`/`fmt` directly.
+- The 6502 personality's ARR also writes its result to a leftover address in the VHDL; mmsim doesn't. Its cycle counts are the NMOS 6502's.
+- The flat 32-bit JMP/JSR/RTS follow the VHDL's quirks: code runs from the address + `$4000`, and the indirect far JSRs push nothing.
+- The audio mixer (`$D6F4`/`$D6F5`) and the CPU's direct PCM registers (`$D6F8`-`$D6FB`) are not emulated: the audio DMA's mix is added to the SIDs' output as it is.
+- The audio DMA's fetches complete at once (the VHDL's take a few clocks), and the divider's busy time is counted from the start of each instruction.
 
 ---
 
-## Debugging & Development Tips
+## Hardware Validation
 
-### Running the Emulator
+`HardwareTestBridge` (`src/cli/main/hardware_test_bridge.*`) and `CrossValidationRunner` (`cross_validation_runner.*`) compare mmsim, xemu-xmega65 and a real MEGA65 (serial or TCP; text protocol M/S/R/D/G/T). Factories `withXemu()`, `withHardware()`, `withBoth()`, `withAll()`. See HARDWARE_VALIDATION.md and XEMU_VALIDATION.md. The "Failed to connect" errors in `make test` output are expected: the tests check behaviour with no target attached.
+
+---
+
+## Running
 
 ```bash
-./bin/mmemu-cli -m c64              # Start CLI with C64
-./bin/mmemu-cli -m vic20            # Start CLI with VIC-20
-./bin/mmemu-cli -m c64 --gdb-port 1234  # Start CLI with GDB server
-./bin/mmemu-gui -m c64              # Start GUI with C64
-
-# CLI commands: step, regs, m (memory), disasm, break, watch, run, sym, etc.
+./bin/mmemu-cli -m c64
+./bin/mmemu-cli -m mega65 --speed max
+./bin/mmemu-cli -m c64 --gdb-port 1234
+./bin/mmemu-gui -m coco3
 ```
 
-### Adding a Test
-
-1. Create `src/<module>/test/test_myfeature.cpp`
-2. Include `tests/src/test_harness.h`
-3. Define `TEST_CASE("name") { ... }`
-4. Add the file to `TEST_SRCS` in `Makefile`
-5. Run `make test` to build and run
-
-### Modifying a Plugin
-
-Plugins do NOT need to export dynamic registration — the host's `SimPluginHostAPI` provides stable callbacks. If you add a new device:
-1. Implement the `IOHandler` interface
-2. Create a `plugin_init.cpp` that calls `host->registerDevice()`
-3. Add the plugin to `PLUGINS` in the Makefile
-4. If it uses a CPU or device from another plugin, link to that plugin: list `$(LIBDIR)/mmemu-plugin-<name>.so` as a prerequisite of its `.so` rule. Never add the other plugin's sources to its `_SRCS`. Each device lives in exactly one plugin. A device that extends another (VIC3 on VIC2, VIC4 on VIC3) links to the one it extends. A distinct chip shared by several machines gets its own plugin (for example `spectrum_ay`, `sn76489`, `mc6847`) (#395).
-
-### Symbol Resolution
-
-The evaluator resolves symbols at expression-parse time. Symbols are auto-loaded from ROM files (e.g., `roms/c64/kernal.sym`). You can inspect/manage symbols via the CLI `sym` command or GUI **Symbols** pane.
+Run from the repository directory: copies under `~/.local/share/mmsim/machines/` and `~/.local/lib/mmsim/plugins` may be stale. The CLI `m` command reads 16-bit CPU addresses; read MEGA65 physical memory from a unit test (`buses[0]`).
 
 ---
 
-## Dependencies & Prerequisites
+## Current State (2026-12-09)
 
-- **C++17 Compiler**: GCC 9+ or Clang 10+
-- **Required Libraries**: `spdlog`, `fmt`, `nlohmann/json`, `wxWidgets 3.0+`
-- **Audio**: `libasound2` (ALSA)
-- **Tools**: `ca45` assembler for 45GS02 tests (from [github.com/CTalkobt/m65compiler](https://github.com/CTalkobt/m65compiler))
-- **Optional**: `pandoc` for generating man pages
-
----
-
-## Assembler Infrastructure
-
-The simulator now features a pluggable assembler system with per-machine selection:
-
-- **SimConfig** loads tool configuration from `config.json` (searched in `./`, `~/.local/share/mmsim/`, `/usr/local/share/mmsim/`)
-- **ToolchainRegistry** supports both ISA-based defaults and named assembler factories
-- **MachineDescriptor** includes optional `"assembler"` field (e.g., `"ca45"`, `"kickAssembler"`)
-- **resolveAssembler()** follows 3-level precedence: runtime override → machine-preferred → ISA-default
-- **CA45Assembler** plugin provides MEGA65 45GS02 assembly support
-- **MCP Server** provides 58 tools including assembler selection, machine snapshots, binary diff, routine analysis, and test vector generation
-
-### Adding a New Assembler
-
-1. Implement `IAssembler` interface with `assembleLine()` (line-mode) or set return value to -1 to trigger file-based fallback
-2. Create plugin entry point calling `host->registerAssemblerByName("name", factory)`
-3. Add configuration to `config.json` under `tools.assemblers.<name>`
-4. Optional: Set `"assembler": "name"` in machine JSON for default selection
-
----
-
-## Current Development Focus
-
-**Phase 21: MEGA65 Machine Integration** ✅ Complete
-- Phase 19 ✓ Complete: `SparseMemoryBus` and `MapMmu` implemented with unit tests
-- ✓ MAP instruction fixed (correct 8×8KB block encoding, per-block offsets)
-- ✓ C64BankController for ROM banking in C64 compatibility mode
-- ✓ KEY register ($D02F) wired for I/O personality switching
-- ✓ 45GS02: quad immediate modes, decimal mode, full disassembly, 28-bit symbol display
-- ✓ Hypervisor mode: enter/exit, HYPPO ROM loading, virtualisation control registers
-- ✓ Hypervisor registers IOHandler ($D640-$D67F) with SYSCALL traps
-- ✓ F018B DMA overlap-safe copy and `getDeviceInfo()`
-- ✓ Audio DMA: 4 channels, loop mode, sine wave, volume control, IAudioOutput integration (19 tests)
-- ✓ Line Drawing Enhancements: slope initialization, X/Y-major modes, texture scaling (9 tests)
-- ✓ Inline DMA Lists: Enhanced DMA job options ($D705/$D706 triggers), option parsing (7 tests)
-- ✓ MAP'd DMA testing: ETRIGMAPD ($D706) with 4 unit tests + 1 integration test (5 tests)
-- ✓ MEGA65 integration tests: Full system MAP'd DMA validation
-
-See `todo.md` for the full roadmap.
-
-## Issue #81: DMA Enhancements — Implementation Status
-
-### ✅ Audio DMA (Complete)
-- 4 independent audio channels ($D720-$D75F)
-- 24-bit frequency counter with overflow detection
-- Loop mode with automatic sample restart
-- Pure sine wave generation mode
-- Per-channel volume control (0-255)
-- IAudioOutput integration with stereo mixing
-- 19 comprehensive unit tests
-- MEGA65 machine integration
-- See: `src/plugins/devices/audio_dma/`
-
-### ✅ Line Drawing Enhancements (Complete)
-- Slope accumulator initialization ($8D/$8E, $9D/$9E) for sub-pixel precision
-- X-major and Y-major line mode selection
-- Positive and negative slope support
-- Card boundary crossing detection
-- Texture scaling via fractional skip rates ($82-$85)
-- 40.5 Mpixels/sec drawing speed
-- 9 unit tests covering all features
-- Full VHDL compliance verified
-- See: `src/plugins/devices/f018b_dma/LINE_DRAWING.md`
-
-### ✅ Inline DMA Lists (Complete)
-- **$D705 (ETRIG)**: Enhanced DMA trigger with flat 28-bit address
-- **$D706 (ETRIGMAPD)**: Enhanced DMA trigger with MAP'd address (stub; MAP translation future)
-- **Option parsing**: Full support for options $00-$9F with arguments
-- **Supported options**: MB selection ($80/$81), skip rates ($82-$85), transparency ($06/$07/$86), format ($0A/$0B), line drawing ($87-$8F/$97-$9F)
-- **Inheritance**: Per-job options with MB settings persisting across chained jobs
-- **7 comprehensive unit tests** covering ETRIG, option parsing, multiple option sequences
-- **All 633 tests passing** (617 existing + 16 new inline DMA tests)
-- **Full documentation**: See `src/plugins/devices/f018b_dma/INLINE_DMA_LISTS.md`
-
----
-
-## Hardware Validation & Cross-Validation Testing
-
-The emulator can be cross-validated against real MEGA65 hardware and xemu-xmega65 to verify emulation accuracy. The **Hardware Test Runner Bridge** supports three-way comparison:
-- **mmsim** — Our MEGA65 emulator
-- **xemu-xmega65** — Alternative MEGA65 emulator (via subprocess)
-- **Real MEGA65 hardware** — Physical system via serial/JTAG
-
-### Components
-
-- **HardwareTestBridge** — Unified interface for emulator, hardware, and xemu
-  - EmulatorTestBridge: TCP to SerialMonitorServer
-  - HardwarePortBridge: Direct serial port (USB-UART adapter)
-  - XemuTestBridge: Subprocess-based xemu-xmega65 integration
-- **CrossValidationRunner** — Orchestrates test execution with automatic result comparison
-- **Factory methods**: `withXemu()`, `withHardware()`, `withBoth()`, `withAll()`
-- **Serial Monitor Protocol** — Text-based commands: M (read), S (write), R (registers), D (disasm), G (setPC), T (step)
-
-### Quick Start
-
-```cpp
-// Compare two emulators (mmsim vs xemu)
-auto runner = CrossValidationRunner::withXemu();
-
-// Compare emulator vs real hardware
-auto runner = CrossValidationRunner::withHardware("/dev/ttyUSB0");
-
-// Full three-way validation (mmsim vs xemu vs hardware)
-auto runner = CrossValidationRunner::withAll(
-    "127.0.0.1", 6502,              // mmsim
-    "/usr/local/bin/xemu-xmega65",  // xemu
-    "/dev/ttyUSB0", 2000000         // real hardware
-);
-
-std::vector<CrossValidationRunner::TestCase> tests = {
-    {.name = "arithmetic", .programPath = "tests/45gs02/arithmetic.bin", 
-     .programAddr = 0x2000, .resultAddr = 0x0400, .resultSize = 16}
-};
-
-auto results = runner->runTests(tests);
-for (const auto& [name, result] : results) {
-    if (result.resultsMatch) {
-        printf("✓ %s: All targets match\n", name.c_str());
-    } else {
-        printf("✗ %s: Results differ\n", name.c_str());
-    }
-}
-```
-
-### Hardware & Emulator Setup
-
-- **mmsim**: Start with `./bin/mmemu-cli -m rawMega65`
-- **xemu-xmega65**: Install with `apt-get install xemu-xmega65`
-- **Real MEGA65**: USB-to-UART adapter (FTDI/CP2102) to JTAG pins 2-3
-
-### See Also
-
-- **HARDWARE_VALIDATION.md** — Complete hardware integration guide and API reference
-- **XEMU_VALIDATION.md** — xemu-xmega65 integration with examples
-- **tests/src/test_cross_validation.cpp** — Integration tests (7 tests)
-- **src/cli/main/hardware_test_bridge.h** — Bridge class definition
-- **src/cli/main/cross_validation_runner.h** — Runner class definition
-
----
-
-## Quick Reference: File & Function Locations
-
-| Concept | Location |
-|---------|----------|
-| CPU cores | `src/plugins/6502/main/cpu6502.cpp`, `src/plugins/45gs02/main/cpu45gs02.cpp` |
-| Memory bus | `src/libmem/main/memory_bus.cpp`, `sparse_memory_bus.cpp` |
-| I/O devices | `src/plugins/devices/*/main/*.cpp` |
-| Expression evaluator | `src/libdebug/main/expression_evaluator.cpp` |
-| Debugger UI | `src/gui/main/*.cpp` |
-| Machine factory | `src/libcore/main/json_machine_loader.cpp` |
-| Plugin loading | `src/plugin_loader/main/plugin_loader.cpp` |
-| Assembler registry | `src/libtoolchain/main/toolchain_registry.cpp` |
-| Simulator config | `src/libcore/main/sim_config.cpp` (loads `config.json`) |
-| CA45 assembler | `src/plugins/45gs02/main/ca45_assembler.cpp` |
-| Hypervisor regs | `src/plugins/devices/hypervisor/main/hypervisor_regs.cpp` |
-| MEGA65 machine | `src/plugins/machines/mega65/main/machine_mega65.cpp` |
-| MCP server | `src/mcp/main/main.cpp` (91 tools: assembler, snapshots, diff_file, analyze_routine, generate_tests, record_audio, load_sid, reverse_step, render_graphics, sid_scope) |
-| Disk image parsers | `src/plugins/cbm-loader/main/cbm_sector_disk.cpp` (D64/D71/D80/D81/D82 base) |
-| GDB server | `src/cli/main/gdb_server.cpp` (RSP protocol, `--gdb-port` CLI flag) |
-| Hardware test bridge | `src/cli/main/hardware_test_bridge.cpp` (Serial/TCP backends for MEGA65) |
-| Cross-validation runner | `src/cli/main/cross_validation_runner.cpp` (Emulator vs hardware comparison) |
+- Build clean; 1919/1919 unit tests, MCP, GDB (8085, SM83) and Game Boy test-ROM suites pass.
+- Recent work: #395 one device per plugin; #391 GUI machine switching, `SampleQueue`; CoCo NitrOS-9 / DriveWire 4 (#356); Model 100 REXCPM, RAMPAC, TPDD2, Disk/Video Interface (#358); Alice 32/90 (#357); TRS-80 DOSes (#372).
+- Open: leftovers #355 (CoCo 1/2, Dragon), #356 (CoCo 3/6309), #358 (Model 100), #372 (TRS-80); new machines #397-#410 (8-bit consoles), #413 (LOBO Max-80).
+- No GitHub release has been published yet.

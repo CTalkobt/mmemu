@@ -118,7 +118,7 @@ public:
         m_cyclesPerLine = pal ? PAL_CYCLES_PER_LINE : NTSC_CYCLES_PER_LINE;
         m_linesPerFrame = pal ? PAL_LINES_PER_FRAME : NTSC_LINES_PER_FRAME;
     }
-    bool isPal() const { return m_linesPerFrame == PAL_LINES_PER_FRAME; }
+    bool isPal() const { return m_cyclesPerLine == PAL_CYCLES_PER_LINE; }
 
     /** Current raster beam position (#27). */
     uint16_t rasterLine() const { return m_rasterLine; }
@@ -324,7 +324,19 @@ protected:
     void     frameStart();
     void     rasterCompare();
     /** The raster line as read: the last line through cycle 0 of line 0. */
-    int      visibleLine() const { return m_frameStartPending ? m_linesPerFrame - 1 : m_rasterLine; }
+    int      visibleLine() const { return reportedLine(m_frameStartPending ? m_linesPerFrame - 1 : m_rasterLine); }
+    /**
+     * The raster line $D011/$D012 read and the raster compare matches, for
+     * the counter's line `line` (the VIC-II: the same; the VIC-IV maps its
+     * frame onto the VHDL's counter).
+     */
+    virtual int reportedLine(int line) const { return line; }
+    /** Change cycles per line and lines per frame (the VIC-IV's frame differs from the VIC-II's). */
+    void setFrameGeometry(int cyclesPerLine, int linesPerFrame) {
+        m_cyclesPerLine = cyclesPerLine;
+        m_linesPerFrame = linesPerFrame;
+        if (m_rasterLine >= (uint16_t)linesPerFrame) m_rasterLine = 0;
+    }
     void nextLine();
     void captureFetch(int c);
     bool gfxFetch(int line, int col, uint8_t& g, bool& mc) const;

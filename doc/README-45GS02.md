@@ -152,9 +152,16 @@ In hypervisor mode, these registers provide read/write access to the saved user-
 | $0E-$0F | MAPMB | Saved MAP megabyte enables |
 | $10-$11 | PORT00/01 | Saved CPU port registers |
 | $12 | VICMODE | Saved VIC mode |
+| $1D-$1F | VIRTPAGE | Page of the last flat 32-bit jump (18 bits; $1D bits 6-7, $1E, $1F), $1D bit 4 page active, bits 0-3 dirty |
+| $20-$2F | VPGx | Four virtual pages: logical (2 bytes) then physical (2 bytes) page each |
+| $3D | FEATURES | Hypervisor feature enables: bit 1 JMP32EN, 2 ROMPROT (write-protect $20000-$3FFFF outside the hypervisor), 3 ASCFAST (stored), 4 CPUFAST (force_fast), 5 F4502 (clear: C64-I/O code runs as the VHDL's 6502, see README-MEGA65.md), 6 IRQ/NMI defer (reads the IEC bus, 0), 7 NMI pending |
 | $3F | ENTEREXIT | Write exits hypervisor mode |
 
-In user mode, reads return $FF.
+In user mode, reads return $00: the registers are decoded only in the hypervisor (gs4510.vhdl), and a real MEGA65 reads $D67D as $00 from a program.
+
+No interrupt is taken in the hypervisor: an NMI edge there stays pending ($D67D bit 7) until the exit.
+
+**Flat 32-bit JMP/JSR/RTS** (gs4510.vhdl): two CLDs in a row arm the next JMP ($4C, $6C), JSR ($20, $22, $23) or RTS ($60) when JMP32EN is set (RTS does not check it). `JMP`/`JSR $nnnnnnnn` take four operand bytes; `($nnnn)` reads four bytes there; `($nnnn,X)` scales X by 4. The target's 16 KB page is MAPped at $4000-$7FFF (lower MAP blocks 2-3, offset and megabyte from the address) and PC = $4000 + its offset, so, as in the VHDL, code runs from the address + $4000. `JSR $nnnnnnnn` pushes the last far page and the PC's low 14 bits (4 bytes, MSB first); a far `RTS` pulls 4 bytes. Bit 31 set: a virtual address, translated by the page registers ($D660-$D66F), or trap $41 on a miss.
 
 ---
 

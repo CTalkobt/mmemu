@@ -22,6 +22,7 @@
 #include "plugins/devices/sdcard/main/f011.h"
 // #include "plugins/devices/mega65_rtc/main/mega65_rtc.h"  // DISABLED (issue #109)
 #include "plugins/devices/mega65_io/main/mega65_io_stub.h"
+#include "plugins/devices/buffered_uart/main/buffered_uart.h"
 #include <fstream>
 #include "plugins/devices/sid_pair/main/sid_pair.h"
 #include "plugins/devices/cia6526/main/cia6526.h"
@@ -46,174 +47,6 @@ static spdlog::logger* m65Log() {
 }
 
 using json = nlohmann::json;
-
-// ---------------------------------------------------------------------------
-// MEGA65 keyboard buffer: map key names to ASCII + PETSCII codes
-// ---------------------------------------------------------------------------
-
-// Modifier bit positions for $D60A/$D611
-static constexpr uint8_t MOD_LSHIFT = 0x01;
-static constexpr uint8_t MOD_RSHIFT = 0x02;
-static constexpr uint8_t MOD_CTRL   = 0x04;
-static constexpr uint8_t MOD_MEGA   = 0x08;
-static constexpr uint8_t MOD_ALT    = 0x10;
-static constexpr uint8_t MOD_NOSCRL = 0x20;
-static constexpr uint8_t MOD_CAPS   = 0x40;
-
-struct Mega65KeyCode {
-    uint8_t ascii;
-    uint8_t petscii;
-};
-
-/// Map a key name (uppercase, as from pressKeyByName) + current modifier
-/// state to ASCII and PETSCII codes.  Returns {0,0} if the key should not
-/// produce a buffer event (pure modifier keys, unknown keys).
-static Mega65KeyCode mega65KeyCode(const std::string& name, uint8_t mods) {
-    bool shifted = (mods & (MOD_LSHIFT | MOD_RSHIFT)) != 0;
-
-    // Letters: ASCII is case-sensitive; PETSCII unshifted = uppercase
-    if (name.size() == 1 && name[0] >= 'A' && name[0] <= 'Z') {
-        char ch = name[0];
-        uint8_t ascii   = shifted ? ch : (ch + 32); // A→a unshifted, A shifted
-        uint8_t petscii = shifted ? (uint8_t)(ch + 32) : (uint8_t)ch; // PETSCII: unshifted=upper
-        return {ascii, petscii};
-    }
-
-    // Digits
-    if (name.size() == 1 && name[0] >= '0' && name[0] <= '9') {
-        static const char shiftDigit[] = ")!\"#$%&'()"; // shifted 0-9 → )!"#$%&'()
-        uint8_t ch = (uint8_t)name[0];
-        if (shifted) {
-            uint8_t sc = (uint8_t)shiftDigit[ch - '0'];
-            return {sc, sc};
-        }
-        return {ch, ch};
-    }
-
-    // Function keys — user-specified PC→MEGA65 mapping:
-    // PC F5→MEGA65 F1 (PETSCII $85), PC F6→F3 ($86), PC F7→F5 ($87), PC F8→F7 ($88)
-    // PC F9→F9 ($89), PC F10→F11 ($8A), PC F11→F13 ($8B)
-    // Shifted versions: F2 ($89→no, per C64 convention: F2=$89, F4=$8A, etc.)
-    // MEGA65 PETSCII: F1=$85, F2=$89, F3=$86, F4=$8A, F5=$87, F6=$8B, F7=$88, F8=$8C
-    //                 F9=$85+8=$8D, F10=$8E, F11=$8F (extended)
-    if (name == "F1") {
-        // PC F5 maps here via wxKeyToVic20Name. MEGA65 F1/F2.
-        return {0, shifted ? (uint8_t)0x89 : (uint8_t)0x85};
-    }
-    if (name == "F3") {
-        return {0, shifted ? (uint8_t)0x8A : (uint8_t)0x86};
-    }
-    if (name == "F5") {
-        return {0, shifted ? (uint8_t)0x8B : (uint8_t)0x87};
-    }
-    if (name == "F7") {
-        return {0, shifted ? (uint8_t)0x8C : (uint8_t)0x88};
-    }
-
-    // Extended function keys (F9-F14, MEGA65-only)
-    if (name == "F9")  return {0, shifted ? (uint8_t)0x8E : (uint8_t)0x8D};
-    if (name == "F10") return {0, shifted ? (uint8_t)0x8E : (uint8_t)0x8D}; // alias
-    if (name == "F11") return {0, shifted ? (uint8_t)0x90 : (uint8_t)0x8F};
-    if (name == "F12") return {0, shifted ? (uint8_t)0x90 : (uint8_t)0x8F}; // alias
-    if (name == "F13") return {0, (uint8_t)0x8F};
-    if (name == "F14") return {0, (uint8_t)0x90};
-
-    // MEGA65-specific keys mapped from PC keyboard
-    // PC ESC → RUN/STOP (PETSCII $03)
-    if (name == "RUNSTOP" || name == "RUN_STOP")
-        return {0x1B, 0x03};
-
-    // MEGA65 ESC key (row 7, col 1 on matrix)
-    if (name == "ESC")
-        return {0x1B, 0x1B};
-
-    // Standard keys
-    if (name == "RETURN" || name == "ENTER")
-        return {0x0D, 0x0D};
-    if (name == "SPACE")
-        return {0x20, 0x20};
-    if (name == "DEL" || name == "BACKSPACE" || name == "DELETE")
-        return {0x14, 0x14}; // PETSCII DEL
-    if (name == "HOME")
-        return {0x13, shifted ? (uint8_t)0x93 : (uint8_t)0x13};
-    if (name == "TAB")
-        return {0x09, 0x09};
-
-    // Cursor keys (PETSCII codes)
-    if (name == "UP")
-        return {0, 0x91};
-    if (name == "DOWN")
-        return {0, 0x11};
-    if (name == "LEFT")
-        return {0, 0x9D};
-    if (name == "RIGHT")
-        return {0, 0x1D};
-
-    // Shifted punctuation on the MEGA65/C64 layout
-    if (shifted) {
-        if (name == ",")   return {'<', '<'};
-        if (name == ".")   return {'>', '>'};
-        if (name == "/")   return {'?', '?'};
-        if (name == ":")   return {'[', '['};
-        if (name == ";")   return {']', ']'};
-        if (name == "'")   return {'"', '"'};   // PC Shift+' convenience
-    }
-
-    // Punctuation
-    if (name == "+")       return {'+', '+'};
-    if (name == "-")       return {'-', '-'};
-    if (name == "*")       return {'*', '*'};
-    if (name == "/")       return {'/', '/'};
-    if (name == "=")       return {'=', '='};
-    if (name == ".")       return {'.', '.'};
-    if (name == ",")       return {',', ','};
-    if (name == ":")       return {':', ':'};
-    if (name == ";")       return {';', ';'};
-    if (name == "@")       return {'@', '@'};
-    if (name == "^")       return {'^', '^'};
-    if (name == "POUND")   return {0x5C, 0x5C}; // backslash position
-
-    // Shifted punctuation combos (these arrive as their own key names)
-    if (name == "!")       return {'!', '!'};
-    if (name == "\"")      return {'"', '"'};
-    if (name == "#")       return {'#', '#'};
-    if (name == "$")       return {'$', '$'};
-    if (name == "%")       return {'%', '%'};
-    if (name == "&")       return {'&', '&'};
-    if (name == "'")       return {'\'', '\''};
-    if (name == "(")       return {'(', '('};
-    if (name == ")")       return {')', ')'};
-    if (name == "?")       return {'?', '?'};
-    if (name == "<")       return {'<', '<'};
-    if (name == ">")       return {'>', '>'};
-    if (name == "[")       return {'[', '['};
-    if (name == "]")       return {']', ']'};
-
-    // Pure modifier keys — update state but don't generate a buffer event
-    if (name == "SHIFT_L" || name == "LSHIFT" ||
-        name == "LEFT_SHIFT" || name == "SHIFT_R" || name == "RSHIFT" ||
-        name == "CTRL" || name == "CONTROL" ||
-        name == "COMMODORE" || name == "MEGA" ||
-        name == "ALT" || name == "CAPS" || name == "CAPS_LOCK" ||
-        name == "NOSCRL" || name == "RESTORE")
-        return {0, 0}; // no buffer event
-
-    return {0, 0};
-}
-
-/// Map a key name to the modifier bit it represents (0 if not a modifier).
-static uint8_t mega65ModBit(const std::string& name) {
-    if (name == "SHIFT_L" || name == "LSHIFT" || name == "LEFT_SHIFT") return MOD_LSHIFT;
-    if (name == "SHIFT_R" || name == "RSHIFT")                        return MOD_RSHIFT;
-    if (name == "CTRL" || name == "CONTROL")                          return MOD_CTRL;
-    if (name == "COMMODORE" || name == "MEGA")                        return MOD_MEGA;
-    if (name == "ALT")                                                return MOD_ALT;
-    if (name == "NOSCRL")                                             return MOD_NOSCRL;
-    if (name == "CAPS" || name == "CAPS_LOCK")                        return MOD_CAPS;
-    return 0;
-}
-
-// ---------------------------------------------------------------------------
 
 // Load mega65.json config, return empty object on failure
 static json loadMega65Config() {
@@ -493,8 +326,20 @@ MachineDescriptor* Mega65MachineFactory::create() {
     auto* joy1     = new Joystick();
     auto* joy2     = new Joystick();
 
-    vic4->setPal(true);  // MEGA65 defaults to PAL timing
-    sidPair->setClockHz(985248);  // PAL clock for SID
+    // CPU speed (gs4510.vhdl): the CPU runs at 1, 2, 3.5 or 40.5 MHz while the
+    // VIC-IV, SIDs, CIAs and keyboard keep the ~1 MHz phi clock. Warp (the
+    // default) keeps the old behaviour of one device cycle per CPU cycle.
+    // phiTotal counts the phi cycles devices have seen, for real-time pacing
+    // (#169); clocks counts the 40.5 MHz clock (divider, audio DMA, $D67D's
+    // interrupt deferral). phiHz is the phi clock, which follows the video
+    // standard (pixel_driver.vhdl: 63 cycles a raster of 81 MHz / 5184 in
+    // PAL, 65 of 81 MHz / 5148 in NTSC).
+    struct SpeedState { bool warp = true; uint64_t phiAcc = 0; uint64_t phiTotal = 0;
+                        uint64_t phiDen = 1; uint64_t clockAcc = 0; uint64_t clocks = 0;
+                        uint64_t clockDen = 1; uint32_t phiHz = 984375; };
+    auto speed = std::make_shared<SpeedState>();
+    // The RS-232 slot's ACIA, when one is installed
+    auto rs232Acia = std::make_shared<Acia6551*>(nullptr);
 
     // Wire $D030 ROM banking query from VIC3 to bank controller.
     // When VIC-III is locked (C64 mode), $D030 reads as $FF but the ROM
@@ -521,8 +366,10 @@ MachineDescriptor* Mega65MachineFactory::create() {
     dma->setDmaBus(physBus);
     dma->setMapController(mmu);  // Wire MAP controller for ETRIGMAPD ($D706) address translation
     audio->setDmaBus(physBus);
-    audio->setSampleRate(44100);        // Default 44.1 kHz
-    audio->setClockHz(40000000);        // MEGA65 40 MHz clock
+    // The audio DMA's mix plays through the SIDs' output, as cpu_pcm
+    // through the MEGA65's mixer
+    audio->setSampleRate(sidPair->nativeSampleRate());
+    sidPair->setPcmSource([audio](float* buf, int frames) { return audio->pullStereo(buf, frames); });
     vic4->setDmaBus(physBus);
     // The VIC-IV draws characters from the character WOM at $FF7E000, which
     // HYPPO fills (CHARROM.M65, then the ROM's $2D000). Seed it from the
@@ -587,6 +434,10 @@ MachineDescriptor* Mega65MachineFactory::create() {
     io->registerHandler(sdcard);
     io->registerHandler(fdc);
     desc->deleters.push_back([fdc]() { delete fdc; });
+    // Buffered UARTs $D0E0-$D0EF (buffereduart.vhdl)
+    auto* bufferedUart = new BufferedUart();
+    io->registerHandler(bufferedUart);
+    desc->deleters.push_back([bufferedUart]() { delete bufferedUart; });
     // rtc registration disabled (issue #109: RTC accessed via I2C on real hardware)
     io->registerHandler(ioStub);  // Catch-all for $D600-$D6FF and colour RAM $D800-$DBFF
     io->registerHandler(kbd); // For discovery via IKeyboardMatrix interface
@@ -613,21 +464,23 @@ MachineDescriptor* Mega65MachineFactory::create() {
         if (port == 1) joy2->setState(bits);
     };
 
-    // Keyboard: drive both the CIA matrix (for C64-compatible scanning)
-    // and the MEGA65 ASCII/PETSCII keyboard buffer ($D610/$D619).
-    // A shared modifier byte tracks current state for $D611.
+    // Keyboard: a key drives the matrix (the CIA scan sees the C64 keys) and
+    // the hardware scanner, which queues its typing event at $D610/$D619
+    // using the modifier keys held in the matrix (matrix_to_ascii.vhdl).
     //
     // PC→MEGA65 function key mapping:
     //   PC ESC → RUN/STOP      PC F1 → ESC         PC F2 → ALT
-    //   PC F3  → CAPS LOCK     PC F4 → NO SCROLL
+    //   PC F3  → CAPS LOCK     PC F4 → NO SCROLL   PC ALT → MEGA
     //   PC F5  → F1/F2         PC F6 → F3/F4       PC F7 → F5/F6
-    //   PC F8  → F7/F8         PC F9 → F9/F10      PC F10→ F11/F12
-    //   PC F11 → F13/F14
-    auto modState = std::make_shared<uint8_t>(0);
-    desc->onKey = [kbd, ioStub, modState](const std::string& keyName, bool down) {
+    //   PC F8  → F7/F8         PC F9 → F9/F10      PC F10 → F10
+    //   PC F11 → F11/F12       PC F12 → F12
+    desc->onKey = [kbd, ioStub](const std::string& keyName, bool down) {
         // Normalise key name to uppercase
         std::string name = keyName;
         std::transform(name.begin(), name.end(), name.begin(), ::toupper);
+
+        // PC ALT is the MEGA (C=) key; the MEGA65's ALT is on PC F2
+        if (name == "ALT") name = "COMMODORE";
 
         // PC→MEGA65 function key remapping
         if      (name == "F1") name = "ESC";
@@ -638,10 +491,6 @@ MachineDescriptor* Mega65MachineFactory::create() {
         else if (name == "F6") name = "F3";
         else if (name == "F7") name = "F5";
         else if (name == "F8") name = "F7";
-        // F9-F12: no C64 matrix equivalent, buffer-only below
-
-        // Map PC ALT to MEGA65 Commodore/MEGA key
-        if (name == "ALT") name = "COMMODORE";
 
         // GUI sends "CONTROL" for Ctrl key
         if (name == "CONTROL") name = "CTRL";
@@ -649,7 +498,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
         // GUI sends "RUN_STOP" for ESC key
         if (name == "RUN_STOP") name = "RUNSTOP";
 
-        // GUI/CLI key names -> MEGA65 key legends used by the matrix and key queue
+        // GUI/CLI key names -> MEGA65 key legends used by the matrix
         static const std::map<std::string, std::string> kAliases = {
             {"LEFT_SHIFT", "LSHIFT"}, {"RIGHT_SHIFT", "RSHIFT"},
             {"SEMICOLON", ";"}, {"COLON", ":"}, {"MINUS", "-"}, {"COMMA", ","},
@@ -659,30 +508,34 @@ MachineDescriptor* Mega65MachineFactory::create() {
             {"EXCLAIM", "!"}, {"DQUOTE", "\""}, {"HASH", "#"}, {"DOLLAR", "$"},
             {"PERCENT", "%"}, {"AMPERSAND", "&"}, {"LPAREN", "("}, {"RPAREN", ")"},
             {"QUESTION", "?"}, {"LESS", "<"}, {"GREATER", ">"},
+            {"BACKSPACE", "DEL"}, {"DELETE", "DEL"}, {"ENTER", "RETURN"},
+            {"SHIFT_L", "LSHIFT"}, {"SHIFT_R", "RSHIFT"}, {"MEGA", "COMMODORE"},
         };
         if (auto it = kAliases.find(name); it != kAliases.end()) name = it->second;
 
-        // Update the CIA matrix (for C64-compatible keyboard scanning)
+        // Only a key going down is typed: a host's auto-repeat sends more
+        // key-downs, and the scanner repeats a held key itself
+        const int keyNum = kbd->keyNumber(name);
+        const bool wasDown = keyNum >= 0 && kbd->isKeyDown(keyNum);
         bool ok = kbd->pressKeyByName(name, down);
-
-        // Track modifier state for $D611
-        uint8_t modBit = mega65ModBit(name);
-        if (modBit) {
-            if (down) *modState |= modBit;
-            else      *modState &= ~modBit;
-            ioStub->setModifiers(*modState);
-            return ok;
-        }
-
-        // On key-down, push an event into the ASCII/PETSCII buffer
-        if (down) {
-            Mega65KeyCode kc = mega65KeyCode(name, *modState);
-            if (kc.ascii || kc.petscii) {
-                ioStub->pushKey(kc.ascii, kc.petscii, *modState);
-            }
-        }
+        if (ok && down && keyNum >= 0 && !wasDown) ioStub->typeKey(keyNum);
         return ok;
     };
+    ioStub->setKeyboardHooks({
+        [kbd]() { return kbd->modifiers(); },
+        [kbd]() { return kbd->cursorLeftUp(); },
+        // $D615-$D617: the key goes into the matrix and through the scanner,
+        // as if typed; $52 holds RESTORE, $72 taps it (virtual_to_matrix.vhdl)
+        [kbd, ioStub](uint8_t keyNum, bool down) {
+            if (keyNum == 0x52 || keyNum == 0x72) {
+                kbd->pressKeyByName("RESTORE", down);
+                return;
+            }
+            kbd->setKey(keyNum, down);
+            if (down) ioStub->typeKey(keyNum);
+        },
+        [kbd](int keyNum) { return kbd->isKeyDown(keyNum); },
+    });
     kbd->setKeySink(desc->onKey);
 
     desc->deleters.push_back([bankCtrl]() { delete bankCtrl; });
@@ -753,7 +606,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // ticking with the 1 MHz devices; its far end: CLI serial (e.g. modem)
     {
         ISignalLine* aciaNmi = nmiMgr->createLine();
-        auto acia = std::make_shared<Acia6551*>(nullptr);
+        auto acia = rs232Acia;
         desc->deleters.push_back([acia]() { delete *acia; *acia = nullptr; });
         MachineDescriptor::ExpansionSlot rs;
         rs.name = "rs232";
@@ -762,7 +615,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
                        {"DE00", "DF00", "D700"}, "DE00"},
                       {"turbo232", "Turbo232: a SwiftLink with an enhanced control register for 57600, 115200 and 230400 bps",
                        {"DE00", "DF00", "D700"}, "DE00"}};
-        rs.install = [io, acia, aciaNmi](const std::string& device, const std::string& option, std::string& err) {
+        rs.install = [io, acia, aciaNmi, speed](const std::string& device, const std::string& option, std::string& err) {
             auto remove = [&]() {
                 if (!*acia) return;
                 io->setDeviceClocked(*acia, false);
@@ -778,7 +631,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
             if (!a->setOption("base", option.empty() ? "DE00" : option, err)) { delete a; return false; }
             remove();
             a->setName(device == "swiftlink" ? "SwiftLink" : "Turbo232");
-            a->setClockHz(985248);
+            a->setClockHz(speed->phiHz);
             a->setIrqLine(aciaNmi);
             *acia = a;
             io->registerHandler(a);
@@ -882,7 +735,37 @@ MachineDescriptor* Mega65MachineFactory::create() {
         // Wire hypervisor registers ($D640-$D67F)
         auto* hyperRegs = new HypervisorRegs(cpu45);
         io->registerHandler(hyperRegs);
-        desc->deleters.push_back([hyperRegs]() { delete hyperRegs; });
+        desc->deleters.push_back([hyperRegs, physBus, cpu45]() {
+            physBus->setWriteProtect(1, 0, nullptr);
+            cpu45->setInterruptDefer(nullptr);
+            delete hyperRegs;
+        });
+        // $D67D bit 4 is the force_fast "POKE 0,65" sets; bit 6's interrupt
+        // defer window is timed on the device (phi) clock
+        hyperRegs->setFeatureHooks({
+            [bankCtrl]() { return bankCtrl->forceFast(); },
+            [bankCtrl](bool on) { bankCtrl->setForceFast(on); },
+            [speed]() -> uint64_t { return speed->clocks; },
+        });
+        cpu45->setInterruptDefer([hyperRegs]() { return hyperRegs->interruptsDeferred(); });
+        // The 6502 personality (gs4510.vhdl emu6502): C64 I/O (viciii_iomode
+        // "00") with $D67D bit 5 (force_4502) clear, except for code meant to
+        // need the 4502: anything with MAP on, and the KERNAL. The VHDL's
+        // KERNAL test is reg_pc(15 downto 11) = "111", which numeric_std
+        // compares as numbers: PC $3800-$3FFF (with HIRAM), not $E000-$FFFF.
+        cpu45->setPersonality6502([keyReg, hyperRegs, bankCtrl, cpu45](uint16_t pc) {
+            if (keyReg->getCurrentPersonality() != IopersonalityMode::C64) return false;
+            if (hyperRegs->features() & 0x20) return false;
+            const bool hiram = (bankCtrl->portValue() & 0x02) || !(bankCtrl->portDdr() & 0x02);
+            if ((pc >> 11) == 7 && hiram) return false;
+            auto* mmu = cpu45->getMapMmu();
+            return !mmu || mmu->getMapState().enables == 0;
+        });
+        // $D67D.2: HYPPO write-protects the ROM's RAM ($20000-$3FFFF) before
+        // it starts the ROM; only the hypervisor may write it then (CPU and DMA)
+        physBus->setWriteProtect(0x20000, 0x3FFFF, [hyperRegs, cpu45]() {
+            return hyperRegs->romWriteProtected() && !cpu45->isHypervisor();
+        });
 
         // Call intercepts (machines/mega65.json "intercepts") see each user-mode trap first
         hyperRegs->setCallIntercept([desc, cpu45](uint8_t trap, uint8_t function) -> bool {
@@ -936,13 +819,9 @@ MachineDescriptor* Mega65MachineFactory::create() {
 
     // Scheduler: tick I/O devices after each CPU step (needed for cycle-by-cycle DMA).
     // Three stall sources: DMA halt, badline backlog, and I/O wait states.
-    // CPU speed (gs4510.vhdl): the CPU runs at 1, 2, 3.5 or 40.5 MHz while the
-    // VIC-IV, SIDs, CIAs and keyboard keep the ~1 MHz phi clock. Warp (the
-    // default) keeps the old behaviour of one device cycle per CPU cycle.
-    // Ratios are CPU cycles per phi cycle, in half units: 1, 2, 3.5, 40.5 MHz.
-    // phiTotal counts the phi cycles devices have seen, for real-time pacing (#169).
-    struct SpeedState { bool warp = true; uint64_t phiAcc = 0; uint64_t phiTotal = 0; };
-    auto speed = std::make_shared<SpeedState>();
+    // Speeds by gs4510.vhdl's select bits, in half MHz: 1, 2, 3.5, 40.5 MHz.
+    math->setClock([speed]() { return speed->clocks; });
+    dma->setDivBusyHook([math]() { return math->divBusy(); });
     static const int kHalfRatioBySelect[8] = {
         4,   // 000: 2 MHz
         81,  // 001: 40.5 MHz
@@ -953,12 +832,31 @@ MachineDescriptor* Mega65MachineFactory::create() {
         7,   // 110: 3.5 MHz
         81,  // 111: 40.5 MHz
     };
-    auto halfRatio = [vic4, bankCtrl, cpu45]() -> int {
-        // The hypervisor and force_fast ("POKE 0,65") always run at full speed
-        if (cpu45->isHypervisor() || bankCtrl->forceFast()) return 81;
+    auto halfRatio = [vic4, bankCtrl, cpu45, kbd]() -> int {
+        // The hypervisor, force_fast ("POKE 0,65", $D67D bit 4) and a locked
+        // ASC/DIN (CAPS LOCK) key, the keyboard's fast key, run at full speed
+        // (gs4510.vhdl: the slow-down needs fast_key = '1')
+        if (cpu45->isHypervisor() || bankCtrl->forceFast() || kbd->capsLock()) return 81;
         return kHalfRatioBySelect[vic4->cpuSpeedSelect() & 7];
     };
-    for (IOHandler* h : std::initializer_list<IOHandler*>{ vic4, sidPair, cia1, cia2, kbd })
+    audio->setClock([speed]() { return speed->clocks; });
+    // The video standard ($D06F bit 7) sets the phi clock and the CIAs' TOD
+    // input, the VIC-IV's frame pulse (iomapper.vhdl todclock =>
+    // viciv_frame_indicate): 50 Hz in PAL, 60 Hz in NTSC
+    vic4->setStandardHook([=](bool ntsc) {
+        speed->phiHz = ntsc ? 1022727 : 984375;
+        desc->clockHz = speed->phiHz;
+        for (IOHandler* h : std::initializer_list<IOHandler*>{ sidPair, cia1, cia2, ioStub, bufferedUart })
+            h->setClockHz(speed->phiHz);
+        if (*rs232Acia) (*rs232Acia)->setClockHz(speed->phiHz);
+        cia1->setPowerHz(ntsc ? 60 : 50);
+        cia2->setPowerHz(ntsc ? 60 : 50);
+    });
+    vic4->applyVideoStandard();
+    // gs4510.vhdl: the background fetches run only with the CPU at 40 MHz
+    audio->setFullSpeed([halfRatio]() { return halfRatio() == 81; });
+    audio->setIrq([cpu45]() { cpu45->raiseInternalIrq(); });
+    for (IOHandler* h : std::initializer_list<IOHandler*>{ vic4, sidPair, cia1, cia2, kbd, ioStub, bufferedUart })
         io->setDeviceClocked(h);
 
     desc->getWarp = [speed]() { return speed->warp; };
@@ -966,7 +864,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     desc->cpuSpeedMHz = [halfRatio]() { return halfRatio() / 2.0; };
     desc->cpuSpeeds = { 1.0, 2.0, 3.5, 40.5 };
     // Real time (#169): pace the ~1 MHz phi clock the devices run on. Warp (max) is unpaced.
-    desc->clockHz = 985248;
+    desc->clockHz = speed->phiHz;
     desc->deviceCycles = [speed]() { return speed->phiTotal; };
     desc->setCpuSpeedMHz = [vic4, bankCtrl](double mhz) {
         // Speed select bits as gs4510.vhdl decodes them (see kHalfRatioBySelect)
@@ -984,16 +882,38 @@ MachineDescriptor* Mega65MachineFactory::create() {
     desc->schedulerStep = [dma, phiBacklog, speed, halfRatio, cpu45](MachineDescriptor& d) -> int {
         // Advance devices by `cycles` CPU cycles: CPU-clocked devices by the
         // cycles, phi-clocked ones by the phi cycles that elapsed at this speed.
+        const int real = halfRatio();
+        // Phi cycles a CPU cycle takes at a speed: 1, 1/2 and 2/7 at 1, 2 and
+        // 3.5 MHz (a cycle per phi_1mhz/2mhz/3mhz tick); phiHz / 40.5 MHz at
+        // full speed
+        auto phiPerCycle = [&](int r, uint64_t& num, uint64_t& den) {
+            switch (r) {
+                case 2:  num = 1; den = 1; break;
+                case 4:  num = 1; den = 2; break;
+                case 7:  num = 2; den = 7; break;
+                default: num = speed->phiHz; den = 40500000; break;
+            }
+        };
         auto advance = [&](uint64_t cycles, int ratio) {
+            // The 40.5 MHz clocks: cycles * (phi a cycle) * 40.5 MHz / phiHz
+            uint64_t num, den;
+            phiPerCycle(real, num, den);
+            const uint64_t cden = den * speed->phiHz;
+            if (cden != speed->clockDen) { speed->clockDen = cden; speed->clockAcc = 0; }
+            speed->clockAcc += cycles * num * 40500000ull;
+            speed->clocks += speed->clockAcc / cden;
+            speed->clockAcc %= cden;
             if (!d.ioRegistry) return;
             if (speed->warp || ratio == 2) {
                 speed->phiTotal += cycles;
                 d.ioRegistry->tickAll(cycles);
                 return;
             }
-            speed->phiAcc += cycles * 2;
-            uint64_t phi = speed->phiAcc / ratio;
-            speed->phiAcc %= ratio;
+            phiPerCycle(ratio, num, den);
+            if (den != speed->phiDen) { speed->phiDen = den; speed->phiAcc = 0; }
+            speed->phiAcc += cycles * num;
+            uint64_t phi = speed->phiAcc / den;
+            speed->phiAcc %= den;
             speed->phiTotal += phi;
             d.ioRegistry->tickAll(cycles, phi);
         };
@@ -1016,7 +936,6 @@ MachineDescriptor* Mega65MachineFactory::create() {
             }
         }
         // Instruction timing follows the real speed, warp or not (#4)
-        const int real = halfRatio();
         cpu45->setTiming(real <= 4 ? MOS45GS02::Timing::Slow
                          : real == 7 ? MOS45GS02::Timing::C65 : MOS45GS02::Timing::Fast);
         auto* cpu = d.cpus[0].cpu;

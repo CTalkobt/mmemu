@@ -1,4 +1,5 @@
 #include "keyboard_matrix_mega65.h"
+#include "plugins/devices/mega65_io/main/mega65_key_tables.h"
 #include <algorithm>
 
 KbdMega65::KbdMega65()
@@ -15,7 +16,8 @@ KbdMega65::KbdMega65()
     // row 4: 9, I, J, 0, M, K, O, N
     // row 5: +, P, L, -, ., :, @, ,
     // row 6: POUND, *, ;, HOME, SHIFT_R, =, ^, /
-    // row 7: 1, ESC, CTRL, 2, SPACE, COMMODORE, Q, RUNSTOP
+    // row 7: 1, <- (left arrow), CTRL, 2, SPACE, MEGA, Q, RUNSTOP
+    // row 8 (C65, not on the CIA): NO SCROLL, TAB, ALT, HELP, F9, F11, F13, ESC
 
     // Format: {port A line, port B bit}, as for the C64: the KERNAL drives one
     // CIA1 port A line ($DC00) low and reads the pressed keys on port B ($DC01).
@@ -25,10 +27,10 @@ KbdMega65::KbdMega65()
     // CRSR RIGHT and CRSR DOWN; LEFT and UP are these with Shift (below), as
     // the MEGA65 presents its cursor keys to C64-mode software
     m_keyMap["RIGHT"]     = {0, 2};
-    m_keyMap["F7"]        = {0, 3}; m_keyMap["F8"]        = {0, 3};
-    m_keyMap["F1"]        = {0, 4}; m_keyMap["F2"]        = {0, 4};
-    m_keyMap["F3"]        = {0, 5}; m_keyMap["F4"]        = {0, 5};
-    m_keyMap["F5"]        = {0, 6}; m_keyMap["F6"]        = {0, 6};
+    m_keyMap["F7"]        = {0, 3};
+    m_keyMap["F1"]        = {0, 4};
+    m_keyMap["F3"]        = {0, 5};
+    m_keyMap["F5"]        = {0, 6};
     m_keyMap["DOWN"]      = {0, 7};
 
     m_keyMap["3"]         = {1, 0}; m_keyMap["W"]         = {1, 1};
@@ -62,10 +64,30 @@ KbdMega65::KbdMega65()
     m_keyMap["="]         = {6, 5}; m_keyMap["^"]         = {6, 6};
     m_keyMap["/"]         = {6, 7};
 
-    m_keyMap["1"]         = {7, 0}; m_keyMap["ESC"]       = {7, 1};
+    m_keyMap["1"]         = {7, 0}; m_keyMap["_"]         = {7, 1};
+    m_keyMap["LEFTARROW"] = {7, 1}; m_keyMap["BACKARROW"] = {7, 1};
     m_keyMap["CTRL"]      = {7, 2}; m_keyMap["2"]         = {7, 3};
     m_keyMap["SPACE"]     = {7, 4}; m_keyMap["COMMODORE"] = {7, 5}; m_keyMap["MEGA"] = {7, 5};
     m_keyMap["Q"]         = {7, 6}; m_keyMap["RUNSTOP"]   = {7, 7};
+
+    m_keyMap["NOSCRL"]    = {8, 0}; m_keyMap["NO_SCROLL"] = {8, 0};
+    m_keyMap["TAB"]       = {8, 1}; m_keyMap["ALT"]       = {8, 2};
+    m_keyMap["HELP"]      = {8, 3}; m_keyMap["F9"]        = {8, 4};
+    m_keyMap["F11"]       = {8, 5}; m_keyMap["F13"]       = {8, 6};
+    m_keyMap["ESC"]       = {8, 7};
+
+    // Keys typed as SHIFT + another key
+    m_combos = {
+        {"F2", {"LSHIFT", "F1"}}, {"F4", {"LSHIFT", "F3"}}, {"F6", {"LSHIFT", "F5"}},
+        {"F8", {"LSHIFT", "F7"}}, {"F10", {"LSHIFT", "F9"}}, {"F12", {"LSHIFT", "F11"}},
+        {"F14", {"LSHIFT", "F13"}},
+        {"!", {"LSHIFT", "1"}}, {"\"", {"LSHIFT", "2"}}, {"#", {"LSHIFT", "3"}},
+        {"$", {"LSHIFT", "4"}}, {"%", {"LSHIFT", "5"}}, {"&", {"LSHIFT", "6"}},
+        {"'", {"LSHIFT", "7"}}, {"(", {"LSHIFT", "8"}}, {")", {"LSHIFT", "9"}},
+        {"?", {"LSHIFT", "/"}}, {"<", {"LSHIFT", ","}}, {">", {"LSHIFT", "."}},
+        {"[", {"LSHIFT", ":"}}, {"]", {"LSHIFT", ";"}}, {"CLR", {"LSHIFT", "HOME"}},
+        {"UP", {"LSHIFT", "DOWN"}}, {"LEFT", {"LSHIFT", "RIGHT"}},
+    };
 }
 
 KbdMega65::~KbdMega65() = default;
@@ -89,22 +111,57 @@ void KbdMega65::tick(uint64_t cycles) {
 }
 
 void KbdMega65::keyDown(int row, int col) {
-    if (col >= 0 && col < 8 && row >= 0 && row < 8) {
-        m_matrix[col] &= ~(uint8_t)(1 << row);
+    if (row >= 0 && row < 8) {
+        if (col >= 0 && col < 8) m_matrix[col] &= ~(uint8_t)(1 << row);
+        else if (col == 8)       m_c65Row     &= ~(uint8_t)(1 << row);
     }
     updateRowVal();
 }
 
 void KbdMega65::keyUp(int row, int col) {
-    if (col >= 0 && col < 8 && row >= 0 && row < 8) {
-        m_matrix[col] |= (uint8_t)(1 << row);
+    if (row >= 0 && row < 8) {
+        if (col >= 0 && col < 8) m_matrix[col] |= (uint8_t)(1 << row);
+        else if (col == 8)       m_c65Row     |= (uint8_t)(1 << row);
     }
     updateRowVal();
 }
 
 void KbdMega65::clearKeys() {
     std::memset(m_matrix, 0xFF, sizeof(m_matrix));
+    m_c65Row = 0xFF;
+    m_cursorLeftUp = 0;
     updateRowVal();
+}
+
+bool KbdMega65::setKey(int keyNum, bool down) {
+    if (keyNum < 0 || keyNum >= M65_KEY_COUNT) return false;
+    if (down) keyDown(keyNum & 7, keyNum >> 3);
+    else      keyUp  (keyNum & 7, keyNum >> 3);
+    return true;
+}
+
+bool KbdMega65::isKeyDown(int keyNum) const {
+    if (keyNum < 0 || keyNum >= M65_KEY_COUNT) return false;
+    uint8_t line = (keyNum >> 3) < 8 ? m_matrix[keyNum >> 3] : m_c65Row;
+    return !(line & (1 << (keyNum & 7)));
+}
+
+int KbdMega65::keyNumber(const std::string& keyName) const {
+    std::string name = keyName;
+    std::transform(name.begin(), name.end(), name.begin(), ::toupper);
+    auto it = m_keyMap.find(name);
+    if (it != m_keyMap.end()) return it->second.first * 8 + it->second.second;
+    auto c = m_combos.find(name);
+    if (c != m_combos.end()) return keyNumber(c->second.back());
+    return -1;
+}
+
+uint8_t KbdMega65::modifiers() const {
+    uint8_t m = 0;
+    for (int k : {15, 52, 58, 61, 66, 64})
+        if (isKeyDown(k)) m |= mega65BuckyForKey(k);
+    if (m_capsLock) m |= M65_BUCKY_CAPS;
+    return m;
 }
 
 bool KbdMega65::pressKeyByName(const std::string& keyName, bool down) {
@@ -116,17 +173,20 @@ bool KbdMega65::pressKeyByName(const std::string& keyName, bool down) {
         return true;
     }
 
-    if (name == "CAPS" || name == "CAPS_LOCK") {
-        // MEGA65 CAPS LOCK is a physical toggle switch but usually emulated as a key.
-        // We'll just toggle the LED for now if it's pressed.
-        if (down && m_sigCapsLockLed) {
-            static bool caps = false;
-            caps = !caps;
-            m_sigCapsLockLed->set(caps);
+    if (name == "CAPS" || name == "CAPS_LOCK" || name == "CAPSLOCK") {
+        // CAPS LOCK locks down: each press toggles it. It is on its own line
+        // (key_caps), not in the matrix.
+        if (down) {
+            m_capsLock = !m_capsLock;
+            if (m_sigCapsLockLed) m_sigCapsLockLed->set(m_capsLock);
         }
-        // Also map to matrix if it exists (C65 CAPS is not on matrix, it's a port bit)
-        // But for compatibility with common software, sometimes it is mapped.
+        return true;
     }
+
+    // The MEGA65's own cursor UP and LEFT keys ($D60F); in the matrix they
+    // are SHIFT + CRSR DOWN / RIGHT
+    if (name == "UP")   m_cursorLeftUp = down ? (m_cursorLeftUp | 2) : (m_cursorLeftUp & ~2);
+    if (name == "LEFT") m_cursorLeftUp = down ? (m_cursorLeftUp | 1) : (m_cursorLeftUp & ~1);
 
     auto it = m_keyMap.find(name);
     if (it != m_keyMap.end()) {
@@ -137,24 +197,8 @@ bool KbdMega65::pressKeyByName(const std::string& keyName, bool down) {
         return true;
     }
 
-    // Handle shift-combos
-    if (name == "!") return pressCombo({"LSHIFT", "1"}, down);
-    if (name == "\"") return pressCombo({"LSHIFT", "2"}, down);
-    if (name == "#") return pressCombo({"LSHIFT", "3"}, down);
-    if (name == "$") return pressCombo({"LSHIFT", "4"}, down);
-    if (name == "%") return pressCombo({"LSHIFT", "5"}, down);
-    if (name == "&") return pressCombo({"LSHIFT", "6"}, down);
-    if (name == "'") return pressCombo({"LSHIFT", "7"}, down);
-    if (name == "(") return pressCombo({"LSHIFT", "8"}, down);
-    if (name == ")") return pressCombo({"LSHIFT", "9"}, down);
-    if (name == "?") return pressCombo({"LSHIFT", "/"}, down);
-    if (name == "<") return pressCombo({"LSHIFT", ","}, down);
-    if (name == ">") return pressCombo({"LSHIFT", "."}, down);
-    if (name == "[") return pressCombo({"LSHIFT", ":"}, down);
-    if (name == "]") return pressCombo({"LSHIFT", ";"}, down);
-    if (name == "CLR") return pressCombo({"LSHIFT", "HOME"}, down);
-    if (name == "UP") return pressCombo({"LSHIFT", "DOWN"}, down);
-    if (name == "LEFT") return pressCombo({"LSHIFT", "RIGHT"}, down);
+    auto combo = m_combos.find(name);
+    if (combo != m_combos.end()) return pressCombo(combo->second, down);
 
     return false;
 }

@@ -7,6 +7,126 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: the audio DMA, the 6502 personality, DIVBUSY and NTSC's phi clock, from the VHDL
+
+- **The audio DMA** is rewritten from `gs4510.vhdl`, and can be heard.
+  - The math unit had been answering `$D711`-`$D75F`, so programs never
+    reached the audio DMA.
+  - The host played the audio DMA's mostly silent output in place of the
+    SIDs. Its mix now plays through the SIDs' output.
+  - The register map is the VHDL's:
+    - the control byte's bits: signed, sine, stop, `sample_valid`, width;
+    - the base, time base, top and current addresses, and the timing
+      counter;
+    - the pan volumes (`$D71C`-`$D71F`), swap and clipping (`$D712`), and
+      the per-channel IRQs (`$D713`-`$D717`).
+  - The engine is the VHDL's:
+    - a 24-bit timing counter on the 40.5 MHz clock;
+    - nybble, 8-bit and 16-bit samples, and the sine table;
+    - stop or repeat at the top address;
+    - fetches only with the CPU at 40 MHz;
+    - the mix with its clipping.
+  - `sample_valid` is set by the first sample and stays set until power-off
+    (cc45 #971).
+  - The audio IRQ is the CPU's one-shot `irq_internal`: dropped when I is
+    set.
+- **The 6502 personality**: with `$D67D` bit 5 clear, C64-I/O code runs as
+  the VHDL's 6502 (`emu6502`). 106 opcodes decode as its 6502 table has
+  them, with the VHDL's own illegal-opcode behaviour; KIL and the unstable
+  opcodes trap to the hypervisor (`$47`, `$46`).
+- **DIVBUSY**: `$D70F` bit 7 is set for up to 8 clocks while the divider
+  runs, and `$D768` keeps the previous quotient till then
+  (`fast_divide.vhdl`).
+- **The phi clock follows the video standard**: 984375 Hz in PAL and
+  1022727 Hz in NTSC (`pixel_driver.vhdl`), for the 1 MHz CPU speed, CIAs,
+  SIDs, the UARTs' timing and real-time pacing. It was 985248 Hz (a C64's)
+  in both.
+  - The machine also counts the 40.5 MHz clock, which times the divider,
+    the audio DMA and `$D67D`'s interrupt deferral.
+- 20 new tests; the audio DMA's 19 old ones, written for the old register map,
+  are replaced.
+
+### MEGA65: key repeat, flat 32-bit jumps, all of $D67D, the divider and the raster frame, from the VHDL
+
+The rest of what mmsim had not emulated or not checked against mega65-core's
+VHDL.
+
+- **Keyboard**:
+  - A held key repeats (first after ~0.31 s, then every ~44 ms).
+  - A press within ~0.49 ms of the last is dropped as a glitch, as
+    `matrix_to_ascii.vhdl` does.
+  - `$D613`/`$D614` read the keyboard matrix a segment at a time.
+- **Flat 32-bit JMP/JSR/RTS** (`CLD CLD` before them, `$D67D` bit 1),
+  including the virtual pages (`$D65D`-`$D66F`) and the page-fault trap
+  `$41`. They follow the VHDL's own quirks: the code runs from the address
+  + `$4000`, and the indirect far JSRs push nothing.
+- **`$D67D` bits 3-7**:
+  - bit 4 is the force-fast flag `POKE 0,65` sets;
+  - bit 6 holds off IRQ/NMI for 65535 clocks after it is cleared;
+  - bit 7 is the pending NMI;
+  - bits 3 and 5 are stored (bit 3 has no effect in the VHDL either);
+  - power-on reads `$2A`.
+- **Interrupts in the hypervisor**: no interrupt is taken there any more. An
+  NMI waits until HYPPO exits, as in the VHDL.
+- **CAPS LOCK (ASC/DIN)** locked runs a program at full speed.
+- **The hardware divider** works as the hardware's does:
+  - it divides `$D770` by `$D774`, giving 32.32 fixed point at `$D768`;
+  - it rounds as `fast_divide.vhdl` does, matching bit for bit on 3000
+    random inputs;
+  - a zero divisor keeps the last result.
+
+  It was an integer divider on `$D760`/`$D764`, which the hardware doesn't
+  have, and it wrote a remainder over `$D770`.
+- **The raster frame** is a MEGA65's (cc45 #955):
+  - PAL is 313 lines (`$D012` reads 0-312);
+  - NTSC (`$D06F` bit 7, from the SD card's config) is 65 × 263, and
+    `$D012` reads 6-261;
+  - `$D05D` bit 6 delays the raster by a line.
+
+  It was 312 lines, and `$D06F` didn't change the timing.
+- **The CIA TOD clock** counts the VIC-IV's frames, so it runs at 50 Hz in
+  PAL and 60 Hz in NTSC. The CIAs had been left on a 1.0227 MHz clock, which
+  made their TOD count 60 Hz.
+- **The buffered UARTs** count their bit rate in 40.5 MHz clocks whatever the
+  CPU speed.
+- 23 new tests.
+
+### MEGA65: the keyboard scanner, virtual keys, $D67D and the buffered UARTs, as the VHDL has them
+
+Checked against mega65-core's VHDL and cc45's runs on a real MEGA65.
+
+- **Typing events come from the hardware's tables.** `$D610`/`$D619` codes
+  are now generated from `matrix_to_ascii.vhdl` instead of a hand-made
+  list. Before, F1-F8 gave C64 PETSCII codes at `$D610` and the cursor keys
+  had no ASCII code; now F1-F14 are `$F1-$FE`, RUN/STOP is `$03`, the cursor
+  keys are `$11`/`$1D`/`$91`/`$9D`, and an event with no ASCII code reads
+  `$FF`. The table follows the modifiers held in the matrix (MEGA, ALT,
+  SHIFT or cursor UP/LEFT, CTRL, CAPS LOCK). CAPS LOCK now locks.
+- **The queue behaves as the hardware's:**
+  - it is five events deep, and an empty one reads `$00` at `$D610` and
+    `$FF` at `$D619`;
+  - writing `$D60A` bit 7 = 0 keeps it empty until bit 7 = 1;
+  - `$D611` bit 7 turns the modifiers off;
+  - `$D60F` shows cursor LEFT/UP.
+- **Virtual keys `$D615`-`$D617`**: a key number holds that key in the
+  matrix and through the scanner, as cc45's headless key tests use them.
+  `$7F` releases the key; `$52`/`$72` are RESTORE.
+- **The C65 key row** (NO SCROLL, TAB, ALT, HELP, F9, F11, F13, ESC) is in
+  the keyboard matrix. ESC is key 71; key 57 is the left arrow. F2, F4 and
+  the other even F-keys are SHIFT with the odd one. PC F2 is the MEGA65's
+  ALT; PC Alt is still MEGA.
+- **`$D67D`**, the hypervisor feature enables, is stored and read back in
+  the hypervisor. Bit 2 write-protects `$20000-$3FFFF` against everything
+  but the hypervisor; HYPPO sets it before starting the ROM. A program now
+  reads `$D640-$D67F` as `$00`, not `$FF`.
+- **Buffered UARTs at `$D0E0`-`$D0EF`** (`buffereduart.vhdl`): eight UARTs,
+  each with 256-byte rings, a bit-rate divisor and loopback mode.
+  `serial uart<N>:<spec>` wires one to a link.
+- A reset keeps RAM, as on the hardware; a test checks it.
+- 15 new tests (`test_mega65_io_accuracy.cpp`), including BASIC 65 reading
+  typed keys after a HYPPO boot. The boot test also checks that HYPPO
+  write-protects the ROM.
+
 ### Each device lives in one plugin; plugins link the ones they use (#395)
 
 - **No more duplicate copies.** 61 CPU and device sources were compiled

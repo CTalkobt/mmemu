@@ -1,6 +1,8 @@
 #pragma once
 #include "libdevices/main/io_handler.h"
+#include <cstdint>
 #include <cstring>
+#include <functional>
 #include <string>
 
 /**
@@ -8,14 +10,19 @@
  *
  * Register map (base $D700, 256 bytes):
  *
- *   $D70F        MATHBUSY — bit 7: DIVBUSY (0 = result valid, always 0 in emu)
+ *   $D70F        MATHBUSY — bit 7: DIVBUSY, decoded by the DMA plugin (divBusy())
  *
- *   $D760-$D763  DIVINA   — Dividend (32-bit LE)
- *   $D764-$D767  DIVINB   — Divisor  (32-bit LE)
- *   $D768-$D76F  DIVOUT   — Quotient (64-bit LE, valid when DIVBUSY=0)
+ *   $D768-$D76F  DIVOUT   — MULTINA / MULTINB as 32.32 fixed point ($D768-$D76B
+ *                           the fraction, $D76C-$D76F the whole part), as
+ *                           fast_divide.vhdl computes it (Goldschmidt, with its
+ *                           rounding); a zero divisor leaves the last result.
+ *                           The divider is busy for 2 + its steps (up to 6)
+ *                           clocks of 40.5 MHz after a write to $D770-$D777,
+ *                           and DIVOUT keeps the last result till it is done
+ *                           (setClock; without a clock it is done at once)
  *
- *   $D770-$D773  MULTINA  — Multiplicand / Div Remainder (32-bit LE)
- *   $D774-$D777  MULTINB  — Multiplier (32-bit LE)
+ *   $D770-$D773  MULTINA  — Multiplicand and dividend (32-bit LE)
+ *   $D774-$D777  MULTINB  — Multiplier and divisor (32-bit LE)
  *   $D778-$D77F  MULTOUT  — Product (64-bit LE, always valid)
  *
  *   $D7EF        RNDREG   — Random byte (read advances LFSR)
@@ -43,6 +50,11 @@ public:
     bool ioWrite(IBus* bus, uint32_t addr, uint8_t val) override;
     void tick(uint64_t cycles) override;
 
+    /** The machine's clock in 40.5 MHz cycles, which times the divider. */
+    void setClock(std::function<uint64_t()> now) { m_now = std::move(now); }
+    /** $D70F bit 7: a divide is in progress. */
+    bool divBusy();
+
     // Update frame counter (called at start of each video frame)
     void resetFrameCounter() { m_frameCounter = 0; }
 
@@ -51,6 +63,11 @@ public:
 private:
     void computeMultiply();
     void computeDivide();
+public:
+    /** fast_divide.vhdl's 32.32 quotient of n / d (d non-zero). */
+    static uint64_t hardwareDivide(uint32_t n, uint32_t d, int* steps = nullptr);
+private:
+    void settleDivide();
     void advanceRng();
     void updateCycleCounters();
 
@@ -60,4 +77,8 @@ private:
     uint32_t m_rngState;        // LFSR state
     uint32_t m_phiCounter;      // Total PHI cycles ($D7F2-$D7F5)
     uint32_t m_frameCounter;    // Frame cycle counter ($D7F6-$D7F9)
+    std::function<uint64_t()> m_now;
+    bool     m_divRunning = false;
+    uint64_t m_divDoneAt = 0;   // clock the running divide outputs at
+    uint64_t m_divResult = 0;   // its quotient
 };

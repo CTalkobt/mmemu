@@ -1,0 +1,849 @@
+// MEGA65 I/O checked against mega65-core's VHDL and cc45's hardware runs:
+// the hardware keyboard scanner ($D60A-$D619, matrix_to_ascii.vhdl), the
+// virtual keys ($D615-$D617), $D67D and ROM write protection (gs4510.vhdl),
+// the buffered UARTs ($D0E0, buffereduart.vhdl) and RAM kept over a reset.
+#include "test_harness.h"
+#include "libcore/main/machine_desc.h"
+#include "libcore/main/machines/machine_registry.h"
+#include "libcore/main/core_registry.h"
+#include "libdevices/main/io_registry.h"
+#include "plugins/machines/mega65/main/machine_mega65.h"
+#include "plugins/devices/keyboard/main/keyboard_matrix_mega65.h"
+#include "plugins/devices/mega65_io/main/mega65_key_tables.h"
+#include "plugins/devices/mega65_hypervisor/main/hypervisor_regs.h"
+#include "plugins/devices/buffered_uart/main/buffered_uart.h"
+#include "plugins/devices/serial_endpoint/main/serial_endpoint.h"
+#include "cpu45gs02.h"
+#include "plugins/devices/map_mmu/main/key_register.h"
+#include "libdevices/main/iaudio_output.h"
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <vector>
+
+namespace {
+
+void registerMega65() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    CoreRegistry::instance().registerCore("45GS02", "MEGA65", "proprietary",
+        []() -> ICore* { return new MOS45GS02(); });
+    MachineRegistry::instance().registerMachine("mega65",
+        []() -> MachineDescriptor* { return Mega65MachineFactory::create(); },
+        "MEGA65", "Commodore");
+}
+
+/** A mega65 machine with its I/O reachable by address. */
+struct M65 {
+    MachineDescriptor* d;
+    M65() { registerMega65(); d = MachineRegistry::instance().createMachine("mega65"); }
+    ~M65() { delete d; }
+    uint8_t rd(uint32_t a) { uint8_t v = 0; d->ioRegistry->dispatchRead(nullptr, a, &v); return v; }
+    void    wr(uint32_t a, uint8_t v) { d->ioRegistry->dispatchWrite(nullptr, a, v); }
+    void    key(const std::string& n, bool down) { d->onKey(n, down); }
+    /** Let `phi` cycles of the ~1 MHz device clock pass (scanner, UARTs). */
+    void    wait(uint64_t phi) { d->ioRegistry->tickAll(0, phi); }
+    /** Press and release, then wait 1 ms: past the scanner's 0.49 ms debounce. */
+    void    tap(const std::string& n) { key(n, true); key(n, false); wait(1000); }
+    KbdMega65* kbd() { return dynamic_cast<KbdMega65*>(d->ioRegistry->findHandler("Mega65Keyboard")); }
+    MOS45GS02* cpu() { return static_cast<MOS45GS02*>(d->cpus[0].cpu); }
+    IBus*      phys() { return d->buses[0].bus; }
+    /** Take the presented event: {ascii, petscii}. */
+    std::pair<int, int> next() {
+        std::pair<int, int> e{rd(0xD610), rd(0xD619)};
+        wr(0xD610, 0);
+        return e;
+    }
+};
+
+} // namespace
+
+// The tables are matrix_to_ascii.vhdl's: F-keys are $F1-$FE in ASCII and
+// the C64 codes in PETSCII; RUN/STOP is 3; letters are ASCII
+TEST_CASE(mega65_scanner_codes_follow_vhdl_tables) {
+    M65 m;
+    ASSERT(m.d != nullptr);
+    struct { const char* key; bool shift; int ascii, petscii; } cases[] = {
+        {"A",       false, 0x61, 0x41}, {"A",      true,  0x41, 0xC1},
+        {"1",       false, 0x31, 0x31}, {"1",      true,  0x21, 0x21},
+        {"RETURN",  false, 0x0D, 0x0D}, {"DEL",    false, 0x14, 0x14},
+        {"HOME",    false, 0x13, 0x13}, {"RUNSTOP", false, 0x03, 0x03},
+        {"DOWN",    false, 0x11, 0x11}, {"RIGHT",  false, 0x1D, 0x1D},
+        {"UP",      false, 0x91, 0x91}, {"LEFT",   false, 0x9D, 0x9D},
+        {"F5",      false, 0xF1, 0x85},          // PC F5 = MEGA65 F1
+        {"F5",      true,  0xF2, 0x89},          // F2 = SHIFT + F1
+        {"F9",      false, 0xF9, 0x10}, {"F10",    false, 0xFA, 0x15},
+        {"F11",     false, 0xFB, 0x16}, {"F12",    false, 0xFC, 0x17},
+        {"F1",      false, 0x1B, 0x1B},          // PC F1 = ESC
+        {"TAB",     false, 0x09, 0x09},
+        {"POUND",   false, 0xA3, 0x5C},
+    };
+    for (auto& c : cases) {
+        if (c.shift) m.key("LSHIFT", true);
+        m.tap(c.key);
+        if (c.shift) m.key("LSHIFT", false);
+        auto e = m.next();
+        if (e.first != c.ascii || e.second != c.petscii)
+            printf("  %s%s: got $%02X/$%02X\n", c.shift ? "SHIFT+" : "", c.key, e.first, e.second);
+        ASSERT_EQ(e.first, c.ascii);
+        ASSERT_EQ(e.second, c.petscii);
+    }
+}
+
+// CAPS LOCK locks; it makes letters upper case in ASCII and uses the
+// caps-lock PETSCII table; $D611 shows it in bit 6
+TEST_CASE(mega65_scanner_caps_lock) {
+    M65 m;
+    m.tap("F3");                              // PC F3 = CAPS LOCK
+    ASSERT_EQ((int)(m.rd(0xD611) & 0x40), 0x40);
+    m.tap("A");
+    auto e = m.next();
+    ASSERT_EQ(e.first, 0x41);
+    ASSERT_EQ(e.second, 0xC1);
+    m.tap("1");                               // digits are not shifted
+    ASSERT_EQ(m.next().first, 0x31);
+    m.tap("F3");
+    ASSERT_EQ((int)(m.rd(0xD611) & 0x40), 0);
+}
+
+// Five events (one presented, four buffered), then keys are lost; an empty
+// queue reads $00 / $FF / $00
+TEST_CASE(mega65_scanner_queue_depth_and_empty_values) {
+    M65 m;
+    ASSERT_EQ((int)m.rd(0xD610), 0x00);
+    ASSERT_EQ((int)m.rd(0xD619), 0xFF);
+    ASSERT_EQ((int)m.rd(0xD60A), 0x00);
+    const char* keys[] = {"Q", "W", "E", "R", "T", "Y"};
+    for (auto* k : keys) m.tap(k);
+    int got[6] = {};
+    for (int i = 0; i < 6; i++) got[i] = m.next().first;
+    ASSERT_EQ(got[0], 'q'); ASSERT_EQ(got[4], 't');
+    ASSERT_EQ(got[5], 0x00);                  // Y was lost
+}
+
+// $D60A shows the modifiers held when the event was made; writing bit 7 = 0
+// holds the queue empty until bit 7 = 1 (key_queue_flush is a level)
+TEST_CASE(mega65_scanner_d60a_mods_and_held_flush) {
+    M65 m;
+    m.key("RSHIFT", true);
+    m.tap("A");
+    m.key("RSHIFT", false);
+    ASSERT_EQ((int)m.rd(0xD60A), 0x80 | M65_BUCKY_RSHIFT);
+    m.wr(0xD60A, 0x00);
+    ASSERT_EQ((int)m.rd(0xD610), 0x00);
+    m.tap("B");                               // lost: the queue is held empty
+    ASSERT_EQ((int)m.rd(0xD610), 0x00);
+    m.wr(0xD60A, 0x80);
+    m.tap("C");
+    ASSERT_EQ(m.next().first, 'c');
+}
+
+// $D611 bit 7 turns the modifiers' table selection off (read back in bit 7);
+// the modifier bits still show the keys held
+TEST_CASE(mega65_scanner_d611_disables_modifiers) {
+    M65 m;
+    m.wr(0xD611, 0x80);
+    m.key("LSHIFT", true);
+    ASSERT_EQ((int)m.rd(0xD611), 0x80 | M65_BUCKY_LSHIFT);
+    m.tap("A");
+    m.key("LSHIFT", false);
+    auto e = m.next();
+    ASSERT_EQ(e.first, 'a');
+    ASSERT_EQ(e.second, 0x41);
+    m.wr(0xD611, 0x00);
+    ASSERT_EQ((int)m.rd(0xD611), 0x00);
+}
+
+// $D60F bits 0-1: the MEGA65's own cursor LEFT / UP keys; bit 5 = 0 (not real hardware)
+TEST_CASE(mega65_scanner_d60f_cursor_left_up) {
+    M65 m;
+    ASSERT_EQ((int)m.rd(0xD60F), 0x00);
+    m.key("LEFT", true);
+    ASSERT_EQ((int)m.rd(0xD60F), 0x01);
+    m.key("UP", true);
+    ASSERT_EQ((int)m.rd(0xD60F), 0x03);
+    m.key("LEFT", false);
+    m.key("UP", false);
+    ASSERT_EQ((int)m.rd(0xD60F), 0x00);
+}
+
+// $D615-$D617 hold a key by number (cc45's headless key tests): it is in the
+// matrix (the CIA scan sees it) and its typing event is queued; $7F
+// releases; the registers read back as written
+TEST_CASE(mega65_virtual_keys_type_and_hold) {
+    M65 m;
+    ASSERT_EQ((int)m.rd(0xD615), 0x7F);
+    m.wr(0xD615, 10);                         // A
+    ASSERT_EQ((int)m.rd(0xD615), 10);
+    ASSERT(m.kbd()->isKeyDown(10));
+    IPortDevice* pa = m.kbd()->getPort(0);
+    IPortDevice* pb = m.kbd()->getPort(1);
+    pa->writePort(0xFD);                      // port A line 1
+    ASSERT_EQ((int)pb->readPort(), 0xFB);     // bit 2: A
+    ASSERT_EQ(m.next().first, 'a');
+    m.wr(0xD615, 0x7F);
+    ASSERT(!m.kbd()->isKeyDown(10));
+    ASSERT_EQ((int)m.rd(0xD610), 0x00);       // a release types nothing
+    m.wait(1000);                             // past the debounce time
+
+    // SHIFT on $D616, then the letter on $D615: the shifted table
+    m.wr(0xD616, 15);
+    ASSERT_EQ((int)(m.rd(0xD611) & M65_BUCKY_LSHIFT), M65_BUCKY_LSHIFT);
+    m.wr(0xD615, 10);
+    auto e = m.next();
+    ASSERT_EQ(e.first, 'A');
+    ASSERT_EQ(e.second, 0xC1);
+    m.wr(0xD615, 0x7F);
+    m.wr(0xD616, 0x7F);
+    m.wait(1000);
+
+    // The C65 row: F9 = key 68, ESC = 71
+    m.wr(0xD617, 68);
+    ASSERT_EQ(m.next().first, 0xF9);
+    m.wait(1000);
+    m.wr(0xD617, 71);                         // moving the key releases F9
+    ASSERT(!m.kbd()->isKeyDown(68));
+    ASSERT_EQ(m.next().first, 0x1B);
+    m.wr(0xD617, 0x7F);
+    m.wait(1000);
+    // Writing the same key again is not a new press
+    m.wr(0xD615, 62);
+    m.wr(0xD615, 62);
+    ASSERT_EQ(m.next().first, 'q');
+    ASSERT_EQ((int)m.rd(0xD610), 0x00);
+}
+
+// matrix_to_ascii.vhdl: a held key repeats after repeat_start_timer scan
+// steps (~0.31 s at 40.5 MHz) and then every ~44 ms; releasing it stops the
+// repeat. Times in phi cycles (~1 MHz).
+TEST_CASE(mega65_scanner_key_repeat) {
+    M65 m;
+    m.key("A", true);
+    ASSERT_EQ(m.next().first, 'a');
+    m.wait(300000);                           // 0.30 s: not yet
+    ASSERT_EQ((int)m.rd(0xD610), 0x00);
+    m.wait(10000);                            // 0.31 s
+    ASSERT_EQ(m.next().first, 'a');
+    ASSERT_EQ((int)m.rd(0xD610), 0x00);
+    m.wait(42000);                            // 2592 steps = ~44.4 ms later
+    ASSERT_EQ((int)m.rd(0xD610), 0x00);
+    m.wait(2000);
+    ASSERT_EQ(m.next().first, 'a');
+    // A repeat uses the modifiers held now
+    m.key("LSHIFT", true);
+    m.wait(44000);
+    ASSERT_EQ(m.next().first, 'A');
+    m.key("LSHIFT", false);
+    m.key("A", false);
+    m.wait(500000);
+    ASSERT_EQ((int)m.rd(0xD610), 0x00);       // released: no more
+}
+
+// A host's auto-repeat (more key-downs without a key-up) types nothing more:
+// the scanner does the repeating
+TEST_CASE(mega65_host_autorepeat_is_not_typed) {
+    M65 m;
+    m.key("A", true);
+    m.wait(1000);
+    m.key("A", true);
+    m.wait(1000);
+    m.key("A", true);
+    ASSERT_EQ(m.next().first, 'a');
+    ASSERT_EQ((int)m.rd(0xD610), 0x00);
+    m.key("A", false);
+}
+
+// A press within cherry_mx_debounce_time (20000 clocks, ~0.49 ms) of the
+// last accepted one is a glitch. The VHDL compares the previous event's key
+// with the last accepted one (prev_key_num /= cur_key_num), so a press right
+// after a refused one gets through.
+TEST_CASE(mega65_scanner_debounce) {
+    M65 m;
+    m.key("A", true); m.key("A", false);
+    m.key("A", true); m.key("A", false);      // at once: a glitch
+    ASSERT_EQ(m.next().first, 'a');
+    ASSERT_EQ((int)m.rd(0xD610), 0x00);
+    m.wait(400);                              // 0.41 ms: still one
+    m.key("A", true); m.key("A", false);
+    ASSERT_EQ((int)m.rd(0xD610), 0x00);
+    m.wait(100);                              // 0.51 ms
+    m.key("B", true); m.key("B", false);
+    ASSERT_EQ(m.next().first, 'b');
+    m.key("C", true); m.key("C", false);      // refused
+    m.key("D", true); m.key("D", false);      // after a refused C: accepted
+    ASSERT_EQ(m.next().first, 'd');
+    ASSERT_EQ((int)m.rd(0xD610), 0x00);
+}
+
+// $D613 reads segment $D614 of the combined matrix (keys n*8 to n*8+7, 0 =
+// down), virtual keys included; segments 9 and up read $FF
+TEST_CASE(mega65_keyboard_matrix_peek) {
+    M65 m;
+    m.wr(0xD614, 1);
+    ASSERT_EQ((int)m.rd(0xD614), 1);
+    ASSERT_EQ((int)m.rd(0xD613), 0xFF);
+    m.key("A", true);                         // key 10: segment 1, bit 2
+    ASSERT_EQ((int)m.rd(0xD613), 0xFB);
+    m.key("A", false);
+    m.wr(0xD615, 71);                         // ESC, by virtual key
+    m.wr(0xD614, 8);
+    ASSERT_EQ((int)m.rd(0xD613), 0x7F);
+    m.wr(0xD614, 9);
+    ASSERT_EQ((int)m.rd(0xD613), 0xFF);
+}
+
+// $D67D: written in the hypervisor, read back there; a program reads $00.
+// Bit 2 write-protects $20000-$3FFFF outside the hypervisor
+TEST_CASE(mega65_d67d_rom_write_protect) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    IBus* phys = m.phys();
+    if (cpu->isHypervisor()) cpu->exitHypervisor();
+    ASSERT_EQ((int)m.rd(0xD67D), 0x00);       // user mode
+
+    cpu->enterHypervisor(0x8000);
+    ASSERT_EQ((int)m.rd(0xD67D), 0x2A);       // power-on: JMP32EN, ASCFAST, F4502
+    m.wr(0xD67D, 0x6B);                       // HYPPO's reset value (main.asm)
+    ASSERT_EQ((int)m.rd(0xD67D), 0x2A);       // bits 6 and 0 read other state
+    m.wr(0xD67D, 0x06);                       // ROMPROT
+    phys->write8(0x21234, 0x5A);              // the hypervisor may write
+    ASSERT_EQ((int)phys->peek8(0x21234), 0x5A);
+    cpu->exitHypervisor();
+
+    phys->write8(0x21234, 0xA5);              // a program (CPU or DMA) may not
+    ASSERT_EQ((int)phys->peek8(0x21234), 0x5A);
+    phys->write8(0x1FFFF, 0x11);              // just below: RAM
+    phys->write8(0x40000, 0x22);              // just above
+    ASSERT_EQ((int)phys->peek8(0x1FFFF), 0x11);
+    ASSERT_EQ((int)phys->peek8(0x40000), 0x22);
+
+    cpu->enterHypervisor(0x8000);
+    m.wr(0xD67D, 0x02);                       // rom_writeenable (mem.asm)
+    cpu->exitHypervisor();
+    phys->write8(0x21234, 0xA5);
+    ASSERT_EQ((int)phys->peek8(0x21234), 0xA5);
+}
+
+// $D67D bits 3-7: bit 4 is the force_fast POKE 0,65 sets; bit 7 the pending
+// NMI; bits 3 and 5 are stored; bit 6 reads the IEC bus (0)
+TEST_CASE(mega65_d67d_feature_bits) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    cpu->enterHypervisor(0x8000);
+    m.wr(0xD67D, 0x10);
+    ASSERT_EQ((int)m.rd(0xD67D), 0x10);
+    m.wr(0x0000, 0x40);                       // POKE 0,64 clears force_fast
+    ASSERT_EQ((int)m.rd(0xD67D), 0x00);
+    m.wr(0x0000, 0x41);
+    ASSERT_EQ((int)m.rd(0xD67D), 0x10);
+    m.wr(0xD67D, 0x28);                       // ASCFAST, F4502 stored
+    ASSERT_EQ((int)m.rd(0xD67D), 0x28);
+    m.wr(0xD67D, 0x80);                       // NMI pending, as written
+    ASSERT(cpu->nmiPending());
+    ASSERT_EQ((int)m.rd(0xD67D), 0x80);
+    m.wr(0xD67D, 0x00);                       // HYPPO's "and #$7f": cleared
+    ASSERT(!cpu->nmiPending());
+}
+
+// gs4510.vhdl takes no interrupt in the hypervisor: an NMI edge there stays
+// pending ($D67D bit 7) and is taken after the exit
+TEST_CASE(mega65_nmi_waits_for_hypervisor_exit) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    IBus* phys = m.phys();
+    cpu->enterHypervisor(0x8000);
+    cpu->hyperRam()[0] = 0xEA;                // NOP at $8000
+    cpu->hyperRam()[1] = 0xEA;
+    cpu->setNmiLine(true);
+    cpu->step();
+    ASSERT(cpu->isHypervisor());
+    ASSERT_EQ((int)cpu->pc(), 0x8001);        // not taken
+    ASSERT(cpu->nmiPending());
+    ASSERT_EQ((int)(m.rd(0xD67D) & 0x80), 0x80);
+    cpu->hyperState().pc = 0x1000;            // return to $1000
+    cpu->exitHypervisor();
+    phys->write8(0x1000, 0xEA);
+    cpu->step();
+    ASSERT(!cpu->nmiPending());
+    ASSERT(cpu->pc() != 0x1001);              // went to the NMI vector
+}
+
+// $D67D bit 6: IRQ/NMI held off while it is 1 and for 65535 clocks (~1594
+// phi cycles) after it is cleared
+TEST_CASE(mega65_d67d_interrupt_defer_window) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    auto* hr = dynamic_cast<HypervisorRegs*>(m.d->ioRegistry->findHandler("HypervisorRegs"));
+    ASSERT(hr != nullptr);
+    uint64_t now = 1000;
+    hr->setFeatureHooks({ nullptr, nullptr, [&now]() { return now; } });
+    cpu->enterHypervisor(0x8000);
+    ASSERT(!hr->interruptsDeferred());
+    m.wr(0xD67D, 0x40);
+    ASSERT(!hr->interruptsDeferred());        // held: irq_defer_active unchanged
+    m.wr(0xD67D, 0x00);                       // released: the window starts
+    ASSERT(hr->interruptsDeferred());
+    now += HypervisorRegs::DEFER_CLOCKS - 1;
+    ASSERT(hr->interruptsDeferred());
+    now += 1;
+    ASSERT(!hr->interruptsDeferred());
+    ASSERT_EQ((int)HypervisorRegs::DEFER_CLOCKS, 65535);
+
+    // An IRQ in the window is not taken
+    m.wr(0xD67D, 0x40);
+    m.wr(0xD67D, 0x00);
+    cpu->hyperState().pc = 0x1000;
+    cpu->exitHypervisor();
+    m.phys()->write8(0x1000, 0x58);           // CLI
+    m.phys()->write8(0x1001, 0xEA);
+    m.phys()->write8(0x1002, 0xEA);
+    cpu->setIrqLine(true);
+    cpu->step(); cpu->step();
+    ASSERT_EQ((int)cpu->pc(), 0x1002);
+    now += HypervisorRegs::DEFER_CLOCKS;
+    cpu->step();
+    ASSERT(cpu->pc() != 0x1003);              // now it is
+    cpu->setIrqLine(false);
+}
+
+namespace {
+/** Leave the hypervisor, clear MAP and put `code` at $1000; PC = $1000. */
+void flatSetup(M65& m, std::initializer_list<uint8_t> code) {
+    MOS45GS02* cpu = m.cpu();
+    if (cpu->isHypervisor()) cpu->exitHypervisor();
+    cpu->getMapMmu()->clearMapState();
+    m.wr(0x0000, 0x2F);
+    m.wr(0x0001, 0x35);                       // RAM at $1000-$7FFF, I/O on
+    uint16_t a = 0x1000;
+    for (uint8_t b : code) m.phys()->write8(a++, b);
+    cpu->setPc(0x1000);
+}
+} // namespace
+
+// CLD CLD JMP $nnnnnnnn (gs4510.vhdl Flat32*): the 16 KB page is MAPped in
+// at $4000-$7FFF and PC = $4000 + the offset in it. The VHDL does not take
+// off the $4000, so the code runs from the address + $4000.
+TEST_CASE(mega65_flat32_jmp_absolute) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    flatSetup(m, {0xD8, 0xD8, 0x4C, 0x34, 0x12, 0x05, 0x00});   // JMP $00051234
+    m.phys()->write8(0x55234, 0xA9);          // LDA #$42 at $51234 + $4000
+    m.phys()->write8(0x55235, 0x42);
+    for (int i = 0; i < 4; i++) cpu->step();
+    ASSERT_EQ((int)cpu->regRead(0), 0x42);
+    ASSERT_EQ((int)cpu->pc(), 0x5236);
+    MapState ms = cpu->getMapMmu()->getMapState();
+    ASSERT_EQ((int)(ms.enables & 0x0F), 0x0C);
+    ASSERT_EQ((int)ms.offsets[2], 0x50000);
+    ASSERT_EQ((int)cpu->flat32().pageNumber, 0x51234 >> 14);
+}
+
+// One CLD, a CLD with something between, or JMP32EN off: an ordinary JMP
+TEST_CASE(mega65_flat32_needs_cld_cld_and_jmp32en) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    flatSetup(m, {0xD8, 0x4C, 0x00, 0x20});
+    cpu->step(); cpu->step();
+    ASSERT_EQ((int)cpu->pc(), 0x2000);
+    flatSetup(m, {0xD8, 0xEA, 0xD8, 0x4C, 0x00, 0x20});
+    for (int i = 0; i < 4; i++) cpu->step();
+    ASSERT_EQ((int)cpu->pc(), 0x2000);
+    cpu->enterHypervisor(0x8000);
+    m.wr(0xD67D, 0x00);                       // JMP32EN off
+    flatSetup(m, {0xD8, 0xD8, 0x4C, 0x00, 0x20, 0x05, 0x00});
+    for (int i = 0; i < 3; i++) cpu->step();
+    ASSERT_EQ((int)cpu->pc(), 0x2000);
+}
+
+// CLD CLD JSR pushes the page number of the last far jump and the low 14
+// bits of the PC (MSB first); CLD CLD RTS pulls them, LSB first. RTS does
+// not check JMP32EN.
+TEST_CASE(mega65_flat32_jsr_rts) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    flatSetup(m, {0xD8, 0xD8, 0x20, 0x00, 0x00, 0x05, 0x00});   // JSR $00050000
+    m.phys()->write8(0x54000, 0xD8);
+    m.phys()->write8(0x54001, 0xD8);
+    m.phys()->write8(0x54002, 0x60);
+    uint16_t sp0 = (uint16_t)cpu->sp();
+    for (int i = 0; i < 3; i++) cpu->step();
+    ASSERT_EQ((int)cpu->pc(), 0x4000);
+    ASSERT_EQ((int)cpu->sp(), (int)(uint16_t)(sp0 - 4));
+    // pushed: page 0 << 14 | $1007, MSB first
+    ASSERT_EQ((int)m.phys()->peek8(sp0), 0x00);
+    ASSERT_EQ((int)m.phys()->peek8((uint16_t)(sp0 - 2)), 0x10);
+    ASSERT_EQ((int)m.phys()->peek8((uint16_t)(sp0 - 3)), 0x07);
+    for (int i = 0; i < 3; i++) cpu->step();
+    ASSERT_EQ((int)cpu->sp(), (int)sp0);
+    ASSERT_EQ((int)cpu->pc(), 0x5007);        // $1007 + the VHDL's $4000
+}
+
+// JSR ($nnnn,X) scales X by 4; JMP ($nnnn) reads the 4-byte address there
+TEST_CASE(mega65_flat32_indirect) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    flatSetup(m, {0xD8, 0xD8, 0x23, 0x00, 0x30});               // JSR ($3000,X)
+    cpu->regWrite(1, 2);                      // X = 2: $3008
+    m.phys()->write8(0x3008, 0x10);
+    m.phys()->write8(0x3009, 0x00);
+    m.phys()->write8(0x300A, 0x06);
+    m.phys()->write8(0x300B, 0x00);           // $00060010
+    uint16_t sp0 = (uint16_t)cpu->sp();
+    for (int i = 0; i < 3; i++) cpu->step();
+    ASSERT_EQ((int)cpu->pc(), 0x4010);
+    ASSERT_EQ((int)cpu->sp(), (int)sp0);      // the indirect JSR pushes nothing (as the VHDL)
+    ASSERT_EQ((int)cpu->getMapMmu()->getMapState().offsets[3], 0x60000);
+}
+
+// Bit 31 set: a virtual address, looked up in the page registers
+// ($D660-$D66F, written in the hypervisor); a miss traps ($41)
+TEST_CASE(mega65_flat32_virtual_pages) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    cpu->enterHypervisor(0x8000);
+    m.wr(0xD664, 0x01); m.wr(0xD665, 0x00);  // page 1: logical $0001
+    m.wr(0xD666, 0x14); m.wr(0xD667, 0x00);  //         physical $0014 ($50000)
+    ASSERT_EQ((int)m.rd(0xD664), 0x01);
+    ASSERT_EQ((int)m.rd(0xD666), 0x14);
+    flatSetup(m, {0xD8, 0xD8, 0x4C, 0x10, 0x40, 0x00, 0x80});   // JMP $80004010
+    for (int i = 0; i < 3; i++) cpu->step();
+    ASSERT(!cpu->isHypervisor());
+    ASSERT_EQ((int)cpu->pc(), 0x4010);
+    ASSERT_EQ((int)cpu->getMapMmu()->getMapState().offsets[2], 0x50000);
+    ASSERT(cpu->flat32().pageActive);
+    ASSERT_EQ((int)cpu->flat32().pageId, 1);
+
+    flatSetup(m, {0xD8, 0xD8, 0x4C, 0x10, 0x40, 0x01, 0x80});   // logical $0005: none
+    for (int i = 0; i < 3; i++) cpu->step();
+    ASSERT(cpu->isHypervisor());
+    ASSERT_EQ((int)cpu->pc(), 0x8104);        // trap $41
+    // $D65D-$D65F: the page of the faulting address ($80014010 >> 14)
+    ASSERT_EQ((int)m.rd(0xD65E), (int)((0x80014010u >> 16) & 0xFF));
+}
+
+// A reset keeps RAM: a real MEGA65 shows what an earlier program left
+// (cc45 #950); only the ROM image is restored
+TEST_CASE(mega65_reset_keeps_ram) {
+    M65 m;
+    IBus* phys = m.phys();
+    phys->write8(0xC0C4, 0x01);
+    phys->write8(0x4F000, 0x77);
+    m.d->onReset(*m.d);
+    ASSERT_EQ((int)phys->peek8(0xC0C4), 0x01);
+    ASSERT_EQ((int)phys->peek8(0x4F000), 0x77);
+}
+
+// ---------------------------------------------------------------------------
+// Buffered UARTs ($D0E0-$D0EF)
+// ---------------------------------------------------------------------------
+
+namespace {
+uint8_t urd(BufferedUart& u, uint32_t a) { uint8_t v = 0; u.ioRead(nullptr, a, &v); return v; }
+}
+
+TEST_CASE(mega65_buffered_uart_registers_at_reset) {
+    BufferedUart u;
+    ASSERT_EQ((int)urd(u, 0xD0E0), 0x00);
+    ASSERT_EQ((int)urd(u, 0xD0E1), 0x60);     // RX empty, TX empty
+    ASSERT_EQ((int)urd(u, 0xD0E2), 0xFF);
+    ASSERT_EQ((int)urd(u, 0xD0E3), 0xFF);
+    u.ioWrite(nullptr, 0xD0E0, 0x08);         // UARTs 8-15 don't exist
+    ASSERT_EQ((int)urd(u, 0xD0E1), 0xFF);
+    ASSERT_EQ((int)urd(u, 0xD0E2), 0xFF);
+    ASSERT_EQ((int)urd(u, 0xD0E0), 0x08);
+    u.ioWrite(nullptr, 0xD0E0, 0xF3);         // control bits + UART 3
+    ASSERT_EQ((int)urd(u, 0xD0E0), 0xF3);
+    u.ioWrite(nullptr, 0xD0E4, 0x12);
+    u.ioWrite(nullptr, 0xD0E5, 0x34);
+    u.ioWrite(nullptr, 0xD0E6, 0x56);
+    ASSERT_EQ((int)urd(u, 0xD0E4), 0x12);
+    ASSERT_EQ((int)urd(u, 0xD0E6), 0x56);
+    u.ioWrite(nullptr, 0xD0E1, 0xFF);         // only the IRQ enables are written
+    ASSERT_EQ((int)urd(u, 0xD0E1), 0x67);
+}
+
+// Bytes go out through the endpoint at the bit rate and come back into the
+// RX ring; $D0E2 presents the oldest, a write acknowledges it. The divisor
+// counts 40.5 MHz clocks, whatever the CPU speed.
+TEST_CASE(mega65_buffered_uart_send_and_receive) {
+    BufferedUart u;
+    auto lb = std::make_shared<LoopbackSerialEndpoint>();
+    u.setEndpoint(0, lb);
+    // A bit = 411 clocks, a byte = 4110 clocks of 40.5 MHz: 100 phi cycles
+    // (the UART is ticked with the ~1 MHz phi clock; 99 give 4069 clocks)
+    u.ioWrite(nullptr, 0xD0E4, 0x9A);
+    u.ioWrite(nullptr, 0xD0E5, 0x01);
+    u.ioWrite(nullptr, 0xD0E3, 'H');
+    u.ioWrite(nullptr, 0xD0E3, 'i');
+    ASSERT_EQ((int)urd(u, 0xD0E3), 'i');
+    ASSERT_EQ((int)urd(u, 0xD0EE), 2);        // TX write pointer
+    ASSERT_EQ((int)(urd(u, 0xD0E1) & 0x20), 0);
+    u.tick(99);
+    ASSERT_EQ((int)(urd(u, 0xD0E1) & 0x40), 0x40);  // nothing sent back yet
+    u.tick(1);                                // 'H' sent, and echoed
+    ASSERT_EQ((int)(urd(u, 0xD0E1) & 0x40), 0);
+    ASSERT_EQ((int)urd(u, 0xD0E2), 'H');
+    u.tick(200);
+    ASSERT_EQ((int)(urd(u, 0xD0E1) & 0x20), 0x20);  // TX empty
+    ASSERT_EQ((int)urd(u, 0xD0EC), 2);        // RX write pointer
+    ASSERT_EQ((int)urd(u, 0xD0E2), 'H');      // still the first
+    u.ioWrite(nullptr, 0xD0E2, 0);
+    ASSERT_EQ((int)urd(u, 0xD0E2), 'i');
+    u.ioWrite(nullptr, 0xD0E2, 0);
+    ASSERT_EQ((int)(urd(u, 0xD0E1) & 0x40), 0x40);
+    ASSERT_EQ((int)urd(u, 0xD0E2), 'i');      // the last byte stays presented
+}
+
+// Loopback mode: UART i receives what UART 7-i sends
+TEST_CASE(mega65_buffered_uart_loopback_mode) {
+    BufferedUart u;
+    u.ioWrite(nullptr, 0xD0E0, 0x12);         // loopback, UART 2
+    u.ioWrite(nullptr, 0xD0E3, 0x42);
+    u.tick(100);
+    ASSERT_EQ((int)(urd(u, 0xD0E1) & 0x40), 0x40);  // UART 2 got nothing
+    u.ioWrite(nullptr, 0xD0E0, 0x15);         // UART 5
+    ASSERT_EQ((int)urd(u, 0xD0E2), 0x42);
+}
+
+// A ring holds 255 bytes: full when the write pointer is one behind the read one
+TEST_CASE(mega65_buffered_uart_tx_ring_full) {
+    BufferedUart u;
+    for (int i = 0; i < 300; i++) u.ioWrite(nullptr, 0xD0E3, (uint8_t)i);
+    ASSERT_EQ((int)urd(u, 0xD0EE), 255);
+    ASSERT_EQ((int)(urd(u, 0xD0E1) & 0x08), 0x08);
+}
+
+// The mega65 machine has them at $D0E0 in the C65 and MEGA65 I/O
+// personalities (in C64 mode $D0E0 is a VIC-II mirror, iomapper.vhdl), and
+// `serial uartN:...` wires one
+TEST_CASE(mega65_buffered_uart_in_machine) {
+    M65 m;
+    m.wr(0xD02F, 0x47);
+    m.wr(0xD02F, 0x53);                       // MEGA65 I/O
+    ASSERT_EQ((int)m.rd(0xD0E1), 0x60);
+    auto* bu = dynamic_cast<BufferedUart*>(m.d->ioRegistry->findHandler("BufferedUART"));
+    ASSERT(bu != nullptr);
+    ASSERT(!bu->attachSerial("loopback"));    // a bare spec is the SwiftLink's
+    ASSERT(bu->attachSerial("uart2:loopback"));
+    m.wr(0xD0E0, 0x02);
+    m.wr(0xD0E3, 0x55);
+    bu->tick(10);
+    ASSERT_EQ((int)m.rd(0xD0E2), 0x55);
+}
+
+// End to end: typed keys reach BASIC 65 through the scanner's $D610 queue.
+// Skipped without HICKUP.M65 and an SD card image.
+TEST_CASE(mega65_basic65_reads_typed_keys) {
+    M65 m;
+    if (!m.d->warnings.empty()) {
+        printf("  (skipped: %s)\n", m.d->warnings[0].c_str());
+        return;
+    }
+    m.d->onReset(*m.d);
+    IBus* phys = m.phys();
+    auto screenHas = [&](const std::vector<uint8_t>& codes) {
+        for (uint32_t a = 0x0800; a < 0x1000; a++) {
+            bool ok = true;
+            for (size_t k = 0; k < codes.size() && ok; k++) ok = phys->peek8(a + (uint32_t)k) == codes[k];
+            if (ok) return true;
+        }
+        return false;
+    };
+    const std::vector<uint8_t> ready = {0x12, 0x05, 0x01, 0x04, 0x19, 0x2E};
+    bool booted = false;
+    for (long s = 0; s < 10000000 && !booted; s++) {
+        m.d->schedulerStep(*m.d);
+        if (s % 100000 == 0) booted = screenHas(ready);
+    }
+    ASSERT(booted);
+    m.kbd()->enqueueText("PRINT 6*7\n");
+    const std::vector<uint8_t> answer = {0x20, 0x34, 0x32};   // " 42"
+    bool found = false;
+    for (long s = 0; s < 8000000 && !found; s++) {
+        m.d->schedulerStep(*m.d);
+        if (s % 100000 == 0) found = screenHas(answer);
+    }
+    ASSERT(found);
+}
+
+// $D70F bit 7 (DIVBUSY) is set while the divider runs, and the quotient
+// changes only when it is done (fast_divide.vhdl: up to 8 clocks)
+TEST_CASE(mega65_divbusy_from_a_program) {
+    M65 m;
+    flatSetup(m, {0xA9, 0x03,             // LDA #3
+                  0x8D, 0x74, 0xD7,       // STA $D774: 2 / 3
+                  0xAC, 0x6B, 0xD7,       // LDY $D76B: the old quotient
+                  0x8D, 0x74, 0xD7,       // STA $D774: start again
+                  0xAE, 0x0F, 0xD7,       // LDX $D70F: busy
+                  0xEA, 0xEA, 0xEA, 0xEA,
+                  0xAD, 0x0F, 0xD7,       // LDA $D70F: done
+                  0xAB, 0x6B, 0xD7});     // LDZ $D76B
+    m.wr(0x0000, 0x41);                   // force_fast: 40.5 MHz
+    m.wr(0xD770, 2);
+    MOS45GS02* cpu = m.cpu();
+    for (int i = 0; i < 100 && cpu->pc() != 0x1018; i++) m.d->schedulerStep(*m.d);
+    ASSERT_EQ((int)cpu->pc(), 0x1018);
+    ASSERT_EQ((int)cpu->regRead(2), 0x00);  // Y
+    ASSERT_EQ((int)cpu->regRead(1), 0x80);  // X
+    ASSERT_EQ((int)cpu->regRead(0), 0x00);  // A
+    ASSERT_EQ((int)cpu->regRead(3), 0xAA);  // Z: 2/3 = $0.AAAAAAAB
+}
+
+// The audio DMA's IRQ is the CPU's irq_internal: taken when I is clear,
+// dropped when the CPU looks with I set
+TEST_CASE(mega65_internal_irq_is_one_shot) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    flatSetup(m, {0xEA, 0xEA, 0xEA, 0xEA});
+    cpu->regWrite(7, cpu->regRead(7) | 0x04);      // SEI
+    cpu->raiseInternalIrq();
+    cpu->step();
+    ASSERT(!cpu->internalIrqPending());
+    ASSERT_EQ((int)cpu->pc(), 0x1001);
+    cpu->regWrite(7, cpu->regRead(7) & ~0x04);     // CLI
+    cpu->raiseInternalIrq();
+    cpu->step();
+    ASSERT(!cpu->internalIrqPending());
+    ASSERT((cpu->regRead(7) & 0x04) != 0);          // in the IRQ handler
+}
+
+// The host finds one audio output, the SIDs', and the audio DMA's mix is in it
+TEST_CASE(mega65_audio_dma_plays_through_the_sids) {
+    M65 m;
+    std::vector<IOHandler*> hs;
+    m.d->ioRegistry->enumerate(hs);
+    IAudioOutput* out = nullptr;
+    int outputs = 0;
+    for (auto* h : hs) if (auto* ao = dynamic_cast<IAudioOutput*>(h)) { out = ao; outputs++; }
+    ASSERT_EQ(outputs, 1);
+    flatSetup(m, {0x4C, 0x00, 0x10});              // JMP $1000
+    m.wr(0x0000, 0x41);                             // 40 MHz
+    // channel 0: sine at full volume, both sides
+    m.wr(0xD722, 0x10); m.wr(0xD727, 0xFF); m.wr(0xD728, 0xFF);
+    m.wr(0xD72B, 0x10); m.wr(0xD72C, 0x00);
+    m.wr(0xD726, 0x01);                             // a step every 16 µs or so
+    m.wr(0xD729, 0xFF); m.wr(0xD71C, 0xFF);
+    m.wr(0xD711, 0x80);
+    m.wr(0xD720, 0x90);
+    std::vector<float> buf(2048);
+    float peak = 0;
+    for (int round = 0; round < 20; round++) {
+        for (int i = 0; i < 20000; i++) m.d->schedulerStep(*m.d);
+        int n = out->pullSamples(buf.data(), 1024);
+        for (int i = 0; i < n; i++) peak = std::max(peak, std::fabs(buf[i]));
+    }
+    ASSERT(peak > 0.4f);
+}
+
+// The phi clock follows the video standard (pixel_driver.vhdl): 984375 Hz in
+// PAL, 1022727 Hz in NTSC; the CIAs count it, and the CPU at 40.5 MHz sees
+// more of it in NTSC
+TEST_CASE(mega65_ntsc_phi_clock) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    flatSetup(m, {0x4C, 0x00, 0x10});              // JMP $1000
+    m.wr(0xD02F, 0x47); m.wr(0xD02F, 0x53);        // MEGA65 I/O
+    m.d->setWarp(false);
+    m.wr(0x0000, 0x41);                             // 40.5 MHz
+    auto ciaTicks = [&]() {
+        m.wr(0xDC04, 0xFF); m.wr(0xDC05, 0xFF); m.wr(0xDC0E, 0x11);
+        uint64_t start = cpu->cycles();
+        while (cpu->cycles() - start < 405000) m.d->schedulerStep(*m.d);
+        return 0xFFFF - (m.rd(0xDC04) | (m.rd(0xDC05) << 8));
+    };
+    m.wr(0xD06F, m.rd(0xD06F) & 0x7F);
+    ASSERT_EQ(m.d->clockHz, 984375.0);
+    int pal = ciaTicks();                           // 10 ms: 9844 ticks
+    ASSERT(pal >= 9838 && pal <= 9845);
+    m.wr(0xD06F, m.rd(0xD06F) | 0x80);
+    ASSERT_EQ(m.d->clockHz, 1022727.0);
+    int ntsc = ciaTicks();                          // 10227 ticks
+    ASSERT(ntsc >= 10221 && ntsc <= 10228);
+}
+
+namespace {
+/** C64 I/O with $D67D bit 5 (force_4502) as given; `code` at $1000. */
+void personalitySetup(M65& m, bool force4502, std::initializer_list<uint8_t> code) {
+    MOS45GS02* cpu = m.cpu();
+    if (!cpu->isHypervisor()) cpu->enterHypervisor(0x8000);
+    m.wr(0xD67D, force4502 ? 0x2A : 0x0A);
+    flatSetup(m, code);
+    dynamic_cast<KeyRegister*>(m.d->ioRegistry->findHandler("KEY"))->setPersonality(IopersonalityMode::C64);
+}
+} // namespace
+
+// The 6502 personality (gs4510.vhdl emu6502): in C64 I/O with $D67D bit 5
+// clear, $AB is LAX #imm (on the 4502 it is LDZ abs), and the VHDL's
+// illegal opcodes do what its microcode does: SAX stores X, SLO only shifts
+TEST_CASE(mega65_6502_personality_opcodes) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    personalitySetup(m, false, {0xAB, 0x42,          // LAX #$42
+                                0xA9, 0x81,          // LDA #$81
+                                0x87, 0x20,          // SAX $20: stores X
+                                0x07, 0x21,          // SLO $21: ASL only
+                                0xEA, 0x0C, 0x00, 0x30}); // NOP; NOP $3000
+    m.phys()->write8(0x21, 0xC0);
+    for (int i = 0; i < 6; i++) cpu->step();
+    ASSERT_EQ((int)cpu->regRead(1), 0x42);
+    ASSERT_EQ((int)m.phys()->read8(0x20), 0x42);
+    ASSERT_EQ((int)m.phys()->read8(0x21), 0x80);
+    ASSERT_EQ((int)cpu->regRead(0), 0x81);           // A untouched by SLO
+    ASSERT((cpu->regRead(7) & 0x01) != 0);           // C from the shift
+    ASSERT_EQ((int)cpu->pc(), 0x100C);
+}
+
+// With $D67D bit 5 set (the default), the 4502 runs: $AB is LDZ abs
+TEST_CASE(mega65_6502_personality_needs_f4502_clear) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    personalitySetup(m, true, {0xAB, 0x00, 0x20});
+    m.phys()->write8(0x2000, 0x99);
+    cpu->step();
+    ASSERT_EQ((int)cpu->regRead(3), 0x99);
+    ASSERT_EQ((int)cpu->pc(), 0x1003);
+}
+
+// MAP on, or the KERNAL test ($3800-$3FFF as the VHDL compares it, with
+// HIRAM): the 4502
+TEST_CASE(mega65_6502_personality_exceptions) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    personalitySetup(m, false, {0xAB, 0x00, 0x20});
+    m.phys()->write8(0x2000, 0x99);
+    MapState ms = cpu->getMapMmu()->getMapState();
+    ms.enables = 0x10;                                // MAP $8000-$9FFF
+    cpu->getMapMmu()->setMapState(ms);
+    cpu->step();
+    ASSERT_EQ((int)cpu->regRead(3), 0x99);            // LDZ $2000
+    cpu->getMapMmu()->clearMapState();
+    m.phys()->write8(0x3800, 0xAB);
+    m.phys()->write8(0x3801, 0x00);
+    m.phys()->write8(0x3802, 0x20);
+    cpu->setPc(0x3800);                               // HIRAM off ($01 = $35): a 6502
+    cpu->step();
+    ASSERT_EQ((int)cpu->regRead(0), 0x00);            // LAX #$00
+    ASSERT_EQ((int)cpu->pc(), 0x3802);
+    m.wr(0x0001, 0x37);                               // HIRAM on: the 4502
+    cpu->setPc(0x3800);
+    cpu->regWrite(3, 0);
+    cpu->step();
+    ASSERT_EQ((int)cpu->regRead(3), 0x99);
+    ASSERT_EQ((int)cpu->pc(), 0x3803);
+}
+
+// KIL traps to the hypervisor ($47), XAA/AHX/SHX/SHY/TAS too ($46)
+TEST_CASE(mega65_6502_personality_traps) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    personalitySetup(m, false, {0x02});
+    cpu->step();
+    ASSERT(cpu->isHypervisor());
+    ASSERT_EQ((int)cpu->pc(), 0x8000 + 0x47 * 4);
+    ASSERT_EQ((int)cpu->hyperState().pc, 0x1001);
+    personalitySetup(m, false, {0x8B, 0x00});
+    cpu->step();
+    ASSERT(cpu->isHypervisor());
+    ASSERT_EQ((int)cpu->pc(), 0x8000 + 0x46 * 4);
+}

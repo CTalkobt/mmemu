@@ -89,6 +89,7 @@ uint8_t SparseMemoryBus::peek8Raw(uint32_t addr) {
 
 void SparseMemoryBus::write8(uint32_t addr, uint8_t val) {
     addr &= m_addrMask;
+    if (addr >= m_wpLo && addr <= m_wpHi && m_wpActive && m_wpActive()) return;
     uint8_t before = peek8Raw(addr);
 
     const SparseRegion* region = findRegion(addr);

@@ -36,12 +36,34 @@ void VIC4::reset() {
     m_extRegs[0x29] = 0xD0; // CHARPTRMSB
     m_extRegs[0x2A] = 0x02; // CHARPTRBNK
 
-    // $D05D.7 HOTREG: VIC-II hot registers enabled by default
-    m_extRegs[0x1D] = 0x80;
+    // $D05D.7 HOTREG: VIC-II hot registers enabled by default; .6 RST_DELEN
+    // (raster delay) on (viciv.vhdl enable_raster_delay = '1')
+    m_extRegs[0x1D] = 0xC0;
     // viciv.vhdl defaults: single_side_border = 80 ($D05C), sprite_first_x = 31 ($D067)
     m_extRegs[0x1C] = 80;
     m_extRegs[0x27] = 31;
     m_legacyTouched = false;
+    applyVideoStandard();
+}
+
+void VIC4::applyVideoStandard() {
+    if (isPalNtsc()) setFrameGeometry(NTSC_CYCLES_PER_LINE, NTSC_FRAME_LINES);
+    else             setFrameGeometry(PAL_CYCLES_PER_LINE, PAL_FRAME_LINES);
+    if (m_onStandard) m_onStandard(isPalNtsc());
+}
+
+// viciv.vhdl: $D011.7/$D012 read vicii_ycounter_minus_one and the raster
+// IRQ matches vicii_raster_compare + 1 when $D05D bit 6 (raster delay) is
+// set, as the display runs a line behind: what a program reads is the line
+// being shown, and this emulation draws the line it counts. NTSC: the
+// counter starts at 7 and holds at 262 to the end of the frame. Without the
+// delay the reads and the compare are one line on.
+int VIC4::reportedLine(int line) const {
+    int r;
+    if (isPalNtsc()) r = (line >= NTSC_FIRST_READ && line <= NTSC_LAST_READ) ? line : NTSC_LAST_READ;
+    else             r = line;
+    if (!(m_extRegs[0x1D] & 0x40)) r = isPalNtsc() ? r + 1 : (r + 1) % PAL_FRAME_LINES;
+    return r;
 }
 
 // viciv.vhdl viciv_interpret_legacy_mode_registers: re-derive the VIC-IV row
@@ -105,7 +127,9 @@ bool VIC4::ioWrite(IBus* bus, uint32_t addr, uint8_t val) {
     // $D048-$D07F: VIC-IV specific extended registers
     if (offset >= 0x0048 && offset <= 0x007F) {
         if (isLocked()) return true;
+        const uint8_t old = m_extRegs[offset - 0x0040];
         m_extRegs[offset - 0x0040] = val;
+        if (offset == 0x006F && ((old ^ val) & 0x80)) applyVideoStandard();
         if (offset == 0x005D) {
             // HOTREG: enabling applies a pending legacy write, disabling cancels it
             if (!(val & 0x80)) m_legacyTouched = false;

@@ -2,13 +2,29 @@
 
 HypervisorRegs::HypervisorRegs(MOS45GS02* cpu) : m_cpu(cpu) {}
 
+void HypervisorRegs::reset() {
+    m_features = FEATURES_RESET;
+    m_cpu->flat32().enabled = (m_features & 0x02) != 0;
+    m_deferRequest = m_deferHeld = false;
+    m_deferUntil = 0;
+}
+
+bool HypervisorRegs::interruptsDeferred() const {
+    // gs4510.vhdl: while irq_defer_request is 1 the counter is held at 65535
+    // and irq_defer_active keeps its value; once it is 0, active until the
+    // counter runs out
+    if (m_deferRequest) return m_deferHeld;
+    return m_hooks.now && m_hooks.now() < m_deferUntil;
+}
+
 bool HypervisorRegs::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
     if ((addr & ~(uint32_t)0x3F) != 0xD640) return false;
     uint8_t off = addr & 0x3F;
 
-    // In user mode: reads return $FF (registers not accessible)
+    // In user mode the hypervisor registers are not decoded (gs4510.vhdl
+    // reads them only with hypervisor_mode = 1): a real MEGA65 reads $00
     if (!m_cpu->isHypervisor()) {
-        *val = 0xFF;
+        *val = 0x00;
         return true;
     }
 
@@ -42,6 +58,31 @@ bool HypervisorRegs::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
         case 0x17: *val = ((h.dmaListAddr >> 16) & 0xFF);   break; // $D657 — DMA list addr (bits 23:16)
         case 0x18: *val = ((h.dmaListAddr >> 24) & 0x0F);   break; // $D658 — DMA list addr bits 27:24 (upper nibble only, 4 bits)
         case 0x19: *val = 0;  break; // $D659 — SD virtualization (not yet implemented)
+        // $D65D-$D66F: virtual memory pages of the flat 32-bit JMP/JSR/RTS
+        case 0x1D: {
+            const auto& f = m_cpu->flat32();
+            *val = (uint8_t)(((f.pageNumber & 3) << 6) | (f.pageActive ? 0x10 : 0) | (f.pagesDirty & 0x0F));
+            break;
+        }
+        case 0x1E: *val = (uint8_t)(m_cpu->flat32().pageNumber >> 2);  break;
+        case 0x1F: *val = (uint8_t)(m_cpu->flat32().pageNumber >> 10); break;
+        case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27:
+        case 0x28: case 0x29: case 0x2A: case 0x2B: case 0x2C: case 0x2D: case 0x2E: case 0x2F: {
+            const auto& f = m_cpu->flat32();
+            int page = (off - 0x20) >> 2, reg = off & 3;
+            uint16_t v = (reg < 2) ? f.logical[page] : f.physical[page];
+            *val = (uint8_t)((reg & 1) ? (v >> 8) : v);
+            break;
+        }
+        // $D67D: NMI pending (7), IEC bus active (6, 0 here), force 4502 (5),
+        // force fast (4), speed gate (3), ROMPROT (2), JMP32EN (1), cartridge (0, 0 here)
+        case 0x3D: {
+            uint8_t v = m_features & 0x2E;
+            if (m_hooks.forceFast && m_hooks.forceFast()) v |= 0x10;
+            if (m_cpu->nmiPending()) v |= 0x80;
+            *val = v;
+            break;
+        }
         default:   *val = 0; break;
     }
     return true;
@@ -122,6 +163,38 @@ bool HypervisorRegs::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
         case 0x19:  // $D659 — SD virtualization (not yet implemented)
             break;
 
+        // $D65D-$D66F: virtual memory pages of the flat 32-bit JMP/JSR/RTS
+        case 0x1D: {
+            auto& f = m_cpu->flat32();
+            f.pageNumber = (f.pageNumber & ~3u) | ((val >> 6) & 3);
+            f.pageActive = (val & 0x10) != 0;
+            f.pagesDirty = val & 0x0F;
+            break;
+        }
+        case 0x1E: { auto& f = m_cpu->flat32(); f.pageNumber = (f.pageNumber & ~0x3FCu)    | ((uint32_t)val << 2);  break; }
+        case 0x1F: { auto& f = m_cpu->flat32(); f.pageNumber = (f.pageNumber & ~0x3FC00u)  | ((uint32_t)val << 10); break; }
+        case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26: case 0x27:
+        case 0x28: case 0x29: case 0x2A: case 0x2B: case 0x2C: case 0x2D: case 0x2E: case 0x2F: {
+            auto& f = m_cpu->flat32();
+            int page = (off - 0x20) >> 2, reg = off & 3;
+            uint16_t& v = (reg < 2) ? f.logical[page] : f.physical[page];
+            v = (reg & 1) ? (uint16_t)((v & 0x00FF) | (val << 8)) : (uint16_t)((v & 0xFF00) | val);
+            break;
+        }
+        case 0x3D: { // $D67D — hypervisor feature enables
+            m_features = val;
+            m_cpu->flat32().enabled = (val & 0x02) != 0;
+            if (m_hooks.setForceFast) m_hooks.setForceFast((val & 0x10) != 0);
+            bool request = (val & 0x40) != 0;
+            if (request && !m_deferRequest) {
+                m_deferHeld = interruptsDeferred();
+            } else if (!request && m_deferRequest) {
+                m_deferUntil = (m_hooks.now ? m_hooks.now() : 0) + DEFER_CLOCKS;
+            }
+            m_deferRequest = request;
+            m_cpu->setNmiPending((val & 0x80) != 0);
+            break;
+        }
         case 0x3F: // $D67F — ENTEREXIT: exit hypervisor mode
             m_cpu->exitHypervisor();
             break;

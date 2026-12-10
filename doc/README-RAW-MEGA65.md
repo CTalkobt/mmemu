@@ -12,7 +12,7 @@ The `rawMega65` machine is a minimal, non-cycle-accurate MEGA65 target designed 
 - **I/O Devices**:
   - **HyperSerial** (`$D6C0`): Character logging to `hyper_serial.log`.
   - **ExitTrap** (`$D6CF`): Triggered by writing `$42`.
-  - **Math Accelerator** (`$D760`): Fast 32-bit integer multiplication and division. (See [README-MEGA65-MATH.md](README-MEGA65-MATH.md))
+  - **Math Accelerator** (`$D768`-`$D77F`): 32-bit multiplication and 32.32 fixed-point division. (See [README-MEGA65-MATH.md](README-MEGA65-MATH.md))
 
 ---
 

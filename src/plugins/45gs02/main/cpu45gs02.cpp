@@ -48,6 +48,9 @@ void MOS45GS02::reset() {
     m_state.irqLine = 0; m_state.nmiLine = 0; m_state.nmiPrev = 0; m_state.haltLine = 0;
     m_state.mapInterruptInhibit = false;
     memset(&m_hyperState, 0, sizeof(m_hyperState));
+    m_nmiPending = false;
+    m_internalIrq = false;
+    m_flat32.prime = m_flat32.armed = false;
 
     if (m_hyperRom) {
         // MEGA65 reset, as in xemu: leave hypervisor mode and clear MAP, take the
@@ -339,10 +342,26 @@ int MOS45GS02::step() {
     }
     m_state.haltLine = 0;
 
-    // NMI handling (edge-sensitive: triggers on 0→1 transition)
-    // Deferred if MAP interrupt inhibit flag is set
-    if (m_state.nmiLine && !m_state.nmiPrev && !m_state.mapInterruptInhibit) {
-        m_state.nmiPrev = 1;
+    // Interrupts, as gs4510.vhdl's check_for_interrupts: between MAP and EOM
+    // nothing is latched (and the NMI edge detector waits); in $D67D bit 6's
+    // defer window neither is latched. An NMI edge stays pending until taken;
+    // nothing is taken in the hypervisor (InstructionFetch), so an NMI that
+    // arrives there waits for the exit ($D67D bit 7 shows it).
+    const bool deferred = m_interruptsDeferred && m_interruptsDeferred();
+    bool irqPending = false;
+    if (!m_state.mapInterruptInhibit) {
+        if (m_state.nmiLine && !m_state.nmiPrev && !deferred) m_nmiPending = true;
+        m_state.nmiPrev = m_state.nmiLine;
+        irqPending = m_state.irqLine && !(m_state.p & FLAG_I) && !deferred;
+    }
+    // irq_internal: kept only while it could be taken
+    if (m_internalIrq) {
+        if (m_state.mapInterruptInhibit || (m_state.p & FLAG_I) || deferred) m_internalIrq = false;
+        else irqPending = true;
+    }
+    if (m_nmiPending && !m_state.hypervisor) {
+        m_nmiPending = false;
+        m_flat32.prime = m_flat32.armed = false;
         push8((uint8_t)(m_state.pc >> 8));
         push8((uint8_t)(m_state.pc & 0xFF));
         push8((m_state.p & ~FLAG_B) | FLAG_E);
@@ -353,11 +372,11 @@ int MOS45GS02::step() {
         m_state.cycles += 7;
         return 7;
     }
-    m_state.nmiPrev = m_state.nmiLine;
 
-    // IRQ handling (level-sensitive: triggers while line asserted and I flag clear)
-    // Deferred if MAP interrupt inhibit flag is set
-    if (m_state.irqLine && !(m_state.p & FLAG_I) && !m_state.mapInterruptInhibit) {
+    // IRQ (level-sensitive: while the line is held and I is clear)
+    if (irqPending && !m_state.hypervisor) {
+        m_internalIrq = false;
+        m_flat32.prime = m_flat32.armed = false;
         push8((uint8_t)(m_state.pc >> 8));
         push8((uint8_t)(m_state.pc & 0xFF));
         push8((m_state.p & ~FLAG_B) | FLAG_E);
@@ -394,6 +413,16 @@ int MOS45GS02::step() {
             }
         } else {
             m_observer->onStepLite(this, startPc);
+        }
+    }
+
+    // The 6502 personality: no prefixes, and its own decode of 106 opcodes
+    if (!m_state.hypervisor && m_is6502 && m_is6502(m_state.pc)) {
+        const int c = step6502(read8(m_state.pc));
+        if (c) {
+            m_flat32.prime = m_flat32.armed = false;
+            m_state.cycles = cyclesAtStart + c;
+            return c;
         }
     }
 
@@ -558,6 +587,32 @@ int MOS45GS02::step() {
     auto doAnd32 = [&](uint32_t v) { uint32_t q = regRead(8) & v; regWrite(8, q); updateNZ32(q); m_state.cycles += 4; };
     auto doOra32 = [&](uint32_t v) { uint32_t q = regRead(8) | v; regWrite(8, q); updateNZ32(q); m_state.cycles += 4; };
     auto doEor32 = [&](uint32_t v) { uint32_t q = regRead(8) ^ v; regWrite(8, q); updateNZ32(q); m_state.cycles += 4; };
+
+    // Flat 32-bit JMP/JSR/RTS (gs4510.vhdl): each instruction clears
+    // flat32_address(_prime); CLD sets prime and passes the old prime on, so
+    // CLD CLD arms the next JMP/JSR/RTS. $7C is not among them; RTS #imm ($62)
+    // keeps the flag but is fast-tracked to the normal RTS.
+    {
+        const bool prime = m_flat32.prime, armed = m_flat32.armed;
+        m_flat32.prime = m_flat32.armed = false;
+        if (op == 0xD8) {
+            m_flat32.prime = true;
+            m_flat32.armed = prime;
+        } else if (armed) {
+            int extra = -1;
+            if (op == 0x60)
+                extra = flat32Return();
+            else if (m_flat32.enabled &&
+                     (op == 0x4C || op == 0x6C || op == 0x20 || op == 0x22 || op == 0x23))
+                extra = flat32Jump(op);
+            if (extra >= 0) {
+                if (!m_state.haltLine)
+                    m_state.cycles = cyclesAtStart + extra +
+                        instructionCycles(op, opPc, isQuad, is32BitInd, negNegPrefixes, nopPrefixes, false);
+                return (int)(m_state.cycles - cyclesAtStart);
+            }
+        }
+    }
 
     switch (op) {
         case 0x00: { // BRK — software interrupt
@@ -2055,4 +2110,356 @@ bool MOS45GS02::isProgramEnd(IBus* bus) {
 }
 int MOS45GS02::writeCallHarness(IBus* bus, uint32_t scratch, uint32_t routineAddr) {
     bus->write8(scratch, 0x20); bus->write8(scratch+1, routineAddr&0xFF); bus->write8(scratch+2, routineAddr>>8); bus->write8(scratch+3, 0x00); return 4;
+}
+
+// ---------------------------------------------------------------------------
+// Flat 32-bit JMP/JSR/RTS (gs4510.vhdl Flat32Got2ndArgument .. Flat32Dispatch)
+// ---------------------------------------------------------------------------
+
+int MOS45GS02::flat32Jump(uint8_t op) {
+    uint32_t a32;
+    int extra;
+    const uint16_t lo = read8(m_state.pc++);
+    const uint16_t hi = read8(m_state.pc++);
+    uint16_t ptr = (uint16_t)((hi << 8) | lo);
+    if (op == 0x4C || op == 0x20) {
+        // Absolute: the operand is the 32-bit address, LSB first
+        uint32_t b2 = read8(m_state.pc++);
+        uint32_t b3 = read8(m_state.pc++);
+        a32 = ptr | (b2 << 16) | (b3 << 24);
+        extra = 4;
+    } else {
+        // ($nnnn): four bytes at $nnnn. ($nnnn,X) ($23) scales X by 4:
+        // reg_addr(15 downto 2) <= ($nnnn >> 2) + X
+        if (op == 0x23)
+            ptr = (uint16_t)(((((ptr >> 2) + m_state.x) & 0x3FFF) << 2) | (ptr & 3));
+        a32 = (uint32_t)read8(ptr) | ((uint32_t)read8((uint16_t)(ptr + 1)) << 8) |
+              ((uint32_t)read8((uint16_t)(ptr + 2)) << 16) | ((uint32_t)read8((uint16_t)(ptr + 3)) << 24);
+        extra = 6;
+    }
+    // Only JSR absolute saves a return address (Flat32Byte4 -> SaveAddress;
+    // the indirect forms go straight to Flat32Translate): the page number of
+    // the last far jump and the low 14 bits of the PC, most significant byte
+    // pushed first, so a far RTS pulls it LSB first
+    if (op == 0x20) {
+        uint32_t save = (m_flat32.pageNumber << 14) | (m_state.pc & 0x3FFF);
+        push8((uint8_t)(save >> 24));
+        push8((uint8_t)(save >> 16));
+        push8((uint8_t)(save >> 8));
+        push8((uint8_t)save);
+        extra += 4;
+    }
+    flat32Dispatch(a32);
+    return extra;
+}
+
+int MOS45GS02::flat32Return() {
+    uint32_t a32 = pull8();
+    a32 |= (uint32_t)pull8() << 8;
+    a32 |= (uint32_t)pull8() << 16;
+    a32 |= (uint32_t)pull8() << 24;
+    flat32Dispatch(a32);
+    return 6;
+}
+
+bool MOS45GS02::flat32Dispatch(uint32_t a32) {
+    // Flat32Translate: remember the page for a far RTS; bit 31 = virtual
+    m_flat32.pageNumber = (a32 >> 14) & 0x3FFFF;
+    if (a32 & 0x80000000u) {
+        const uint16_t logical = (uint16_t)((a32 >> 14) & 0xFFFF);
+        int hit = -1;
+        for (int i = 0; i < 4 && hit < 0; i++)
+            if (m_flat32.logical[i] == logical) hit = i;
+        if (hit < 0) {
+            // Page fault: trap #65 ($41)
+            _ensureLogger();
+            if (m_logger) m_logger->debug("Far JMP/JSR/RTS to ${:08X}: page fault, trap $41", a32);
+            enterHypervisor((uint16_t)(0x8000 + 0x41 * 4));
+            return false;
+        }
+        a32 = (a32 & 0x3FFF) | ((uint32_t)m_flat32.physical[hit] << 14);
+        m_flat32.pageActive = true;
+        m_flat32.pageId = (uint8_t)hit;
+    }
+    // Flat32Dispatch: PC = $4000 + the offset in the page; MAP the lower
+    // 32 KB's blocks 2-3 (reg_map_low = "1100") with offset bits 19-14 and
+    // megabyte bits 27-20 of the address. The VHDL does not take off the
+    // $4000 the PC adds ("the hypervisor's job"), so code runs from the
+    // address + $4000.
+    m_state.pc = (uint16_t)(0x4000 | (a32 & 0x3FFF));
+    if (m_mapMmu) {
+        MapState ms = m_mapMmu->getMapState();
+        for (int i = 0; i < 4; i++) ms.offsets[i] = a32 & 0xFC000;
+        ms.megabyteLow = ((a32 >> 20) & 0xFF) << 20;
+        ms.enables = (uint8_t)((ms.enables & 0xF0) | 0x0C);
+        m_mapMmu->setMapState(ms);
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// The 6502 personality (gs4510.vhdl: instruction_lut / mode_lut with emu6502
+// set). 106 opcodes decode differently from the 4502's; the rest (the NMOS
+// 6502's documented set) run as the 4502 runs them. The VHDL's illegal
+// opcodes are its own, not the NMOS ones: its microcode has "only the
+// dominant action" of each.
+namespace {
+enum Kind6502 { K_KIL, K_NOP, K_SLO, K_RLA, K_SRE, K_RRA, K_DCP, K_ISC, K_SAX, K_LAX, K_LAS,
+                K_ANC, K_ALR, K_ARR, K_AXS, K_SBC, K_UNSTABLE };
+enum Mode6502 { M_IMPL, M_IMM, M_ZP, M_ZPX, M_ZPY, M_ABS, M_ABSX, M_ABSY, M_INDX, M_INDY };
+struct Op6502 { uint8_t op; Kind6502 kind; Mode6502 mode; };
+const Op6502 OPS_6502[] = {
+    {0x02, K_KIL, M_IMPL},  // KIL
+    {0x03, K_SLO, M_INDX},  // SLO
+    {0x04, K_NOP, M_ZP},  // NOP
+    {0x07, K_SLO, M_ZP},  // SLO
+    {0x0B, K_ANC, M_IMM},  // ANC
+    {0x0C, K_NOP, M_ABS},  // NOP
+    {0x0F, K_SLO, M_ABS},  // SLO
+    {0x12, K_KIL, M_IMPL},  // KIL
+    {0x13, K_SLO, M_INDY},  // SLO
+    {0x14, K_NOP, M_ZPX},  // NOP
+    {0x17, K_SLO, M_ZPX},  // SLO
+    {0x1A, K_NOP, M_IMPL},  // NOP
+    {0x1B, K_SLO, M_ABSY},  // SLO
+    {0x1C, K_NOP, M_ABSX},  // NOP
+    {0x1F, K_SLO, M_ABSX},  // SLO
+    {0x22, K_KIL, M_IMPL},  // KIL
+    {0x23, K_RLA, M_INDX},  // RLA
+    {0x27, K_RLA, M_ZP},  // RLA
+    {0x2B, K_ANC, M_IMM},  // ANC
+    {0x2F, K_RLA, M_ABS},  // RLA
+    {0x32, K_KIL, M_IMPL},  // KIL
+    {0x33, K_RLA, M_INDY},  // RLA
+    {0x34, K_NOP, M_ZPX},  // NOP
+    {0x37, K_RLA, M_ZPX},  // RLA
+    {0x3A, K_NOP, M_IMPL},  // NOP
+    {0x3B, K_RLA, M_ABSY},  // RLA
+    {0x3C, K_NOP, M_ABSX},  // NOP
+    {0x3F, K_RLA, M_ABSX},  // RLA
+    {0x42, K_KIL, M_IMPL},  // KIL
+    {0x43, K_SRE, M_INDX},  // SRE
+    {0x44, K_NOP, M_ZP},  // NOP
+    {0x47, K_SRE, M_ZP},  // SRE
+    {0x4B, K_ALR, M_IMM},  // ALR
+    {0x4F, K_SRE, M_ABS},  // SRE
+    {0x52, K_KIL, M_IMPL},  // KIL
+    {0x53, K_SRE, M_INDY},  // SRE
+    {0x54, K_NOP, M_ZPX},  // NOP
+    {0x57, K_SRE, M_ZPX},  // SRE
+    {0x5A, K_NOP, M_IMPL},  // NOP
+    {0x5B, K_SRE, M_ABSY},  // SRE
+    {0x5C, K_NOP, M_ABSX},  // NOP
+    {0x5F, K_SRE, M_ABSX},  // SRE
+    {0x62, K_KIL, M_IMPL},  // KIL
+    {0x63, K_RRA, M_INDX},  // RRA
+    {0x64, K_NOP, M_ZP},  // NOP
+    {0x67, K_RRA, M_ZP},  // RRA
+    {0x6B, K_ARR, M_IMM},  // ARR
+    {0x6F, K_RRA, M_ABS},  // RRA
+    {0x72, K_KIL, M_IMPL},  // KIL
+    {0x73, K_RRA, M_INDY},  // RRA
+    {0x74, K_NOP, M_ZPX},  // NOP
+    {0x77, K_RRA, M_ZPX},  // RRA
+    {0x7A, K_NOP, M_IMPL},  // NOP
+    {0x7B, K_RRA, M_ABSY},  // RRA
+    {0x7C, K_NOP, M_ABSX},  // NOP
+    {0x7F, K_RRA, M_ABSX},  // RRA
+    {0x80, K_NOP, M_IMM},  // NOP
+    {0x82, K_NOP, M_IMM},  // NOP
+    {0x83, K_SAX, M_INDX},  // SAX
+    {0x87, K_SAX, M_ZP},  // SAX
+    {0x89, K_NOP, M_IMM},  // NOP
+    {0x8B, K_UNSTABLE, M_IMM},  // XAA
+    {0x8F, K_SAX, M_ABS},  // SAX
+    {0x92, K_KIL, M_IMPL},  // KIL
+    {0x93, K_UNSTABLE, M_INDY},  // AHX
+    {0x97, K_SAX, M_ZPY},  // SAX
+    {0x9B, K_UNSTABLE, M_ABSY},  // TAS
+    {0x9C, K_UNSTABLE, M_ABSX},  // SHY
+    {0x9E, K_UNSTABLE, M_ABSY},  // SHX
+    {0x9F, K_UNSTABLE, M_ABSY},  // AHX
+    {0xA3, K_LAX, M_INDX},  // LAX
+    {0xA7, K_LAX, M_ZP},  // LAX
+    {0xAB, K_LAX, M_IMM},  // LAX
+    {0xAF, K_LAX, M_ABS},  // LAX
+    {0xB2, K_KIL, M_IMPL},  // KIL
+    {0xB3, K_LAX, M_INDY},  // LAX
+    {0xB7, K_LAX, M_ZPY},  // LAX
+    {0xBB, K_LAS, M_ABSY},  // LAS
+    {0xBF, K_LAX, M_ABSY},  // LAX
+    {0xC2, K_NOP, M_IMM},  // NOP
+    {0xC3, K_DCP, M_INDX},  // DCP
+    {0xC7, K_DCP, M_ZP},  // DCP
+    {0xCB, K_AXS, M_IMM},  // AXS
+    {0xCF, K_DCP, M_ABS},  // DCP
+    {0xD2, K_KIL, M_IMPL},  // KIL
+    {0xD3, K_DCP, M_INDY},  // DCP
+    {0xD4, K_NOP, M_ZPX},  // NOP
+    {0xD7, K_DCP, M_ZPX},  // DCP
+    {0xDA, K_NOP, M_IMPL},  // NOP
+    {0xDB, K_DCP, M_ABSY},  // DCP
+    {0xDC, K_NOP, M_ABSX},  // NOP
+    {0xDF, K_DCP, M_ABSX},  // DCP
+    {0xE2, K_NOP, M_IMM},  // NOP
+    {0xE3, K_ISC, M_INDX},  // ISC
+    {0xE7, K_ISC, M_ZP},  // ISC
+    {0xEA, K_NOP, M_IMPL},  // NOP
+    {0xEB, K_SBC, M_IMM},  // SBC
+    {0xEF, K_ISC, M_ABS},  // ISC
+    {0xF2, K_KIL, M_IMPL},  // KIL
+    {0xF3, K_ISC, M_INDY},  // ISC
+    {0xF4, K_NOP, M_ZPX},  // NOP
+    {0xF7, K_ISC, M_ZPX},  // ISC
+    {0xFA, K_NOP, M_IMPL},  // NOP
+    {0xFB, K_ISC, M_ABSY},  // ISC
+    {0xFC, K_NOP, M_ABSX},  // NOP
+    {0xFF, K_ISC, M_ABSX},  // ISC
+};
+struct Table6502 {
+    bool differs[256] = {};
+    Kind6502 kind[256] = {};
+    Mode6502 mode[256] = {};
+    Table6502() {
+        for (const auto& o : OPS_6502) { differs[o.op] = true; kind[o.op] = o.kind; mode[o.op] = o.mode; }
+    }
+};
+const Table6502& table6502() { static const Table6502 t; return t; }
+} // namespace
+
+int MOS45GS02::step6502(uint8_t op) {
+    const Table6502& t = table6502();
+    if (!t.differs[op]) return 0;
+    const Kind6502 kind = t.kind[op];
+    const Mode6502 mode = t.mode[op];
+    m_state.pc++;                                   // past the opcode
+
+    // Decode traps (InstructionDecode): $46 for the unstable XAA, AHX, SHX,
+    // SHY and TAS; $47 for KIL. The PC saved is past the opcode.
+    if (kind == K_UNSTABLE || kind == K_KIL) {
+        enterHypervisor((uint16_t)(0x8000 + (kind == K_KIL ? 0x47 : 0x46) * 4));
+        return 2;
+    }
+
+    // The operand (the zero page wraps within its page, as on a 6502)
+    auto zp = [&](uint8_t z) { return (uint16_t)((m_state.b << 8) | z); };
+    uint16_t ea = 0;
+    uint8_t imm = 0;
+    bool cross = false;
+    switch (mode) {
+        case M_IMPL: break;
+        case M_IMM:  imm = read8(m_state.pc++); break;
+        case M_ZP:   ea = zp(read8(m_state.pc++)); break;
+        case M_ZPX:  ea = zp((uint8_t)(read8(m_state.pc++) + m_state.x)); break;
+        case M_ZPY:  ea = zp((uint8_t)(read8(m_state.pc++) + m_state.y)); break;
+        case M_ABS:
+        case M_ABSX:
+        case M_ABSY: {
+            uint16_t base = read8(m_state.pc++);
+            base |= (uint16_t)read8(m_state.pc++) << 8;
+            const uint8_t i = mode == M_ABSX ? m_state.x : mode == M_ABSY ? m_state.y : 0;
+            ea = (uint16_t)(base + i);
+            cross = ((ea ^ base) & 0xFF00) != 0;
+            break;
+        }
+        case M_INDX: {
+            const uint8_t z = (uint8_t)(read8(m_state.pc++) + m_state.x);
+            ea = (uint16_t)(read8(zp(z)) | (read8(zp((uint8_t)(z + 1))) << 8));
+            break;
+        }
+        case M_INDY: {
+            const uint8_t z = read8(m_state.pc++);
+            const uint16_t base = (uint16_t)(read8(zp(z)) | (read8(zp((uint8_t)(z + 1))) << 8));
+            ea = (uint16_t)(base + m_state.y);
+            cross = ((ea ^ base) & 0xFF00) != 0;
+            break;
+        }
+    }
+
+    // NMOS cycle counts by mode: reads (+1 on a page crossing), RMW, stores
+    static const int READ[]  = {2, 2, 3, 4, 4, 4, 4, 4, 6, 5};
+    static const int RMW[]   = {2, 2, 5, 6, 6, 6, 7, 7, 8, 8};
+    static const int STORE[] = {2, 2, 3, 4, 4, 4, 5, 5, 6, 6};
+    auto setNZ = [&](uint8_t v) { updateNZ(v); };
+    auto setC  = [&](bool c) { m_state.p = (uint8_t)((m_state.p & ~FLAG_C) | (c ? FLAG_C : 0)); };
+    const bool carry = (m_state.p & FLAG_C) != 0;
+
+    switch (kind) {
+        case K_NOP:
+            // No memory read: a non-load instruction skips LoadTarget
+            return READ[mode] + (cross ? 1 : 0);
+
+        // The RMW ones: is_rmw gates the accumulator half off, so only the
+        // shift / increment / decrement happens, with its flags
+        case K_SLO: case K_RLA: case K_SRE: case K_RRA: case K_DCP: case K_ISC: {
+            const uint8_t v = read8(ea);
+            uint8_t r = v;
+            switch (kind) {
+                case K_SLO: r = (uint8_t)(v << 1); setC(v & 0x80); break;
+                case K_RLA: r = (uint8_t)((v << 1) | (carry ? 1 : 0)); setC(v & 0x80); break;
+                case K_SRE: r = (uint8_t)(v >> 1); setC(v & 1); break;
+                case K_RRA: r = (uint8_t)((v >> 1) | (carry ? 0x80 : 0)); setC(v & 1); break;
+                case K_DCP: r = (uint8_t)(v - 1); break;
+                default:    r = (uint8_t)(v + 1); break;
+            }
+            setNZ(r);
+            write8(ea, r);
+            return RMW[mode];
+        }
+
+        // SAX: mcStoreA then mcStoreX, and the last one wins: it stores X
+        case K_SAX:
+            write8(ea, m_state.x);
+            return STORE[mode];
+
+        case K_LAX: {
+            const uint8_t v = mode == M_IMM ? imm : read8(ea);
+            m_state.a = m_state.x = v;
+            setNZ(v);
+            return READ[mode] + (cross ? 1 : 0);
+        }
+
+        // LAS has no is_load, so the byte it takes is the one read next: the
+        // following instruction's first
+        case K_LAS: {
+            const uint8_t v = read8(m_state.pc);
+            m_state.a = v;
+            setNZ(v);
+            return READ[mode] + (cross ? 1 : 0);
+        }
+
+        // ANC: AND, then ROL's flags over it (on the operand)
+        case K_ANC: {
+            m_state.a &= imm;
+            const uint8_t r = (uint8_t)((imm << 1) | (carry ? 1 : 0));
+            setNZ(r);
+            setC(imm & 0x80);
+            return 2;
+        }
+        // ALR: AND, then LSR's flags (on the operand)
+        case K_ALR: {
+            m_state.a &= imm;
+            setNZ((uint8_t)(imm >> 1));
+            setC(imm & 1);
+            return 2;
+        }
+        // ARR: ROR of the operand for its flags; A is untouched. (The VHDL
+        // also writes the result to reg_addr, whose high byte is left over
+        // from an earlier instruction: not emulated.)
+        case K_ARR: {
+            setNZ((uint8_t)((imm >> 1) | (carry ? 0x80 : 0)));
+            setC(imm & 1);
+            return 2;
+        }
+        // AXS: only its AND
+        case K_AXS:
+            m_state.a &= imm;
+            setNZ(m_state.a);
+            return 2;
+        case K_SBC:
+            doSbc8(imm);
+            return 2;
+        default:
+            return 2;
+    }
 }

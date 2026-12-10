@@ -1,276 +1,241 @@
+// The MEGA65 audio DMA against gs4510.vhdl
 #include "test_harness.h"
 #include "plugins/devices/audio_dma/main/audio_dma.h"
 #include "libmem/main/memory_bus.h"
-#include <cstring>
+#include <vector>
 
-struct AudioDmaFixture {
-    FlatMemoryBus bus{"flat", 20};
-    AudioDmaDevice audio{0xD710};
+namespace {
 
-    AudioDmaFixture() {
-        audio.setDmaBus(&bus);
-        audio.reset();
+struct Fixture {
+    FlatMemoryBus  bus{"flat", 24};
+    AudioDmaDevice a{0xD710};
+    bool           fullSpeed = true;
+    int            irqs = 0;
+
+    Fixture() {
+        a.setDmaBus(&bus);
+        a.setFullSpeed([this]() { return fullSpeed; });
+        a.setIrq([this]() { irqs++; });
     }
+    uint8_t rd(uint32_t addr) { uint8_t v = 0; a.ioRead(nullptr, addr, &v); return v; }
+    void    wr(uint32_t addr, uint8_t v) { a.ioWrite(nullptr, addr, v); }
+    void    wr24(uint32_t addr, uint32_t v) { wr(addr, v & 0xFF); wr(addr + 1, (v >> 8) & 0xFF); wr(addr + 2, v >> 16); }
+    /** Channel `ch`: base and current address `start`, top `top`, time base `tb`. */
+    void    setup(int ch, uint32_t start, uint16_t top, uint32_t tb, uint8_t vol = 0xFF) {
+        const uint32_t r = 0xD720 + ch * 0x10;
+        wr24(r + 1, start);
+        wr24(r + 4, tb);
+        wr(r + 7, top & 0xFF);
+        wr(r + 8, top >> 8);
+        wr(r + 9, vol);
+        wr24(r + 0xA, start);
+    }
+    uint32_t addr(int ch) { const uint32_t r = 0xD72A + ch * 0x10; return rd(r) | (rd(r + 1) << 8) | (rd(r + 2) << 16); }
 };
 
-// ============================================================================
-// Control Register Tests ($D711)
-// ============================================================================
+} // namespace
 
-TEST_CASE(audio_dma_control_register_read) {
-    AudioDmaFixture f;
-    uint8_t val = 0xFF;
-    ASSERT(f.audio.ioRead(&f.bus, 0xD711, &val));
-    ASSERT_EQ((int)val, 0x00);  // Initially disabled
+// Power-on: every channel's current address ($050000) is at its top ($0000),
+// so stop is set; $D711 bit 5 is on; $D71A/$D71B read $FF
+TEST_CASE(audio_dma_power_on) {
+    Fixture f;
+    ASSERT_EQ((int)f.rd(0xD720), 0x08);
+    ASSERT_EQ((int)f.rd(0xD711), 0x20);
+    ASSERT_EQ((int)f.rd(0xD72C), 0x05);
+    ASSERT_EQ((int)f.rd(0xD723), 0x05);
+    ASSERT_EQ((int)f.rd(0xD71A), 0xFF);
+    uint8_t v;
+    ASSERT(!f.a.ioRead(nullptr, 0xD710, &v));   // the CPU's
+    ASSERT(!f.a.ioRead(nullptr, 0xD760, &v));   // the math unit's
 }
 
-TEST_CASE(audio_dma_control_register_write) {
-    AudioDmaFixture f;
-    uint8_t val = 0x80;  // AUDEN enabled
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD711, val));
-    uint8_t readval = 0x00;
-    ASSERT(f.audio.ioRead(&f.bus, 0xD711, &readval));
-    ASSERT_EQ((int)readval, 0x80);
+// The control byte: enable, repeat, signed, sine, stop, valid (read only), width
+TEST_CASE(audio_dma_control_byte) {
+    Fixture f;
+    f.setup(0, 0x1000, 0x2000, 0);
+    f.wr(0xD720, 0xF7);
+    ASSERT_EQ((int)f.rd(0xD720), 0xF3);         // bit 2 is sample_valid
+    f.wr(0xD720, 0x08);                          // stop disables
+    ASSERT_EQ((int)f.rd(0xD720), 0x08);
+    f.wr(0xD720, 0x80);
+    ASSERT_EQ((int)f.rd(0xD720), 0x80);
 }
 
-// ============================================================================
-// Per-Channel Register Tests ($D720-$D75F)
-// ============================================================================
-
-TEST_CASE(audio_dma_channel_control_enable) {
-    AudioDmaFixture f;
-    uint8_t val = 0x80;  // Enable bit
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD720, val));
-    uint8_t readval = 0x00;
-    ASSERT(f.audio.ioRead(&f.bus, 0xD720, &readval));
-    ASSERT_EQ((int)readval, 0x80);
+// The current address and timing counter take effect on the last byte
+TEST_CASE(audio_dma_address_latches) {
+    Fixture f;
+    f.setup(0, 0x1000, 0x2000, 0);
+    f.wr(0xD72A, 0x34);
+    f.wr(0xD72B, 0x12);
+    ASSERT_EQ(f.addr(0), (uint32_t)0x1000);
+    f.wr(0xD72C, 0x00);
+    ASSERT_EQ(f.addr(0), (uint32_t)0x1234);
+    f.wr(0xD72D, 0x11);
+    f.wr(0xD72E, 0x22);
+    ASSERT_EQ((int)f.rd(0xD72D), 0x00);
+    f.wr(0xD72F, 0x33);
+    ASSERT_EQ((int)f.rd(0xD72D), 0x11);
+    ASSERT_EQ((int)f.rd(0xD72F), 0x33);
 }
 
-TEST_CASE(audio_dma_channel_control_loop) {
-    AudioDmaFixture f;
-    uint8_t val = 0x40;  // Loop bit
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD720, val));
-    uint8_t readval = 0x00;
-    ASSERT(f.audio.ioRead(&f.bus, 0xD720, &readval));
-    ASSERT_EQ((int)readval, 0x40);
+// The time base adds every clock; the clock after the carry, a sample is due.
+// $100000 carries every 16 clocks: the first sample after 17
+TEST_CASE(audio_dma_timing) {
+    Fixture f;
+    f.setup(0, 0x1000, 0x2000, 0x100000);
+    f.bus.write8(0x1000, 0x40);
+    f.wr(0xD720, 0x82);                          // enable, 8-bit
+    f.a.advance(16);
+    ASSERT_EQ(f.addr(0), (uint32_t)0x1000);
+    f.a.advance(1);
+    ASSERT_EQ(f.addr(0), (uint32_t)0x1001);
+    ASSERT_EQ((int)f.a.channelValue(0), 0x4000);
+    f.a.advance(16 * 3);
+    ASSERT_EQ(f.addr(0), (uint32_t)0x1004);
+    // a time base of 0 never plays
+    f.wr(0xD726, 0x00);
+    f.a.advance(1000);
+    ASSERT_EQ(f.addr(0), (uint32_t)0x1004);
 }
 
-TEST_CASE(audio_dma_channel_control_sine) {
-    AudioDmaFixture f;
-    uint8_t val = 0x20;  // Sine bit
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD720, val));
-    uint8_t readval = 0x00;
-    ASSERT(f.audio.ioRead(&f.bus, 0xD720, &readval));
-    ASSERT_EQ((int)readval, 0x20);
+// 16-bit samples are little-endian; 8-bit leaves the low byte; the nybble
+// modes take bits 0-3 or 4-7, one per byte; signed flips the sign bit
+TEST_CASE(audio_dma_sample_widths) {
+    Fixture f;
+    const uint8_t data[] = {0x34, 0x12, 0x80, 0x9A, 0x9A};
+    for (int i = 0; i < 5; i++) f.bus.write8(0x1000 + i, data[i]);
+    f.setup(0, 0x1000, 0x2000, 0xFFFFFF);
+    f.wr(0xD720, 0x83);                          // 16-bit
+    f.a.advance(3);                              // then every 2: the due clock drops its carry
+    ASSERT_EQ((int)(uint16_t)f.a.channelValue(0), 0x1234);
+    ASSERT_EQ(f.addr(0), (uint32_t)0x1002);
+    f.wr(0xD720, 0x82);                          // 8-bit: $80 -> $8034
+    f.a.advance(2);
+    ASSERT_EQ((int)(uint16_t)f.a.channelValue(0), 0x8034);
+    f.wr(0xD720, 0x80);                          // low nybble of $9A: $A000
+    f.a.advance(2);
+    ASSERT_EQ((int)(uint16_t)f.a.channelValue(0), 0xA000);
+    f.wr(0xD720, 0xA1);                          // high nybble of $9A, signed: $1000
+    f.a.advance(2);
+    ASSERT_EQ((int)(uint16_t)f.a.channelValue(0), 0x1000);
 }
 
-TEST_CASE(audio_dma_loop_start_address_24bit) {
-    AudioDmaFixture f;
-    // Write loop start address $123456
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD721, 0x56));  // LSB
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD722, 0x34));  // MID
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD723, 0x12));  // MSB
-
-    uint8_t lsb = 0, mid = 0, msb = 0;
-    f.audio.ioRead(&f.bus, 0xD721, &lsb);
-    f.audio.ioRead(&f.bus, 0xD722, &mid);
-    f.audio.ioRead(&f.bus, 0xD723, &msb);
-
-    ASSERT_EQ((int)lsb, 0x56);
-    ASSERT_EQ((int)mid, 0x34);
-    ASSERT_EQ((int)msb, 0x12);
+// At the top address: stop, or back to the base with repeat
+TEST_CASE(audio_dma_top_address) {
+    Fixture f;
+    f.setup(1, 0x1000, 0x1003, 0xFFFFFF);
+    f.wr(0xD730, 0x82);
+    f.a.advance(7);
+    ASSERT_EQ(f.addr(1), (uint32_t)0x1003);
+    ASSERT_EQ((int)f.rd(0xD730), 0x0E);          // stopped, valid, 8-bit
+    f.setup(1, 0x1000, 0x1003, 0xFFFFFF);
+    f.wr(0xD730, 0xC2);                          // repeat
+    f.a.advance(6);
+    ASSERT_EQ(f.addr(1), (uint32_t)0x1000);
+    ASSERT_EQ((int)(f.rd(0xD730) & 0x80), 0x80);
 }
 
-TEST_CASE(audio_dma_frequency_step_24bit) {
-    AudioDmaFixture f;
-    // Write frequency step $800000 (fast playback)
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD724, 0x00));  // LSB
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD725, 0x00));  // MID
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD726, 0x80));  // MSB
-
-    uint8_t lsb = 0, mid = 0, msb = 0;
-    f.audio.ioRead(&f.bus, 0xD724, &lsb);
-    f.audio.ioRead(&f.bus, 0xD725, &mid);
-    f.audio.ioRead(&f.bus, 0xD726, &msb);
-
-    ASSERT_EQ((int)lsb, 0x00);
-    ASSERT_EQ((int)mid, 0x00);
-    ASSERT_EQ((int)msb, 0x80);
+// Sine mode plays the 32-step table at the current address, no fetch
+TEST_CASE(audio_dma_sine) {
+    Fixture f;
+    f.setup(2, 0x1000, 0x2000, 0xFFFFFF);
+    f.wr24(0xD74A, 0x1008);
+    f.wr(0xD740, 0x90);
+    f.a.advance(3);
+    ASSERT_EQ((int)(uint16_t)f.a.channelValue(2), 0x7F7F);
+    f.a.advance(2 * 16);
+    ASSERT_EQ((int)(uint16_t)f.a.channelValue(2), 0x8181);   // -127
+    ASSERT_EQ((int)(f.rd(0xD740) & 0x04), 0x04);
 }
 
-TEST_CASE(audio_dma_sample_end_address_16bit) {
-    AudioDmaFixture f;
-    // Write sample end $FFFF
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD727, 0xFF));
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD728, 0xFF));
-
-    uint8_t lsb = 0, msb = 0;
-    f.audio.ioRead(&f.bus, 0xD727, &lsb);
-    f.audio.ioRead(&f.bus, 0xD728, &msb);
-
-    ASSERT_EQ((int)lsb, 0xFF);
-    ASSERT_EQ((int)msb, 0xFF);
+// sample_valid is set by the first sample and never reset; fetches wait
+// while the CPU is below 40 MHz ($D711 bit 6 shows one waiting)
+TEST_CASE(audio_dma_fetch_needs_full_speed) {
+    Fixture f;
+    f.bus.write8(0x1000, 0x11);
+    f.bus.write8(0x1001, 0x22);
+    f.setup(3, 0x1000, 0x2000, 0xFFFFFF);
+    ASSERT_EQ((int)(f.rd(0xD750) & 0x04), 0);
+    f.fullSpeed = false;
+    f.wr(0xD750, 0x82);
+    f.a.advance(10);
+    ASSERT_EQ((int)(f.rd(0xD711) & 0x40), 0x40);
+    ASSERT_EQ(f.addr(3), (uint32_t)0x1001);      // the address moved on once
+    ASSERT_EQ((int)(f.rd(0xD750) & 0x04), 0);
+    f.fullSpeed = true;
+    f.a.advance(2);
+    ASSERT_EQ((int)(f.rd(0xD711) & 0x40), 0);
+    ASSERT_EQ((int)(f.rd(0xD750) & 0x04), 0x04);
+    f.wr(0xD750, 0x00);
+    f.a.reset();
+    ASSERT_EQ((int)(f.rd(0xD750) & 0x04), 0x04);
 }
 
-TEST_CASE(audio_dma_volume_control) {
-    AudioDmaFixture f;
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD729, 0x7F));  // 50% volume
-
-    uint8_t vol = 0;
-    f.audio.ioRead(&f.bus, 0xD729, &vol);
-    ASSERT_EQ((int)vol, 0x7F);
-}
-
-TEST_CASE(audio_dma_current_address_24bit) {
-    AudioDmaFixture f;
-    // Write current address $AABBCC
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD72A, 0xCC));
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD72B, 0xBB));
-    ASSERT(f.audio.ioWrite(&f.bus, 0xD72C, 0xAA));
-
-    uint8_t lsb = 0, mid = 0, msb = 0;
-    f.audio.ioRead(&f.bus, 0xD72A, &lsb);
-    f.audio.ioRead(&f.bus, 0xD72B, &mid);
-    f.audio.ioRead(&f.bus, 0xD72C, &msb);
-
-    ASSERT_EQ((int)lsb, 0xCC);
-    ASSERT_EQ((int)mid, 0xBB);
-    ASSERT_EQ((int)msb, 0xAA);
-}
-
-TEST_CASE(audio_dma_status_register) {
-    AudioDmaFixture f;
-    uint8_t status = 0xFF;
-    ASSERT(f.audio.ioRead(&f.bus, 0xD72D, &status));
-    ASSERT_EQ((int)status, 0x00);  // Not stopped initially
-}
-
-// ============================================================================
-// Multi-Channel Tests
-// ============================================================================
-
-TEST_CASE(audio_dma_channel_independence) {
-    AudioDmaFixture f;
-    f.audio.ioWrite(&f.bus, 0xD711, 0x80);  // Enable audio DMA
-
-    // Enable only channel 2, disable others
-    f.audio.ioWrite(&f.bus, 0xD720, 0x00);  // Ch0 disabled
-    f.audio.ioWrite(&f.bus, 0xD730, 0x00);  // Ch1 disabled
-    f.audio.ioWrite(&f.bus, 0xD740, 0x80);  // Ch2 enabled
-    f.audio.ioWrite(&f.bus, 0xD750, 0x00);  // Ch3 disabled
-
-    // Verify channel enable states
-    uint8_t ch0_ctrl = 0, ch2_ctrl = 0;
-    f.audio.ioRead(&f.bus, 0xD720, &ch0_ctrl);
-    f.audio.ioRead(&f.bus, 0xD740, &ch2_ctrl);
-
-    ASSERT_EQ((int)(ch0_ctrl & 0x80), 0x00);  // Ch0 disabled
-    ASSERT_EQ((int)(ch2_ctrl & 0x80), 0x80);  // Ch2 enabled
-}
-
-// ============================================================================
-// Sample Fetching and Playback Tests
-// ============================================================================
-
-TEST_CASE(audio_dma_channel_disabled_no_playback) {
-    AudioDmaFixture f;
-    f.audio.ioWrite(&f.bus, 0xD711, 0x80);  // Enable audio DMA
-    f.audio.ioWrite(&f.bus, 0xD720, 0x00);  // Disable channel 0
-
-    // Setup sample data in bus
-    uint8_t samples[] = {0x80, 0x90, 0xA0, 0xB0};
-    f.bus.write8(0x00, samples[0]);
-    f.bus.write8(0x01, samples[1]);
-    f.bus.write8(0x02, samples[2]);
-    f.bus.write8(0x03, samples[3]);
-
-    // Tick should not fetch if channel disabled
-    f.audio.tick(1);
-    f.audio.tick(1);
-
-    float buf[8] = {0};
-    int samples_pulled = f.audio.pullSamples(buf, 4);
-    ASSERT_EQ(samples_pulled, 0);  // No samples generated
-}
-
-TEST_CASE(audio_dma_frequency_counter_overflow) {
-    AudioDmaFixture f;
-    f.audio.ioWrite(&f.bus, 0xD711, 0x80);  // Enable audio DMA
-    f.audio.ioWrite(&f.bus, 0xD720, 0x80);  // Enable channel 0
-
-    // Set high frequency step (fast playback)
-    f.audio.ioWrite(&f.bus, 0xD724, 0xFE);
-    f.audio.ioWrite(&f.bus, 0xD725, 0xFF);
-    f.audio.ioWrite(&f.bus, 0xD726, 0xFF);
-
-    // Set sample end
-    f.audio.ioWrite(&f.bus, 0xD727, 0x02);
-    f.audio.ioWrite(&f.bus, 0xD728, 0x00);
-
-    // Volume 255 (max)
-    f.audio.ioWrite(&f.bus, 0xD729, 0xFF);
-
-    // Setup sample data
-    f.bus.write8(0x00, 0x00);
-    f.bus.write8(0x01, 0x7F);
-    f.bus.write8(0x02, 0xFF);
-
-    // Tick multiple times to generate samples
-    for (int i = 0; i < 10; ++i) {
-        f.audio.tick(1);
+// Channels 0/1 left at their volume, right at $D71C/$D71D; 2/3 the other
+// way round; $D712 bit 1 swaps; bits 7/6 show clipping
+TEST_CASE(audio_dma_mix) {
+    Fixture f;
+    f.bus.write8(0x1000, 0x40);
+    f.setup(0, 0x1000, 0x2000, 0xFFFFFF, 0x80);
+    f.wr(0xD71C, 0x40);
+    f.wr(0xD720, 0x82);
+    f.a.advance(3);
+    ASSERT_EQ((int)f.a.left(), 0x2000);
+    ASSERT_EQ((int)f.a.right(), 0x1000);
+    f.wr(0xD712, 0x02);
+    ASSERT_EQ((int)f.a.left(), 0x1000);
+    ASSERT_EQ((int)f.a.right(), 0x2000);
+    ASSERT_EQ((int)f.rd(0xD712), 0x02);
+    // all four at $7F00, full volume: the left clips
+    f.wr(0xD712, 0x00);
+    f.bus.write8(0x1000, 0x7F);
+    for (int ch = 0; ch < 4; ch++) {
+        f.setup(ch, 0x1000, 0x2000, 0xFFFFFF, 0xFF);
+        f.wr(0xD71C + ch, 0xFF);
+        f.wr(0xD720 + ch * 0x10, 0x82);
     }
-
-    // Pull generated samples
-    float buf[16] = {0};
-    int pulled = f.audio.pullSamples(buf, 8);
-
-    // Should have generated some samples
-    ASSERT(pulled >= 0);
+    f.a.advance(3);
+    ASSERT_EQ((int)f.a.left(), 32767);
+    ASSERT_EQ((int)(f.rd(0xD712) & 0xC0), 0xC0);
 }
 
-// ============================================================================
-// Loop Mode Tests
-// ============================================================================
-
-TEST_CASE(audio_dma_loop_mode_enabled) {
-    AudioDmaFixture f;
-    f.audio.ioWrite(&f.bus, 0xD711, 0x80);  // Enable audio DMA
-    f.audio.ioWrite(&f.bus, 0xD720, 0xC0);  // Enable + Loop
-
-    // Verify loop bit is set
-    uint8_t ctrl = 0;
-    f.audio.ioRead(&f.bus, 0xD720, &ctrl);
-    ASSERT_EQ((int)(ctrl & 0x40), 0x40);
+// The audio IRQ: once the address's low 16 bits reach (top - offset * 256)
+// & $FF00: the flag is set, the enable cleared, the CPU's IRQ raised once
+TEST_CASE(audio_dma_irq) {
+    Fixture f;
+    f.setup(1, 0x0FFE, 0x1100, 0xFFFFFF);
+    f.wr(0xD715, 0x01);                          // at $1000
+    f.wr(0xD713, 0x04);                          // channel 1's enable
+    f.wr(0xD730, 0x82);
+    f.a.advance(2);
+    ASSERT_EQ(f.irqs, 0);
+    f.a.advance(4);
+    ASSERT_EQ(f.irqs, 1);
+    ASSERT_EQ((int)f.rd(0xD713), 0x40);
+    f.a.advance(20);
+    ASSERT_EQ(f.irqs, 1);
+    f.wr(0xD713, 0x00);
+    ASSERT_EQ((int)f.rd(0xD713), 0x00);
 }
 
-// ============================================================================
-// Device Properties Tests
-// ============================================================================
-
-TEST_CASE(audio_dma_device_info) {
-    AudioDmaFixture f;
-    DeviceInfo info;
-    f.audio.getDeviceInfo(info);
-
-    ASSERT_EQ(info.name, "Audio DMA");
-    ASSERT_EQ((int)info.baseAddr, 0xD710);
-}
-
-TEST_CASE(audio_dma_native_sample_rate) {
-    AudioDmaFixture f;
-    ASSERT_EQ(f.audio.nativeSampleRate(), 44100);
-}
-
-TEST_CASE(audio_dma_device_aliases) {
-    AudioDmaFixture f;
-    auto aliases = f.audio.deviceAliases();
-    ASSERT(aliases.size() > 0);  // Should have at least one alias
-}
-
-TEST_CASE(audio_dma_out_of_range_access) {
-    AudioDmaFixture f;
-    uint8_t val = 0;
-    // Access outside valid range should fail
-    ASSERT(!f.audio.ioRead(&f.bus, 0xD680, &val));  // Out of range
-    ASSERT(!f.audio.ioWrite(&f.bus, 0xD800, 0xFF)); // Out of range
+// The mix goes to the output queue only with $D711 bit 7
+TEST_CASE(audio_dma_output) {
+    Fixture f;
+    f.bus.write8(0x1000, 0x40);
+    f.setup(0, 0x1000, 0x2000, 0, 0xFF);
+    f.wr24(0xD72A, 0x1000);
+    f.wr(0xD720, 0x82);
+    f.wr24(0xD724, 0xFFFFFF);
+    f.a.advance(3);
+    f.wr24(0xD724, 0);
+    f.a.advance(40500000 / 44100 * 10);
+    std::vector<float> buf(64);
+    int n = f.a.pullStereo(buf.data(), 32);
+    ASSERT(n >= 9);
+    ASSERT_EQ(buf[2 * (n - 1)], 0.0f);
+    f.wr(0xD711, 0x80);
+    f.a.advance(40500000 / 44100 * 10);
+    n = f.a.pullStereo(buf.data(), 32);
+    ASSERT(n >= 9);
+    ASSERT(buf[2 * (n - 1)] > 0.49f && buf[2 * (n - 1)] < 0.51f);
 }
