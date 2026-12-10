@@ -85,9 +85,12 @@ int SidPair::pullSamples(float* buffer, int maxSamples) {
         int n = std::min(n1, n2);
         if (n <= 0) break;
 
+        float pcm[1024];
+        int np = m_pcm ? m_pcm(pcm, n) : 0;
+        for (int i = np; i < n; i++) pcm[2 * i] = pcm[2 * i + 1] = 0.0f;
         for (int i = 0; i < n; i++) {
-            *out++ = mono1[i] * m_sid1Left  + mono2[i] * m_sid2Left;  // L
-            *out++ = mono1[i] * m_sid1Right + mono2[i] * m_sid2Right; // R
+            *out++ = std::clamp(mono1[i] * m_sid1Left  + mono2[i] * m_sid2Left  + pcm[2 * i],     -1.0f, 1.0f);
+            *out++ = std::clamp(mono1[i] * m_sid1Right + mono2[i] * m_sid2Right + pcm[2 * i + 1], -1.0f, 1.0f);
         }
         totalFrames += n;
     }

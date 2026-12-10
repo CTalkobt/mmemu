@@ -7,6 +7,45 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: the audio DMA, the 6502 personality, DIVBUSY and NTSC's phi clock, from the VHDL
+
+- **The audio DMA** is rewritten from `gs4510.vhdl`, and can be heard.
+  - The math unit had been answering `$D711`-`$D75F`, so programs never
+    reached the audio DMA.
+  - The host played the audio DMA's mostly silent output in place of the
+    SIDs. Its mix now plays through the SIDs' output.
+  - The register map is the VHDL's:
+    - the control byte's bits: signed, sine, stop, `sample_valid`, width;
+    - the base, time base, top and current addresses, and the timing
+      counter;
+    - the pan volumes (`$D71C`-`$D71F`), swap and clipping (`$D712`), and
+      the per-channel IRQs (`$D713`-`$D717`).
+  - The engine is the VHDL's:
+    - a 24-bit timing counter on the 40.5 MHz clock;
+    - nybble, 8-bit and 16-bit samples, and the sine table;
+    - stop or repeat at the top address;
+    - fetches only with the CPU at 40 MHz;
+    - the mix with its clipping.
+  - `sample_valid` is set by the first sample and stays set until power-off
+    (cc45 #971).
+  - The audio IRQ is the CPU's one-shot `irq_internal`: dropped when I is
+    set.
+- **The 6502 personality**: with `$D67D` bit 5 clear, C64-I/O code runs as
+  the VHDL's 6502 (`emu6502`). 106 opcodes decode as its 6502 table has
+  them, with the VHDL's own illegal-opcode behaviour; KIL and the unstable
+  opcodes trap to the hypervisor (`$47`, `$46`).
+- **DIVBUSY**: `$D70F` bit 7 is set for up to 8 clocks while the divider
+  runs, and `$D768` keeps the previous quotient till then
+  (`fast_divide.vhdl`).
+- **The phi clock follows the video standard**: 984375 Hz in PAL and
+  1022727 Hz in NTSC (`pixel_driver.vhdl`), for the 1 MHz CPU speed, CIAs,
+  SIDs, the UARTs' timing and real-time pacing. It was 985248 Hz (a C64's)
+  in both.
+  - The machine also counts the 40.5 MHz clock, which times the divider,
+    the audio DMA and `$D67D`'s interrupt deferral.
+- 20 new tests; the audio DMA's 19 old ones, written for the old register map,
+  are replaced.
+
 ### MEGA65: key repeat, flat 32-bit jumps, all of $D67D, the divider and the raster frame, from the VHDL
 
 The rest of what mmsim had not emulated or not checked against mega65-core's

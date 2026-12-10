@@ -727,8 +727,10 @@ TEST_CASE(mega65_cpu_speed_model) {
     int real1 = ciaTicksPer(8100);                 // 1 MHz: still one tick per cycle
     ASSERT(real1 >= 8090 && real1 <= 8110);
     io->dispatchWrite(nullptr, 0x0000, 0x41);      // 40.5 MHz
-    int real40 = ciaTicksPer(8100);                // 8100 / 40.5 = 200 phi ticks
-    ASSERT(real40 >= 195 && real40 <= 205);
+    // 8100 clocks of 40.5 MHz are 197 ticks of PAL's 984375 Hz phi, less the
+    // timer's start
+    int real40 = ciaTicksPer(8100);
+    ASSERT(real40 >= 190 && real40 <= 198);
 
     desc->setWarp(true);
     int warp40 = ciaTicksPer(8100);                // warp ignores the speed
@@ -790,7 +792,7 @@ TEST_CASE(mega65_device_cycles_follow_phi_clock) {
     ASSERT(desc != nullptr);
     auto* cpu = static_cast<MOS45GS02*>(desc->cpus[0].cpu);
     if (cpu->isHypervisor()) cpu->exitHypervisor();
-    ASSERT_EQ(desc->clockHz, 985248.0);
+    ASSERT_EQ(desc->clockHz, 984375.0);           // PAL phi (pixel_driver.vhdl)
     ASSERT(desc->deviceCycles);
 
     // Count the cycles schedulerStep() reports (CPU steps plus DMA/badline stalls)

@@ -4,6 +4,7 @@
 #include "libdevices/main/iaudio_output.h"
 #include "libdevices/main/iaudio_inspect.h"
 #include "plugins/devices/sid6581/main/sid6581.h"
+#include <functional>
 #include <string>
 
 /**
@@ -17,7 +18,8 @@
  * Stereo mix: SID1 panned right-biased, SID2 panned left-biased.
  * Pan weights configurable (default 0.75/0.25 split).
  *
- * IAudioOutput produces interleaved stereo float samples.
+ * IAudioOutput produces interleaved stereo float samples; a PCM source (the
+ * MEGA65's audio DMA) is added to them, as the MEGA65's mixer adds cpu_pcm.
  * IAudioInspect exposes the two SIDs as chips 0 and 1.
  */
 class SidPair : public IOHandler, public IAudioOutput, public IAudioInspect {
@@ -30,6 +32,9 @@ public:
     void setClockHz(uint32_t hz) override;
     void setSampleRate(int hz);
     void setPan(float sid1Right, float sid2Right);
+    /** Stereo frames (L, R, -1..1) to add to the output: pull(buffer, frames)
+     *  returns how many it gave. */
+    void setPcmSource(std::function<int(float*, int)> pull) { m_pcm = std::move(pull); }
 
     // IOHandler
     const char* name()     const override { return m_name.c_str(); }
@@ -69,6 +74,7 @@ private:
 
     SID6581 m_sid1;
     SID6581 m_sid2;
+    std::function<int(float*, int)> m_pcm;
 
     // Pan weights: sid1Left + sid1Right = 1.0, sid2Left + sid2Right = 1.0
     float m_sid1Right = 0.75f; // SID1 biased right

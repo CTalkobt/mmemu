@@ -136,18 +136,20 @@ mmsim is presumed wrong when it disagrees with a reference. Fix mmsim to match; 
 - **KERNAL IRQ** is the raster IRQ at line 255 only; a $D011 write with bit 7 set (compare ≥ 256) stops it.
 - **Buffered UARTs** at **$D0E0-$D0EF** (buffereduart.vhdl, C65/MEGA65 I/O only): 8 UARTs, 256-byte rings, no IRQ (the VHDL never raises it). cc45's `serial.h` uses them.
 - **Raster** (viciv.vhdl, cc45 #955): PAL reads 0-312 (313 lines), NTSC 6-261 (counts from 7, held at 262, read a line behind; `$D05D` bit 6). The CIA TOD clock is the VIC-IV's frame. The SD card's config (`$DE02`) can choose NTSC.
-- **Hardware divider** (fast_divide.vhdl): `$D770 / $D774` → `$D768-$D76F` as 32.32 fixed point, Goldschmidt with its own rounding; a zero divisor keeps the last result.
+- **Hardware divider** (fast_divide.vhdl): `$D770 / $D774` → `$D768-$D76F` as 32.32 fixed point, Goldschmidt with its own rounding; a zero divisor keeps the last result. Busy (`$D70F` bit 7) for up to 8 clocks, and the old quotient shows till then.
+- **Phi clock** (pixel_driver.vhdl): 984375 Hz in PAL, 1022727 Hz in NTSC; the 1 MHz CPU speed, CIAs and SIDs run on it. mmsim's machine also counts the 40.5 MHz clock (divider, audio DMA, `$D67D` deferral).
+- **6502 personality** (gs4510.vhdl emu6502): C64 I/O with `$D67D` bit 5 clear, outside the hypervisor, with no MAP and not at PC $3800-$3FFF with HIRAM (the VHDL's KERNAL test compares numerically), runs the VHDL's 6502 opcode table: 106 opcodes differ from the 4502. Its illegal opcodes are the VHDL's own (SAX stores X; SLO/RLA/SRE/RRA/DCP/ISC only shift/count); XAA/AHX/SHX/SHY/TAS trap $46, KIL $47.
+- **Audio DMA** (gs4510.vhdl, `$D711-$D75F`): 4 channels, fetched only with the CPU at 40 MHz; control bit 2 `sample_valid` is 1 once a sample was fetched, until power-off (cc45 #971; xemu 0). Its mix plays through the SIDs' output.
 - **Paddles** $D620-$D623; **model ID** $D629; FPGA date/ID $D630-$D635.
 - **Real hardware vs xemu**: RAM survives a reset (a program sees what an earlier one left; xemu clears it); PHP pushes bit 5 as 1 (E=1 per the VHDL; xemu pushes the real E); `$D67D` reads $00; the raster's frame, the hardware divider's rounding and the audio DMA's `sample_valid` bit differ.
 - **SD card**: the hypervisor reads its configuration from card sector 1; the MEGA65 mounts only unfragmented D81s.
 
 ### Known MEGA65 gaps in mmsim
 
-- No 6502 personality: with `$D67D` bit 5 (F4502) clear the hardware runs C64-I/O-mode code as a 6502 (NMOS opcodes); mmsim always runs the 4502 (bit 5 is 1 at power-on and after HYPPO, so this only matters if HYPPO's toggle trap clears it).
+- The 6502 personality's ARR also writes its result to a leftover address in the VHDL; mmsim doesn't. Its cycle counts are the NMOS 6502's.
 - The flat 32-bit JMP/JSR/RTS follow the VHDL's quirks: code runs from the address + `$4000`, and the indirect far JSRs push nothing.
-- NTSC uses the PAL phi clock (985248 Hz); a MEGA65's is 1.0227 MHz there.
-- `$D70F` (DIVBUSY) is decoded by the DMA plugin; the divider is never busy.
-- Not yet checked against the VHDL: the audio DMA's `sample_valid` bit.
+- The audio mixer (`$D6F4`/`$D6F5`) and the CPU's direct PCM registers (`$D6F8`-`$D6FB`) are not emulated: the audio DMA's mix is added to the SIDs' output as it is.
+- The audio DMA's fetches complete at once (the VHDL's take a few clocks), and the divider's busy time is counted from the start of each instruction.
 
 ---
 

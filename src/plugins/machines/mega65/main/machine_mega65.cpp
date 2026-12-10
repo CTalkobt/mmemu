@@ -326,18 +326,20 @@ MachineDescriptor* Mega65MachineFactory::create() {
     auto* joy1     = new Joystick();
     auto* joy2     = new Joystick();
 
-    // PAL timing: the VIC-IV takes its frame from $D06F (313 lines)
-    sidPair->setClockHz(985248);  // PAL clock for SID
-    // The CIAs run on the phi clock; their TOD input is the VIC-IV's frame
-    // pulse (iomapper.vhdl todclock => viciv_frame_indicate): 50 Hz in PAL,
-    // 60 Hz in NTSC
-    cia1->setClockHz(985248);
-    cia2->setClockHz(985248);
-    vic4->setStandardHook([cia1, cia2](bool ntsc) {
-        cia1->setPowerHz(ntsc ? 60 : 50);
-        cia2->setPowerHz(ntsc ? 60 : 50);
-    });
-    vic4->applyVideoStandard();
+    // CPU speed (gs4510.vhdl): the CPU runs at 1, 2, 3.5 or 40.5 MHz while the
+    // VIC-IV, SIDs, CIAs and keyboard keep the ~1 MHz phi clock. Warp (the
+    // default) keeps the old behaviour of one device cycle per CPU cycle.
+    // phiTotal counts the phi cycles devices have seen, for real-time pacing
+    // (#169); clocks counts the 40.5 MHz clock (divider, audio DMA, $D67D's
+    // interrupt deferral). phiHz is the phi clock, which follows the video
+    // standard (pixel_driver.vhdl: 63 cycles a raster of 81 MHz / 5184 in
+    // PAL, 65 of 81 MHz / 5148 in NTSC).
+    struct SpeedState { bool warp = true; uint64_t phiAcc = 0; uint64_t phiTotal = 0;
+                        uint64_t phiDen = 1; uint64_t clockAcc = 0; uint64_t clocks = 0;
+                        uint64_t clockDen = 1; uint32_t phiHz = 984375; };
+    auto speed = std::make_shared<SpeedState>();
+    // The RS-232 slot's ACIA, when one is installed
+    auto rs232Acia = std::make_shared<Acia6551*>(nullptr);
 
     // Wire $D030 ROM banking query from VIC3 to bank controller.
     // When VIC-III is locked (C64 mode), $D030 reads as $FF but the ROM
@@ -364,8 +366,10 @@ MachineDescriptor* Mega65MachineFactory::create() {
     dma->setDmaBus(physBus);
     dma->setMapController(mmu);  // Wire MAP controller for ETRIGMAPD ($D706) address translation
     audio->setDmaBus(physBus);
-    audio->setSampleRate(44100);        // Default 44.1 kHz
-    audio->setClockHz(40000000);        // MEGA65 40 MHz clock
+    // The audio DMA's mix plays through the SIDs' output, as cpu_pcm
+    // through the MEGA65's mixer
+    audio->setSampleRate(sidPair->nativeSampleRate());
+    sidPair->setPcmSource([audio](float* buf, int frames) { return audio->pullStereo(buf, frames); });
     vic4->setDmaBus(physBus);
     // The VIC-IV draws characters from the character WOM at $FF7E000, which
     // HYPPO fills (CHARROM.M65, then the ROM's $2D000). Seed it from the
@@ -602,7 +606,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // ticking with the 1 MHz devices; its far end: CLI serial (e.g. modem)
     {
         ISignalLine* aciaNmi = nmiMgr->createLine();
-        auto acia = std::make_shared<Acia6551*>(nullptr);
+        auto acia = rs232Acia;
         desc->deleters.push_back([acia]() { delete *acia; *acia = nullptr; });
         MachineDescriptor::ExpansionSlot rs;
         rs.name = "rs232";
@@ -611,7 +615,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
                        {"DE00", "DF00", "D700"}, "DE00"},
                       {"turbo232", "Turbo232: a SwiftLink with an enhanced control register for 57600, 115200 and 230400 bps",
                        {"DE00", "DF00", "D700"}, "DE00"}};
-        rs.install = [io, acia, aciaNmi](const std::string& device, const std::string& option, std::string& err) {
+        rs.install = [io, acia, aciaNmi, speed](const std::string& device, const std::string& option, std::string& err) {
             auto remove = [&]() {
                 if (!*acia) return;
                 io->setDeviceClocked(*acia, false);
@@ -627,7 +631,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
             if (!a->setOption("base", option.empty() ? "DE00" : option, err)) { delete a; return false; }
             remove();
             a->setName(device == "swiftlink" ? "SwiftLink" : "Turbo232");
-            a->setClockHz(985248);
+            a->setClockHz(speed->phiHz);
             a->setIrqLine(aciaNmi);
             *acia = a;
             io->registerHandler(a);
@@ -741,9 +745,22 @@ MachineDescriptor* Mega65MachineFactory::create() {
         hyperRegs->setFeatureHooks({
             [bankCtrl]() { return bankCtrl->forceFast(); },
             [bankCtrl](bool on) { bankCtrl->setForceFast(on); },
-            [desc]() -> uint64_t { return desc->deviceCycles ? desc->deviceCycles() : 0; },
+            [speed]() -> uint64_t { return speed->clocks; },
         });
         cpu45->setInterruptDefer([hyperRegs]() { return hyperRegs->interruptsDeferred(); });
+        // The 6502 personality (gs4510.vhdl emu6502): C64 I/O (viciii_iomode
+        // "00") with $D67D bit 5 (force_4502) clear, except for code meant to
+        // need the 4502: anything with MAP on, and the KERNAL. The VHDL's
+        // KERNAL test is reg_pc(15 downto 11) = "111", which numeric_std
+        // compares as numbers: PC $3800-$3FFF (with HIRAM), not $E000-$FFFF.
+        cpu45->setPersonality6502([keyReg, hyperRegs, bankCtrl, cpu45](uint16_t pc) {
+            if (keyReg->getCurrentPersonality() != IopersonalityMode::C64) return false;
+            if (hyperRegs->features() & 0x20) return false;
+            const bool hiram = (bankCtrl->portValue() & 0x02) || !(bankCtrl->portDdr() & 0x02);
+            if ((pc >> 11) == 7 && hiram) return false;
+            auto* mmu = cpu45->getMapMmu();
+            return !mmu || mmu->getMapState().enables == 0;
+        });
         // $D67D.2: HYPPO write-protects the ROM's RAM ($20000-$3FFFF) before
         // it starts the ROM; only the hypervisor may write it then (CPU and DMA)
         physBus->setWriteProtect(0x20000, 0x3FFFF, [hyperRegs, cpu45]() {
@@ -802,13 +819,9 @@ MachineDescriptor* Mega65MachineFactory::create() {
 
     // Scheduler: tick I/O devices after each CPU step (needed for cycle-by-cycle DMA).
     // Three stall sources: DMA halt, badline backlog, and I/O wait states.
-    // CPU speed (gs4510.vhdl): the CPU runs at 1, 2, 3.5 or 40.5 MHz while the
-    // VIC-IV, SIDs, CIAs and keyboard keep the ~1 MHz phi clock. Warp (the
-    // default) keeps the old behaviour of one device cycle per CPU cycle.
-    // Ratios are CPU cycles per phi cycle, in half units: 1, 2, 3.5, 40.5 MHz.
-    // phiTotal counts the phi cycles devices have seen, for real-time pacing (#169).
-    struct SpeedState { bool warp = true; uint64_t phiAcc = 0; uint64_t phiTotal = 0; };
-    auto speed = std::make_shared<SpeedState>();
+    // Speeds by gs4510.vhdl's select bits, in half MHz: 1, 2, 3.5, 40.5 MHz.
+    math->setClock([speed]() { return speed->clocks; });
+    dma->setDivBusyHook([math]() { return math->divBusy(); });
     static const int kHalfRatioBySelect[8] = {
         4,   // 000: 2 MHz
         81,  // 001: 40.5 MHz
@@ -826,6 +839,23 @@ MachineDescriptor* Mega65MachineFactory::create() {
         if (cpu45->isHypervisor() || bankCtrl->forceFast() || kbd->capsLock()) return 81;
         return kHalfRatioBySelect[vic4->cpuSpeedSelect() & 7];
     };
+    audio->setClock([speed]() { return speed->clocks; });
+    // The video standard ($D06F bit 7) sets the phi clock and the CIAs' TOD
+    // input, the VIC-IV's frame pulse (iomapper.vhdl todclock =>
+    // viciv_frame_indicate): 50 Hz in PAL, 60 Hz in NTSC
+    vic4->setStandardHook([=](bool ntsc) {
+        speed->phiHz = ntsc ? 1022727 : 984375;
+        desc->clockHz = speed->phiHz;
+        for (IOHandler* h : std::initializer_list<IOHandler*>{ sidPair, cia1, cia2, ioStub, bufferedUart })
+            h->setClockHz(speed->phiHz);
+        if (*rs232Acia) (*rs232Acia)->setClockHz(speed->phiHz);
+        cia1->setPowerHz(ntsc ? 60 : 50);
+        cia2->setPowerHz(ntsc ? 60 : 50);
+    });
+    vic4->applyVideoStandard();
+    // gs4510.vhdl: the background fetches run only with the CPU at 40 MHz
+    audio->setFullSpeed([halfRatio]() { return halfRatio() == 81; });
+    audio->setIrq([cpu45]() { cpu45->raiseInternalIrq(); });
     for (IOHandler* h : std::initializer_list<IOHandler*>{ vic4, sidPair, cia1, cia2, kbd, ioStub, bufferedUart })
         io->setDeviceClocked(h);
 
@@ -834,7 +864,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     desc->cpuSpeedMHz = [halfRatio]() { return halfRatio() / 2.0; };
     desc->cpuSpeeds = { 1.0, 2.0, 3.5, 40.5 };
     // Real time (#169): pace the ~1 MHz phi clock the devices run on. Warp (max) is unpaced.
-    desc->clockHz = 985248;
+    desc->clockHz = speed->phiHz;
     desc->deviceCycles = [speed]() { return speed->phiTotal; };
     desc->setCpuSpeedMHz = [vic4, bankCtrl](double mhz) {
         // Speed select bits as gs4510.vhdl decodes them (see kHalfRatioBySelect)
@@ -852,16 +882,38 @@ MachineDescriptor* Mega65MachineFactory::create() {
     desc->schedulerStep = [dma, phiBacklog, speed, halfRatio, cpu45](MachineDescriptor& d) -> int {
         // Advance devices by `cycles` CPU cycles: CPU-clocked devices by the
         // cycles, phi-clocked ones by the phi cycles that elapsed at this speed.
+        const int real = halfRatio();
+        // Phi cycles a CPU cycle takes at a speed: 1, 1/2 and 2/7 at 1, 2 and
+        // 3.5 MHz (a cycle per phi_1mhz/2mhz/3mhz tick); phiHz / 40.5 MHz at
+        // full speed
+        auto phiPerCycle = [&](int r, uint64_t& num, uint64_t& den) {
+            switch (r) {
+                case 2:  num = 1; den = 1; break;
+                case 4:  num = 1; den = 2; break;
+                case 7:  num = 2; den = 7; break;
+                default: num = speed->phiHz; den = 40500000; break;
+            }
+        };
         auto advance = [&](uint64_t cycles, int ratio) {
+            // The 40.5 MHz clocks: cycles * (phi a cycle) * 40.5 MHz / phiHz
+            uint64_t num, den;
+            phiPerCycle(real, num, den);
+            const uint64_t cden = den * speed->phiHz;
+            if (cden != speed->clockDen) { speed->clockDen = cden; speed->clockAcc = 0; }
+            speed->clockAcc += cycles * num * 40500000ull;
+            speed->clocks += speed->clockAcc / cden;
+            speed->clockAcc %= cden;
             if (!d.ioRegistry) return;
             if (speed->warp || ratio == 2) {
                 speed->phiTotal += cycles;
                 d.ioRegistry->tickAll(cycles);
                 return;
             }
-            speed->phiAcc += cycles * 2;
-            uint64_t phi = speed->phiAcc / ratio;
-            speed->phiAcc %= ratio;
+            phiPerCycle(ratio, num, den);
+            if (den != speed->phiDen) { speed->phiDen = den; speed->phiAcc = 0; }
+            speed->phiAcc += cycles * num;
+            uint64_t phi = speed->phiAcc / den;
+            speed->phiAcc %= den;
             speed->phiTotal += phi;
             d.ioRegistry->tickAll(cycles, phi);
         };
@@ -884,7 +936,6 @@ MachineDescriptor* Mega65MachineFactory::create() {
             }
         }
         // Instruction timing follows the real speed, warp or not (#4)
-        const int real = halfRatio();
         cpu45->setTiming(real <= 4 ? MOS45GS02::Timing::Slow
                          : real == 7 ? MOS45GS02::Timing::C65 : MOS45GS02::Timing::Fast);
         auto* cpu = d.cpus[0].cpu;

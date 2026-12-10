@@ -154,7 +154,7 @@ In hypervisor mode, these registers provide read/write access to the saved user-
 | $12 | VICMODE | Saved VIC mode |
 | $1D-$1F | VIRTPAGE | Page of the last flat 32-bit jump (18 bits; $1D bits 6-7, $1E, $1F), $1D bit 4 page active, bits 0-3 dirty |
 | $20-$2F | VPGx | Four virtual pages: logical (2 bytes) then physical (2 bytes) page each |
-| $3D | FEATURES | Hypervisor feature enables: bit 1 JMP32EN, 2 ROMPROT (write-protect $20000-$3FFFF outside the hypervisor), 3 ASCFAST (stored), 4 CPUFAST (force_fast), 5 F4502 (stored), 6 IRQ/NMI defer (reads the IEC bus, 0), 7 NMI pending |
+| $3D | FEATURES | Hypervisor feature enables: bit 1 JMP32EN, 2 ROMPROT (write-protect $20000-$3FFFF outside the hypervisor), 3 ASCFAST (stored), 4 CPUFAST (force_fast), 5 F4502 (clear: C64-I/O code runs as the VHDL's 6502, see README-MEGA65.md), 6 IRQ/NMI defer (reads the IEC bus, 0), 7 NMI pending |
 | $3F | ENTEREXIT | Write exits hypervisor mode |
 
 In user mode, reads return $00: the registers are decoded only in the hypervisor (gs4510.vhdl), and a real MEGA65 reads $D67D as $00 from a program.

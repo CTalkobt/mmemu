@@ -189,7 +189,7 @@ bool HypervisorRegs::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
             if (request && !m_deferRequest) {
                 m_deferHeld = interruptsDeferred();
             } else if (!request && m_deferRequest) {
-                m_deferUntil = (m_hooks.now ? m_hooks.now() : 0) + DEFER_PHI_CYCLES;
+                m_deferUntil = (m_hooks.now ? m_hooks.now() : 0) + DEFER_CLOCKS;
             }
             m_deferRequest = request;
             m_cpu->setNmiPending((val & 0x80) != 0);

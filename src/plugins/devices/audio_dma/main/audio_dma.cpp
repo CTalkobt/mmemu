@@ -1,335 +1,407 @@
 #include "audio_dma.h"
-#include "libdevices/main/io_registry.h"
-#include "libmem/main/ibus.h"
-#include <cmath>
+#include "libdevices/main/device_info.h"
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 
-AudioDmaDevice::AudioDmaDevice(uint32_t baseAddr)
-    : m_base(baseAddr), m_bus(nullptr), m_ioRegistry(nullptr),
-      m_audioControlReg(0),
-      m_sampleRate(44100), m_clockHz(40000000),
-      m_sampleWriteIndex(0), m_sampleReadIndex(0) {
-    m_sampleBuffer.resize(m_sampleRate * 2, 0.0f);  // 2 seconds of buffer at 44.1 kHz
+namespace {
+
+constexpr double   CLOCK_HZ = 40500000.0;
+constexpr uint32_t MASK24 = 0xFFFFFF;
+constexpr uint64_t NEVER = ~0ull;
+
+// gs4510.vhdl sine_table: 32 steps, signed
+const int8_t SINE[32] = {
+    0, 24, 48, 70, 89, 105, 117, 124, 127, 124, 117, 105, 89, 70, 48, 24,
+    0, -25, -49, -71, -90, -106, -118, -125, -127, -125, -118, -106, -90, -71, -49, -25,
+};
+
+// multiply_by_volume_coefficient: (value * volume)(23 downto 8)
+int32_t scaled(int16_t value, uint8_t volume) {
+    return (int16_t)(uint16_t)((((int32_t)value * volume) >> 8) & 0xFFFF);
+}
+
+int16_t clip(int32_t v, bool* clipped) {
+    if (v > 32767)  { if (clipped) *clipped = true; return 32767; }
+    if (v < -32768) { if (clipped) *clipped = true; return -32768; }
+    if (clipped) *clipped = false;
+    return (int16_t)v;
+}
+
+} // namespace
+
+AudioDmaDevice::AudioDmaDevice(uint32_t baseAddr) : m_base(baseAddr) {
+    // Power-on values; reset() then does what the CPU's reset does
     reset();
 }
 
-void AudioDmaDevice::reset() {
-    for (int i = 0; i < 4; ++i) {
-        m_channels[i].enabled = false;
-        m_channels[i].loopMode = false;
-        m_channels[i].sineMode = false;
-        m_channels[i].stopped = false;
-        m_channels[i].loopStartAddr = 0;
-        m_channels[i].freqStep = 0;
-        m_channels[i].sampleEndAddr = 0;
-        m_channels[i].volume = 0;
-        m_channels[i].currentAddr = 0;
-        m_channels[i].freqCounter = 0;
-        m_channels[i].sampleBufferIndex = 0;
-    }
-    m_audioControlReg = 0;
-    m_sampleWriteIndex = 0;
-    m_sampleReadIndex = 0;
+void AudioDmaDevice::setSampleRate(int hz) {
+    if (hz <= 0) return;
+    m_sampleRate = hz;
+    m_clocksPerSample = CLOCK_HZ / hz;
+    m_sampleClock = 0;
 }
 
-bool AudioDmaDevice::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
-    uint32_t offset = addr - m_base;
-
-    // Handle control register at $D711 (offset $01 from base $D710)
-    if (offset == 0x01) {
-        *val = m_audioControlReg;
-        return true;
+void AudioDmaDevice::reset() {
+    // gs4510.vhdl's reset disables the channels and clears stop, the pending
+    // fetches, the timing counters and the IRQ state. The addresses,
+    // volumes, $D711 and sample_valid stay.
+    for (auto& c : m_ch) {
+        c.enabled = false;
+        c.stop = false;
+        c.pending = c.pendingMsb = false;
+        c.counter = 0;
+        c.carry = false;
+        c.irqEnable = c.irqFlag = false;
+        c.irqOffset = 0;
     }
+    m_fetch = Fetch{};
+    m_clockSeen = false;
+    m_sampleClock = 0;
+    m_out.clear();
+    for (int i = 0; i < 4; i++) checkTop(i);
+}
 
-    // Audio channels start at offset $10 (address $D720)
-    if (offset < 0x10 || offset >= 0x50) return false;  // Only $D720-$D75F
+// ---------------------------------------------------------------------------
+// Registers
 
-    int ch = (offset - 0x10) / 16;
-    int regIdx = (offset - 0x10) % 16;
-
-    AudioChannel& channel = m_channels[ch];
-
-    switch (regIdx) {
-        case 0x00:  // Control: EN (7), LOOP (6), SINE (5)
-            *val = (channel.enabled ? 0x80 : 0x00) |
-                   (channel.loopMode ? 0x40 : 0x00) |
-                   (channel.sineMode ? 0x20 : 0x00);
-            return true;
-        case 0x01:  // Loop start address (LSB)
-            *val = channel.loopStartAddr & 0xFF;
-            return true;
-        case 0x02:  // Loop start address (MID)
-            *val = (channel.loopStartAddr >> 8) & 0xFF;
-            return true;
-        case 0x03:  // Loop start address (MSB, 24-bit)
-            *val = (channel.loopStartAddr >> 16) & 0xFF;
-            return true;
-        case 0x04:  // Frequency step (LSB)
-            *val = channel.freqStep & 0xFF;
-            return true;
-        case 0x05:  // Frequency step (MID)
-            *val = (channel.freqStep >> 8) & 0xFF;
-            return true;
-        case 0x06:  // Frequency step (MSB, 24-bit)
-            *val = (channel.freqStep >> 16) & 0xFF;
-            return true;
-        case 0x07:  // Sample end address (LSB, 16-bit)
-            *val = channel.sampleEndAddr & 0xFF;
-            return true;
-        case 0x08:  // Sample end address (MSB, 16-bit)
-            *val = (channel.sampleEndAddr >> 8) & 0xFF;
-            return true;
-        case 0x09:  // Volume
-            *val = channel.volume;
-            return true;
-        case 0x0A:  // Current address (LSB)
-            *val = channel.currentAddr & 0xFF;
-            return true;
-        case 0x0B:  // Current address (MID)
-            *val = (channel.currentAddr >> 8) & 0xFF;
-            return true;
-        case 0x0C:  // Current address (MSB, 24-bit)
-            *val = (channel.currentAddr >> 16) & 0xFF;
-            return true;
-        case 0x0D:  // Status: CH0STP (bit 0, read-only)
-            *val = channel.stopped ? 0x01 : 0x00;
-            return true;
-        case 0x0E:
-        case 0x0F:
-            *val = 0x00;  // Reserved
-            return true;
-        default:
-            return false;
+void AudioDmaDevice::readReg(uint32_t off, uint8_t* val) const {
+    switch (off) {
+        case 0x01:
+            *val = (m_enable ? 0x80 : 0) | (m_fetch.active ? 0x40 : 0) | (m_disableWrites ? 0x20 : 0) |
+                   (m_noMix ? 0x10 : 0) | (m_pwm ? 0x08 : 0);
+            return;
+        case 0x02: {
+            int32_t l, r;
+            mix(l, r);
+            bool lc, rc;
+            clip(l, &lc);
+            clip(r, &rc);
+            *val = (lc ? 0x80 : 0) | (rc ? 0x40 : 0) | (m_swap ? 0x02 : 0);
+            return;
+        }
+        case 0x03:
+            *val = 0;
+            for (int i = 0; i < 4; i++) {
+                if (m_ch[i].irqFlag)   *val |= 0x80 >> i;
+                if (m_ch[i].irqEnable) *val |= 0x08 >> i;
+            }
+            return;
+        case 0x04: case 0x05: case 0x06: case 0x07:
+            *val = m_ch[off - 0x04].irqOffset;
+            return;
+        case 0x08: case 0x09:            // irqdebuga/b: never set
+            *val = 0;
+            return;
+        case 0x0C: case 0x0D: case 0x0E: case 0x0F:
+            *val = m_ch[off - 0x0C].panVolume;
+            return;
+        default: break;
     }
+    if (off < 0x10) { *val = 0xFF; return; }
+    const Channel& c = m_ch[(off - 0x10) >> 4];
+    switch (off & 0x0F) {
+        case 0x0: *val = (c.enabled ? 0x80 : 0) | (c.repeat ? 0x40 : 0) | (c.isSigned ? 0x20 : 0) |
+                         (c.sine ? 0x10 : 0) | (c.stop ? 0x08 : 0) | (c.valid ? 0x04 : 0) | c.width;
+                  return;
+        case 0x1: *val = c.base & 0xFF; return;
+        case 0x2: *val = (c.base >> 8) & 0xFF; return;
+        case 0x3: *val = (c.base >> 16) & 0xFF; return;
+        case 0x4: *val = c.timeBase & 0xFF; return;
+        case 0x5: *val = (c.timeBase >> 8) & 0xFF; return;
+        case 0x6: *val = (c.timeBase >> 16) & 0xFF; return;
+        case 0x7: *val = c.top & 0xFF; return;
+        case 0x8: *val = c.top >> 8; return;
+        case 0x9: *val = c.volume; return;
+        case 0xA: *val = c.addr & 0xFF; return;
+        case 0xB: *val = (c.addr >> 8) & 0xFF; return;
+        case 0xC: *val = (c.addr >> 16) & 0xFF; return;
+        case 0xD: *val = c.counter & 0xFF; return;
+        case 0xE: *val = (c.counter >> 8) & 0xFF; return;
+        default:  *val = (c.counter >> 16) & 0xFF; return;
+    }
+}
+
+bool AudioDmaDevice::ioRead(IBus*, uint32_t addr, uint8_t* val) {
+    const uint32_t off = addr - m_base;
+    // $D710 is the CPU's; $D760- the math unit's
+    if (off == 0 || off >= 0x50) return false;
+    settle();
+    readReg(off, val);
+    return true;
+}
+
+bool AudioDmaDevice::ioPeek(IBus*, uint32_t addr, uint8_t* val) {
+    const uint32_t off = addr - m_base;
+    if (off == 0 || off >= 0x50) return false;
+    readReg(off, val);
+    return true;
 }
 
 bool AudioDmaDevice::ioWrite(IBus* bus, uint32_t addr, uint8_t val) {
-    uint32_t offset = addr - m_base;
-
-    // Handle control register at $D711 (offset $01 from base $D710)
-    if (offset == 0x01) {
-        m_audioControlReg = val;
-        return true;
-    }
-
-    // Audio channels start at offset $10 (address $D720)
-    if (offset < 0x10 || offset >= 0x50) return false;  // Only $D720-$D75F
-
+    const uint32_t off = addr - m_base;
+    if (off == 0 || off >= 0x50) return false;
     if (!m_bus) m_bus = bus;
-
-    int ch = (offset - 0x10) / 16;
-    int regIdx = (offset - 0x10) % 16;
-
-    AudioChannel& channel = m_channels[ch];
-
-    switch (regIdx) {
-        case 0x00:  // Control: EN (7), LOOP (6), SINE (5)
-            channel.enabled = (val & 0x80) != 0;
-            channel.loopMode = (val & 0x40) != 0;
-            channel.sineMode = (val & 0x20) != 0;
-            if (channel.enabled && channel.stopped) {
-                channel.stopped = false;
-                channel.freqCounter = 0;
+    settle();
+    switch (off) {
+        case 0x01:
+            m_enable = val & 0x80;
+            m_disableWrites = val & 0x20;
+            m_noMix = val & 0x10;
+            m_pwm = val & 0x08;
+            return true;
+        case 0x02: m_swap = val & 0x02; return true;
+        case 0x03:
+            for (int i = 0; i < 4; i++) {
+                m_ch[i].irqFlag = val & (0x80 >> i);
+                m_ch[i].irqEnable = val & (0x08 >> i);
+                checkIrq(i);
             }
             return true;
-        case 0x01:  // Loop start address (LSB)
-            channel.loopStartAddr = (channel.loopStartAddr & 0xFFFF00) | val;
+        case 0x04: case 0x05: case 0x06: case 0x07:
+            m_ch[off - 0x04].irqOffset = val;
+            checkIrq(off - 0x04);
             return true;
-        case 0x02:  // Loop start address (MID)
-            channel.loopStartAddr = (channel.loopStartAddr & 0xFF00FF) | (val << 8);
+        case 0x0C: case 0x0D: case 0x0E: case 0x0F:
+            m_ch[off - 0x0C].panVolume = val;
             return true;
-        case 0x03:  // Loop start address (MSB, 24-bit)
-            channel.loopStartAddr = (channel.loopStartAddr & 0x00FFFF) | ((val & 0xFF) << 16);
-            return true;
-        case 0x04:  // Frequency step (LSB)
-            channel.freqStep = (channel.freqStep & 0xFFFF00) | val;
-            return true;
-        case 0x05:  // Frequency step (MID)
-            channel.freqStep = (channel.freqStep & 0xFF00FF) | (val << 8);
-            return true;
-        case 0x06:  // Frequency step (MSB, 24-bit)
-            channel.freqStep = (channel.freqStep & 0x00FFFF) | ((val & 0xFF) << 16);
-            return true;
-        case 0x07:  // Sample end address (LSB, 16-bit)
-            channel.sampleEndAddr = (channel.sampleEndAddr & 0xFF00) | val;
-            return true;
-        case 0x08:  // Sample end address (MSB, 16-bit)
-            channel.sampleEndAddr = (channel.sampleEndAddr & 0x00FF) | (val << 8);
-            return true;
-        case 0x09:  // Volume
-            channel.volume = val;
-            return true;
-        case 0x0A:  // Current address (LSB)
-            channel.currentAddr = (channel.currentAddr & 0xFFFF00) | val;
-            return true;
-        case 0x0B:  // Current address (MID)
-            channel.currentAddr = (channel.currentAddr & 0xFF00FF) | (val << 8);
-            return true;
-        case 0x0C:  // Current address (MSB, 24-bit)
-            channel.currentAddr = (channel.currentAddr & 0x00FFFF) | ((val & 0xFF) << 16);
-            return true;
-        case 0x0D:  // Status register (read-only, ignore writes)
-        case 0x0E:  // Reserved
-        case 0x0F:  // Reserved
-            return true;
+        default: break;
+    }
+    if (off < 0x10) return true;
+    const int ch = (off - 0x10) >> 4;
+    Channel& c = m_ch[ch];
+    switch (off & 0x0F) {
+        case 0x0:
+            c.enabled = val & 0x80;
+            c.repeat = val & 0x40;
+            c.isSigned = val & 0x20;
+            c.sine = val & 0x10;
+            c.stop = val & 0x08;
+            c.width = val & 0x03;
+            break;
+        case 0x1: c.base = (c.base & 0xFFFF00) | val; break;
+        case 0x2: c.base = (c.base & 0xFF00FF) | (val << 8); break;
+        case 0x3: c.base = (c.base & 0x00FFFF) | (val << 16); break;
+        case 0x4: c.timeBase = (c.timeBase & 0xFFFF00) | val; break;
+        case 0x5: c.timeBase = (c.timeBase & 0xFF00FF) | (val << 8); break;
+        case 0x6: c.timeBase = (c.timeBase & 0x00FFFF) | (val << 16); break;
+        case 0x7: c.top = (c.top & 0xFF00) | val; break;
+        case 0x8: c.top = (c.top & 0x00FF) | (val << 8); break;
+        case 0x9: c.volume = val; break;
+        case 0xA: c.addrSet = (c.addrSet & 0xFFFF00) | val; break;
+        case 0xB: c.addrSet = (c.addrSet & 0xFF00FF) | (val << 8); break;
+        case 0xC: c.addrSet = (c.addrSet & 0x00FFFF) | (val << 16); c.addr = c.addrSet; break;
+        case 0xD: c.counterSet = (c.counterSet & 0xFFFF00) | val; break;
+        case 0xE: c.counterSet = (c.counterSet & 0xFF00FF) | (val << 8); break;
         default:
-            return false;
+            c.counterSet = (c.counterSet & 0x00FFFF) | (val << 16);
+            c.counter = c.counterSet;
+            c.carry = false;
+            break;
+    }
+    checkTop(ch);
+    checkIrq(ch);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// The channels
+
+// Every clock: at the top address, restart at the base (repeat) or stop;
+// stop disables the channel. This runs whether the channel is enabled or not.
+void AudioDmaDevice::checkTop(int ch) {
+    Channel& c = m_ch[ch];
+    if ((c.addr & 0xFFFF) == c.top) {
+        if (c.repeat) c.addr = c.base;
+        else          c.stop = true;
+    }
+    if (c.stop) c.enabled = false;
+}
+
+// The "dengland" audio IRQ: once the current address's low 16 bits reach
+// (top - offset * 256) & $FF00, set the flag, clear the enable, and raise
+// the CPU's internal IRQ
+void AudioDmaDevice::checkIrq(int ch) {
+    Channel& c = m_ch[ch];
+    if (!c.enabled || !c.irqEnable) return;
+    const uint16_t at = (uint16_t)((((c.top >> 8) - c.irqOffset) & 0xFF) << 8);
+    if ((c.addr & 0xFFFF) >= at) {
+        c.irqFlag = true;
+        c.irqEnable = false;
+        if (m_irq) m_irq();
+    }
+}
+
+void AudioDmaDevice::dueSample(int ch) {
+    Channel& c = m_ch[ch];
+    if (c.sine) {
+        const int8_t s = SINE[c.addr & 0x1F];
+        c.value = (int16_t)(uint16_t)(((uint8_t)s << 8) | (uint8_t)s);
+        c.valid = true;
+        c.addr = (c.addr + 1) & MASK24;
+    } else {
+        c.pending = true;
+        if (c.width == 3) c.pendingMsb = true;
+    }
+}
+
+// Start the next background fetch, if none is in flight (channel 0, 2, 3, 1)
+void AudioDmaDevice::schedule() {
+    if (m_fetch.active) return;
+    static const int ORDER[4] = {0, 2, 3, 1};
+    for (int ch : ORDER) {
+        Channel& c = m_ch[ch];
+        if (!c.pending) continue;
+        if (c.width == 3 && c.pendingMsb) {
+            // a 16-bit sample: the LSB first
+            c.valid = false;
+            c.pendingMsb = false;
+            m_fetch = {true, ch, false, c.addr};
+        } else {
+            // channel 0 invalidates only for a 16-bit sample, the others always
+            if (ch != 0 || c.width == 3) c.valid = false;
+            c.pending = false;
+            m_fetch = {true, ch, true, c.addr};
+        }
+        c.addr = (c.addr + 1) & MASK24;
+        checkTop(ch);
+        return;
+    }
+}
+
+// The fetched byte arrives
+void AudioDmaDevice::complete() {
+    Channel& c = m_ch[m_fetch.ch];
+    const uint8_t b = m_bus ? m_bus->read8(m_fetch.addr) : 0;
+    uint16_t v = (uint16_t)c.value;
+    if (!m_fetch.msb) {
+        v = (v & 0xFF00) | b;
+    } else {
+        const bool flip = c.isSigned;
+        switch (c.width) {
+            case 0:  v = (uint16_t)(((b & 0x07) << 12) | ((((b >> 3) & 1) ^ flip) << 15)); break;
+            case 1:  v = (uint16_t)((((b >> 4) & 0x07) << 12) | ((((b >> 7) & 1) ^ flip) << 15)); break;
+            default: v = (uint16_t)((v & 0x00FF) | ((b & 0x7F) << 8) | ((((b >> 7) & 1) ^ flip) << 15)); break;
+        }
+        c.valid = true;
+        c.pending = false;
+        c.pendingMsb = false;
+    }
+    c.value = (int16_t)v;
+    m_fetch.active = false;
+    checkIrq(m_fetch.ch);
+}
+
+// Run the fetches as far as the CPU's speed lets them (only at 40 MHz)
+void AudioDmaDevice::settle() {
+    for (int guard = 0; guard < 16; guard++) {
+        schedule();
+        if (!m_fetch.active || (m_fetch.active && m_fullSpeed && !m_fullSpeed())) return;
+        complete();
+    }
+}
+
+uint64_t AudioDmaDevice::clocksToDue(const Channel& c) const {
+    if (!c.enabled) return NEVER;
+    if (c.carry) return 1;
+    if (c.timeBase == 0) return NEVER;
+    const uint64_t k = ((1ull << 24) - c.counter + c.timeBase - 1) / c.timeBase;
+    return k + 1;
+}
+
+void AudioDmaDevice::advance(uint64_t clocks) {
+    while (clocks > 0) {
+        // the next event: a sample due on some channel, or an output sample
+        uint64_t step = clocks;
+        for (const auto& c : m_ch) step = std::min(step, clocksToDue(c));
+        const uint64_t toOut = (uint64_t)std::max(1.0, std::ceil(m_sampleClock));
+        step = std::min(step, toOut);
+
+        for (int i = 0; i < 4; i++) {
+            Channel& c = m_ch[i];
+            if (!c.enabled) continue;
+            const uint64_t due = clocksToDue(c);
+            if (due == step) {
+                // the clock the sample is due: the counter adds, its carry lost
+                const uint64_t before = c.carry ? c.counter : c.counter + (step - 1) * (uint64_t)c.timeBase;
+                c.counter = (uint32_t)((before & MASK24) + c.timeBase) & MASK24;
+                c.carry = false;
+                dueSample(i);
+            } else {
+                const uint64_t sum = c.counter + step * (uint64_t)c.timeBase;
+                c.carry = sum >> 24;
+                c.counter = (uint32_t)(sum & MASK24);
+            }
+        }
+        settle();
+        for (int i = 0; i < 4; i++) { checkTop(i); checkIrq(i); }
+
+        m_sampleClock -= (double)step;
+        if (m_sampleClock <= 0) {
+            m_sampleClock += m_clocksPerSample;
+            float l = 0, r = 0;
+            if (m_enable) { l = left() / 32768.0f; r = right() / 32768.0f; }
+            const size_t cap = (size_t)m_sampleRate * 2 * 2;   // 2 s of stereo
+            m_out.push(l, cap);
+            m_out.push(r, cap);
+        }
+        clocks -= step;
     }
 }
 
 void AudioDmaDevice::tick(uint64_t cycles) {
-    if (!m_bus) return;
-
-    // Check if audio DMA is enabled via $D711 bit 7
-    if (!(m_audioControlReg & 0x80)) {
-        return;  // Audio DMA disabled
+    uint64_t clocks = cycles;
+    if (m_now) {
+        const uint64_t now = m_now();
+        clocks = m_clockSeen ? now - m_lastClock : 0;
+        m_lastClock = now;
+        m_clockSeen = true;
     }
-
-    // Process each channel for the given number of cycles
-    for (int ch = 0; ch < 4; ++ch) {
-        tickChannel(ch, cycles);
-    }
+    if (clocks) advance(clocks);
 }
 
-void AudioDmaDevice::tickChannel(int ch, uint64_t cycles) {
-    AudioChannel& channel = m_channels[ch];
+// ---------------------------------------------------------------------------
+// The mix (gs4510.vhdl audio_dma_left / right)
 
-    if (!channel.enabled || channel.stopped) {
-        return;
+void AudioDmaDevice::mix(int32_t& l, int32_t& r) const {
+    int32_t vol[4], pan[4];
+    for (int i = 0; i < 4; i++) {
+        const Channel& c = m_ch[i];
+        vol[i] = c.enabled ? scaled(c.value, c.volume) : 0;
+        pan[i] = c.enabled ? scaled(c.value, c.panVolume) : 0;
     }
-
-    // Sine mode: generate pure sine wave
-    if (channel.sineMode) {
-        // Pure sine wave at specified frequency — no DMA fetches needed
-        // Frequency counter still increments normally
-        for (uint64_t i = 0; i < cycles; ++i) {
-            channel.freqCounter += channel.freqStep;
-            if (channel.freqCounter >= 0x1000000) {
-                channel.freqCounter -= 0x1000000;
-                // Generate sine sample (simplified: just use frequency for phase)
-                uint32_t phase = (channel.currentAddr & 0x1F);  // 32-byte sine table
-                float sineVal = std::sin(2.0f * 3.14159f * phase / 32.0f);
-                float sample = sineVal * (channel.volume / 255.0f);
-                pushSample(sample, sample);
-            }
-        }
-        return;
-    }
-
-    // Standard sample playback
-    for (uint64_t i = 0; i < cycles; ++i) {
-        channel.freqCounter += channel.freqStep;
-        if (channel.freqCounter >= 0x1000000) {
-            channel.freqCounter -= 0x1000000;
-
-            // Fetch next sample
-            uint8_t sample8bit = 0;
-            int16_t sample16bit = 0;
-            bool is16bit = false;
-
-            fetchSample(ch, sample8bit, sample16bit, is16bit);
-
-            // Normalize and push to output buffer
-            float normalized = is16bit ? normalizeS16(sample16bit) : normalizeU8(sample8bit);
-            float sample = normalized * (channel.volume / 255.0f);
-            pushSample(sample, sample);
-
-            // Advance current address
-            channel.currentAddr = (channel.currentAddr + 1) & 0xFFFFFF;
-
-            // Check if we've reached end address (compare lower 16 bits only)
-            uint16_t currentAddrLow = channel.currentAddr & 0xFFFF;
-            if (currentAddrLow == channel.sampleEndAddr) {
-                if (channel.loopMode) {
-                    // Loop back to loop start address
-                    channel.currentAddr = channel.loopStartAddr;
-                } else {
-                    // Stop playback
-                    channel.stopped = true;
-                    channel.enabled = false;
-                    break;
-                }
-            }
-        }
-    }
+    l = vol[0] + vol[1] + pan[2] + pan[3];
+    r = vol[2] + vol[3] + pan[0] + pan[1];
 }
 
-void AudioDmaDevice::fetchSample(int ch, uint8_t& sample8bit, int16_t& sample16bit, bool& is16bit) {
-    if (!m_bus) {
-        sample8bit = 0;
-        sample16bit = 0;
-        is16bit = false;
-        return;
-    }
-
-    AudioChannel& channel = m_channels[ch];
-
-    // For now, assume 8-bit unsigned samples (most common)
-    // TODO: Support 16-bit samples when format flag is implemented
-    sample8bit = m_bus->read8(channel.currentAddr);
-    sample16bit = 0;
-    is16bit = false;
+int16_t AudioDmaDevice::left() const {
+    int32_t l, r;
+    mix(l, r);
+    return clip(m_swap ? r : l, nullptr);
 }
 
-void AudioDmaDevice::pushSample(float left, float right) {
-    // Stereo interleaved: left, right, left, right, ...
-    uint32_t next_idx = m_sampleWriteIndex + 2;
-    if (next_idx >= m_sampleBuffer.size()) {
-        next_idx -= m_sampleBuffer.size();
-    }
-
-    // Prevent overwriting samples that haven't been read yet
-    if (next_idx == m_sampleReadIndex) {
-        return;  // Buffer full, skip this sample
-    }
-
-    m_sampleBuffer[m_sampleWriteIndex] = left;
-    m_sampleBuffer[(m_sampleWriteIndex + 1) % m_sampleBuffer.size()] = right;
-    m_sampleWriteIndex = next_idx;
+int16_t AudioDmaDevice::right() const {
+    int32_t l, r;
+    mix(l, r);
+    return clip(m_swap ? l : r, nullptr);
 }
 
-float AudioDmaDevice::normalizeU8(uint8_t val) const {
-    // Convert unsigned 8-bit (0-255) to signed float (-1.0 to 1.0)
-    return (val / 127.5f) - 1.0f;
-}
-
-float AudioDmaDevice::normalizeS16(int16_t val) const {
-    // Convert signed 16-bit (-32768 to 32767) to float (-1.0 to 1.0)
-    return val / 32768.0f;
-}
-
-int AudioDmaDevice::pullSamples(float* buffer, int maxSamples) {
-    int samples_available = 0;
-
-    if (m_sampleReadIndex < m_sampleWriteIndex) {
-        samples_available = m_sampleWriteIndex - m_sampleReadIndex;
-    } else if (m_sampleReadIndex > m_sampleWriteIndex) {
-        samples_available = m_sampleBuffer.size() - m_sampleReadIndex + m_sampleWriteIndex;
-    }
-
-    int samples_to_pull = std::min(samples_available / 2, maxSamples * 2) / 2;
-
-    for (int i = 0; i < samples_to_pull * 2; ++i) {
-        buffer[i] = m_sampleBuffer[m_sampleReadIndex];
-        m_sampleReadIndex = (m_sampleReadIndex + 1) % m_sampleBuffer.size();
-    }
-
-    return samples_to_pull;
+int AudioDmaDevice::pullStereo(float* buffer, int frames) {
+    return m_out.pull(buffer, frames * 2) / 2;
 }
 
 void AudioDmaDevice::getDeviceInfo(DeviceInfo& out) const {
     out.name = m_name;
     out.baseAddr = m_base;
     out.addrMask = addrMask();
-
     for (int ch = 0; ch < 4; ++ch) {
-        char buf[64];
-        const AudioChannel& channel = m_channels[ch];
-        std::snprintf(buf, sizeof(buf), "Ch%d: EN=%d LOOP=%d SINE=%d Vol=%3d Addr=$%06X",
-                      ch, channel.enabled ? 1 : 0, channel.loopMode ? 1 : 0,
-                      channel.sineMode ? 1 : 0, channel.volume, channel.currentAddr);
+        const Channel& c = m_ch[ch];
+        char buf[128];
+        std::snprintf(buf, sizeof(buf),
+                      "Ch%d: EN=%d REP=%d SINE=%d STOP=%d W=%d Vol=%3d Pan=%3d Addr=$%06X Top=$%04X",
+                      ch, c.enabled, c.repeat, c.sine, c.stop, c.width, c.volume, c.panVolume, c.addr, c.top);
         out.state.push_back({std::string(buf), ""});
     }
-
+    out.state.push_back({"Output", m_enable ? "on" : "off"});
     out.dependencies.push_back({"Audio Bus", m_bus ? "connected" : "none"});
 }

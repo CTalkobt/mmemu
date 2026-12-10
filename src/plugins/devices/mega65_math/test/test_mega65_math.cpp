@@ -85,6 +85,40 @@ TEST_CASE(mega65_math_divide_by_zero) {
     ASSERT_EQ(read32(dev, 0xD770), (uint32_t)42);
 }
 
+// fast_divide.vhdl: busy for 2 + steps clocks after the write; the old
+// quotient stays in $D768-$D76F till then
+TEST_CASE(mega65_math_divider_takes_clocks) {
+    Mega65MathDevice dev(0xD700);
+    uint64_t now = 100;
+    dev.setClock([&now]() { return now; });
+    int steps = 0;
+    ASSERT_EQ(Mega65MathDevice::hardwareDivide(2, 3, &steps), 0x00000000AAAAAAABULL);
+    ASSERT_EQ(steps, 6);
+    write32(dev, 0xD770, 2);
+    write32(dev, 0xD774, 3);
+    ASSERT(dev.divBusy());
+    ASSERT_EQ(read64(dev, 0xD768), (uint64_t)0);
+    now += 7;
+    ASSERT(dev.divBusy());
+    ASSERT_EQ(read64(dev, 0xD768), (uint64_t)0);
+    now += 1;
+    ASSERT(!dev.divBusy());
+    ASSERT_EQ(read64(dev, 0xD768), 0x00000000AAAAAAABULL);
+    // A write while busy starts over: the first result never shows
+    write32(dev, 0xD774, 4);
+    now += 4;
+    write32(dev, 0xD770, 1);
+    now += 7;
+    ASSERT_EQ(read64(dev, 0xD768), 0x00000000AAAAAAABULL);
+    now += 1;
+    ASSERT_EQ(read64(dev, 0xD768), 0x0000000040000000ULL);
+    // A zero divisor leaves a running divide alone
+    write32(dev, 0xD770, 3);
+    dev.ioWrite(nullptr, 0xD777, 0);     // still 4: restarts 3 / 4
+    now += 8;
+    ASSERT_EQ(read64(dev, 0xD768), 0x00000000C0000000ULL);
+}
+
 TEST_CASE(mega65_math_divbusy_zero) {
     // $D70F is in the $D700-$D70F range claimed by the F018B DMA controller,
     // so the math device correctly rejects reads there (returns false).

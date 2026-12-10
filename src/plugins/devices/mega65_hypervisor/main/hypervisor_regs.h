@@ -65,15 +65,15 @@ public:
     struct FeatureHooks {
         std::function<bool()>     forceFast;     ///< force_fast now
         std::function<void(bool)> setForceFast;  ///< bit 4 written
-        std::function<uint64_t()> now;           ///< the ~1 MHz phi clock, in cycles
+        std::function<uint64_t()> now;           ///< the 40.5 MHz clock, in cycles
     };
     void setFeatureHooks(FeatureHooks hooks) { m_hooks = std::move(hooks); }
 
     /** IRQ/NMI held off by $D67D bit 6 (irq_defer_active). */
     bool interruptsDeferred() const;
 
-    /** 65535 clocks of 40.5 MHz, in phi cycles (985248 Hz). */
-    static constexpr uint64_t DEFER_PHI_CYCLES = 65535ULL * 985248ULL / 40500000ULL;
+    /** irq_defer_counter: 65535 clocks of 40.5 MHz. */
+    static constexpr uint64_t DEFER_CLOCKS = 65535;
 
 private:
     // gs4510.vhdl power-on values: flat32_enabled = '1', rom_writeprotect =

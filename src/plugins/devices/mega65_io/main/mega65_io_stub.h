@@ -45,6 +45,8 @@ public:
     void reset() override;
     /** Device-clocked (phi, ~1 MHz): runs the scanner's key repeat and debounce timers. */
     void tick(uint64_t phiCycles) override;
+    /** The phi clock tick() counts: 984375 Hz in PAL, 1022727 in NTSC. */
+    void setClockHz(uint32_t hz) override { if (hz) { m_phiHz = hz; m_clockAcc = 0; } }
 
     /// Access the colour RAM buffer (32KB, shared with VIC4 for rendering)
     uint8_t* colorRam() { return m_colorRam; }
@@ -80,7 +82,6 @@ public:
     static constexpr uint32_t REPEAT_START_STEPS  = 18269; // 50e6/1000/2*19/26: ~0.31 s
     static constexpr uint32_t REPEAT_AGAIN_STEPS  = 2500;  // 50e6/1000/20: ~44 ms with the scan
     static constexpr uint32_t DEBOUNCE_CLOCKS     = 20000; // cherry_mx_debounce_time: ~0.49 ms
-    static constexpr uint64_t PHI_HZ              = 985248;
     static constexpr uint64_t CPU_CLOCK_HZ        = 40500000;
 
     /** Queue a typing event as-is (ASCII $00 is stored as $FF). */
@@ -113,7 +114,8 @@ private:
 
     // Key repeat and debounce (matrix_to_ascii.vhdl)
     void scanStep();
-    uint64_t m_clockAcc = 0;        // phi cycles * CPU_CLOCK_HZ, remainder below PHI_HZ
+    uint64_t m_phiHz = 984375;
+    uint64_t m_clockAcc = 0;        // phi cycles * CPU_CLOCK_HZ, remainder below m_phiHz
     uint64_t m_stepClocks = 0;      // clocks towards the next scan step
     uint32_t m_scanPos = 0;         // key_num: the key the scanner looks at
     int      m_repeatKey = -1;      // repeat_key

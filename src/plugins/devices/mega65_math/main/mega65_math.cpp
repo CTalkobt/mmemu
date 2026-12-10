@@ -4,6 +4,9 @@
 
 // Offsets from base ($D700)
 static constexpr int OFF_MATHBUSY = 0x0F; // $D70F — bit 7 = DIVBUSY
+// $D711-$D75F are the audio DMA's (gs4510.vhdl)
+static bool isAudioDma(uint32_t off) { return off >= 0x11 && off <= 0x5F; }
+
 static constexpr int OFF_DIVOUT   = 0x68; // $D768-$D76F: MULTINA / MULTINB, 32.32
 static constexpr int OFF_MULTINA  = 0x70; // $D770-$D773 (also the dividend)
 static constexpr int OFF_MULTINB  = 0x74; // $D774-$D777
@@ -35,6 +38,9 @@ void Mega65MathDevice::reset() {
     m_rngState = 0xACE1u;
     m_phiCounter = 0;
     m_frameCounter = 0;
+    m_divRunning = false;
+    m_divDoneAt = 0;
+    m_divResult = 0;
     advanceRng();
     updateCycleCounters();
 }
@@ -113,7 +119,7 @@ void fdivMulRound(uint32_t* x, const uint32_t* f, bool checkOnes) {
 
 } // namespace
 
-uint64_t Mega65MathDevice::hardwareDivide(uint32_t n, uint32_t d) {
+uint64_t Mega65MathDevice::hardwareDivide(uint32_t n, uint32_t d, int* stepsTaken) {
     // Normalise: dd = d shifted to bits 67..36, nn = n << (4 + leading zeros of d)
     uint32_t nn[3] = {0, 0, 0}, dd[3], f[3];
     int lz = 0;
@@ -124,7 +130,9 @@ uint64_t Mega65MathDevice::hardwareDivide(uint32_t n, uint32_t d) {
     const int sh = 4 + lz;
     nn[sh >> 5] = n << (sh & 31);
     if (sh & 31) nn[(sh >> 5) + 1] = n >> (32 - (sh & 31));
+    int taken = 0;
     for (int steps = 5;; steps--) {
+        taken++;
         // The end test looks at dd before this step's update
         const bool done = !steps || (dd[0] == 0xFFFFFFFFu && dd[1] == 0xFFFFFFFFu && dd[2] == 0xF);
         // f = 2 - dd (70 bits)
@@ -135,6 +143,7 @@ uint64_t Mega65MathDevice::hardwareDivide(uint32_t n, uint32_t d) {
         fdivMulRound(dd, f, true);
         if (done) break;
     }
+    if (stepsTaken) *stepsTaken = taken;
     // Output: (nn + 8) >> 4
     if ((nn[0] += 8) < 8 && !++nn[1]) nn[2]++;
     return ((uint64_t)(nn[2] & 0xF) << 60) | ((uint64_t)nn[1] << 28) | (nn[0] >> 4);
@@ -147,12 +156,31 @@ void Mega65MathDevice::computeDivide() {
     uint32_t n = load32(&m_regs[OFF_MULTINA]);
     uint32_t d = load32(&m_regs[OFF_MULTINB]);
     if (d == 0) return;
-    store64(&m_regs[OFF_DIVOUT], hardwareDivide(n, d));
+    // fast_divide.vhdl: the start is latched a clock after the write, then
+    // one clock a step, then a clock to output q and drop busy
+    int steps = 0;
+    m_divResult = hardwareDivide(n, d, &steps);
+    m_divRunning = true;
+    m_divDoneAt = (m_now ? m_now() : 0) + 2 + steps;
+    settleDivide();
+}
+
+void Mega65MathDevice::settleDivide() {
+    if (m_divRunning && (!m_now || m_now() >= m_divDoneAt)) {
+        store64(&m_regs[OFF_DIVOUT], m_divResult);
+        m_divRunning = false;
+    }
+}
+
+bool Mega65MathDevice::divBusy() {
+    settleDivide();
+    return m_divRunning;
 }
 
 bool Mega65MathDevice::ioPeek(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
     uint32_t off = addr - m_base;
-    if (off >= 256 || off <= 0x0F) return false;
+    if (off >= 256 || off <= 0x0F || isAudioDma(off)) return false;
+    if (off >= OFF_DIVOUT && off < OFF_DIVOUT + 8) settleDivide();
     *val = m_regs[off];
     return true;
 }
@@ -162,6 +190,8 @@ bool Mega65MathDevice::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
     if (off >= 256) return false;
     // $D700-$D70F belong to the F018B DMA controller — don't claim them
     if (off <= 0x0F) return false; // $D700-$D70F reserved for F018B DMA
+    if (isAudioDma(off)) return false;
+    if (off >= OFF_DIVOUT && off < OFF_DIVOUT + 8) settleDivide();
     if (off == OFF_RNDREG) {
         *val = m_regs[OFF_RNDREG];
         advanceRng(); // next read gets a new value
@@ -176,13 +206,14 @@ bool Mega65MathDevice::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
     if (off >= 256) return false;
     // $D700-$D70F belong to the F018B DMA controller — don't claim them
     if (off <= 0x0F) return false; // $D700-$D70F reserved for F018B DMA
+    if (isAudioDma(off)) return false;
     if (off == OFF_RNDREG || off == OFF_RNGSTAT)
         return true; // read-only registers, ignore writes
 
     m_regs[off] = val;
 
     // A write to the inputs ($D770-$D777) recomputes the product and
-    // restarts the divider (the VHDL takes 6 steps; here it is at once)
+    // restarts the divider
     if (off >= OFF_MULTINA && off < OFF_MULTINB + 4) {
         computeMultiply();
         computeDivide();

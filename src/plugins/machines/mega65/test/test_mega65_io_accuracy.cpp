@@ -14,7 +14,12 @@
 #include "plugins/devices/buffered_uart/main/buffered_uart.h"
 #include "plugins/devices/serial_endpoint/main/serial_endpoint.h"
 #include "cpu45gs02.h"
+#include "plugins/devices/map_mmu/main/key_register.h"
+#include "libdevices/main/iaudio_output.h"
+#include <algorithm>
+#include <cmath>
 #include <memory>
+#include <vector>
 
 namespace {
 
@@ -379,11 +384,11 @@ TEST_CASE(mega65_d67d_interrupt_defer_window) {
     ASSERT(!hr->interruptsDeferred());        // held: irq_defer_active unchanged
     m.wr(0xD67D, 0x00);                       // released: the window starts
     ASSERT(hr->interruptsDeferred());
-    now += HypervisorRegs::DEFER_PHI_CYCLES - 1;
+    now += HypervisorRegs::DEFER_CLOCKS - 1;
     ASSERT(hr->interruptsDeferred());
     now += 1;
     ASSERT(!hr->interruptsDeferred());
-    ASSERT_EQ((int)HypervisorRegs::DEFER_PHI_CYCLES, 1594);
+    ASSERT_EQ((int)HypervisorRegs::DEFER_CLOCKS, 65535);
 
     // An IRQ in the window is not taken
     m.wr(0xD67D, 0x40);
@@ -396,7 +401,7 @@ TEST_CASE(mega65_d67d_interrupt_defer_window) {
     cpu->setIrqLine(true);
     cpu->step(); cpu->step();
     ASSERT_EQ((int)cpu->pc(), 0x1002);
-    now += HypervisorRegs::DEFER_PHI_CYCLES;
+    now += HypervisorRegs::DEFER_CLOCKS;
     cpu->step();
     ASSERT(cpu->pc() != 0x1003);              // now it is
     cpu->setIrqLine(false);
@@ -660,4 +665,185 @@ TEST_CASE(mega65_basic65_reads_typed_keys) {
         if (s % 100000 == 0) found = screenHas(answer);
     }
     ASSERT(found);
+}
+
+// $D70F bit 7 (DIVBUSY) is set while the divider runs, and the quotient
+// changes only when it is done (fast_divide.vhdl: up to 8 clocks)
+TEST_CASE(mega65_divbusy_from_a_program) {
+    M65 m;
+    flatSetup(m, {0xA9, 0x03,             // LDA #3
+                  0x8D, 0x74, 0xD7,       // STA $D774: 2 / 3
+                  0xAC, 0x6B, 0xD7,       // LDY $D76B: the old quotient
+                  0x8D, 0x74, 0xD7,       // STA $D774: start again
+                  0xAE, 0x0F, 0xD7,       // LDX $D70F: busy
+                  0xEA, 0xEA, 0xEA, 0xEA,
+                  0xAD, 0x0F, 0xD7,       // LDA $D70F: done
+                  0xAB, 0x6B, 0xD7});     // LDZ $D76B
+    m.wr(0x0000, 0x41);                   // force_fast: 40.5 MHz
+    m.wr(0xD770, 2);
+    MOS45GS02* cpu = m.cpu();
+    for (int i = 0; i < 100 && cpu->pc() != 0x1018; i++) m.d->schedulerStep(*m.d);
+    ASSERT_EQ((int)cpu->pc(), 0x1018);
+    ASSERT_EQ((int)cpu->regRead(2), 0x00);  // Y
+    ASSERT_EQ((int)cpu->regRead(1), 0x80);  // X
+    ASSERT_EQ((int)cpu->regRead(0), 0x00);  // A
+    ASSERT_EQ((int)cpu->regRead(3), 0xAA);  // Z: 2/3 = $0.AAAAAAAB
+}
+
+// The audio DMA's IRQ is the CPU's irq_internal: taken when I is clear,
+// dropped when the CPU looks with I set
+TEST_CASE(mega65_internal_irq_is_one_shot) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    flatSetup(m, {0xEA, 0xEA, 0xEA, 0xEA});
+    cpu->regWrite(7, cpu->regRead(7) | 0x04);      // SEI
+    cpu->raiseInternalIrq();
+    cpu->step();
+    ASSERT(!cpu->internalIrqPending());
+    ASSERT_EQ((int)cpu->pc(), 0x1001);
+    cpu->regWrite(7, cpu->regRead(7) & ~0x04);     // CLI
+    cpu->raiseInternalIrq();
+    cpu->step();
+    ASSERT(!cpu->internalIrqPending());
+    ASSERT((cpu->regRead(7) & 0x04) != 0);          // in the IRQ handler
+}
+
+// The host finds one audio output, the SIDs', and the audio DMA's mix is in it
+TEST_CASE(mega65_audio_dma_plays_through_the_sids) {
+    M65 m;
+    std::vector<IOHandler*> hs;
+    m.d->ioRegistry->enumerate(hs);
+    IAudioOutput* out = nullptr;
+    int outputs = 0;
+    for (auto* h : hs) if (auto* ao = dynamic_cast<IAudioOutput*>(h)) { out = ao; outputs++; }
+    ASSERT_EQ(outputs, 1);
+    flatSetup(m, {0x4C, 0x00, 0x10});              // JMP $1000
+    m.wr(0x0000, 0x41);                             // 40 MHz
+    // channel 0: sine at full volume, both sides
+    m.wr(0xD722, 0x10); m.wr(0xD727, 0xFF); m.wr(0xD728, 0xFF);
+    m.wr(0xD72B, 0x10); m.wr(0xD72C, 0x00);
+    m.wr(0xD726, 0x01);                             // a step every 16 µs or so
+    m.wr(0xD729, 0xFF); m.wr(0xD71C, 0xFF);
+    m.wr(0xD711, 0x80);
+    m.wr(0xD720, 0x90);
+    std::vector<float> buf(2048);
+    float peak = 0;
+    for (int round = 0; round < 20; round++) {
+        for (int i = 0; i < 20000; i++) m.d->schedulerStep(*m.d);
+        int n = out->pullSamples(buf.data(), 1024);
+        for (int i = 0; i < n; i++) peak = std::max(peak, std::fabs(buf[i]));
+    }
+    ASSERT(peak > 0.4f);
+}
+
+// The phi clock follows the video standard (pixel_driver.vhdl): 984375 Hz in
+// PAL, 1022727 Hz in NTSC; the CIAs count it, and the CPU at 40.5 MHz sees
+// more of it in NTSC
+TEST_CASE(mega65_ntsc_phi_clock) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    flatSetup(m, {0x4C, 0x00, 0x10});              // JMP $1000
+    m.wr(0xD02F, 0x47); m.wr(0xD02F, 0x53);        // MEGA65 I/O
+    m.d->setWarp(false);
+    m.wr(0x0000, 0x41);                             // 40.5 MHz
+    auto ciaTicks = [&]() {
+        m.wr(0xDC04, 0xFF); m.wr(0xDC05, 0xFF); m.wr(0xDC0E, 0x11);
+        uint64_t start = cpu->cycles();
+        while (cpu->cycles() - start < 405000) m.d->schedulerStep(*m.d);
+        return 0xFFFF - (m.rd(0xDC04) | (m.rd(0xDC05) << 8));
+    };
+    m.wr(0xD06F, m.rd(0xD06F) & 0x7F);
+    ASSERT_EQ(m.d->clockHz, 984375.0);
+    int pal = ciaTicks();                           // 10 ms: 9844 ticks
+    ASSERT(pal >= 9838 && pal <= 9845);
+    m.wr(0xD06F, m.rd(0xD06F) | 0x80);
+    ASSERT_EQ(m.d->clockHz, 1022727.0);
+    int ntsc = ciaTicks();                          // 10227 ticks
+    ASSERT(ntsc >= 10221 && ntsc <= 10228);
+}
+
+namespace {
+/** C64 I/O with $D67D bit 5 (force_4502) as given; `code` at $1000. */
+void personalitySetup(M65& m, bool force4502, std::initializer_list<uint8_t> code) {
+    MOS45GS02* cpu = m.cpu();
+    if (!cpu->isHypervisor()) cpu->enterHypervisor(0x8000);
+    m.wr(0xD67D, force4502 ? 0x2A : 0x0A);
+    flatSetup(m, code);
+    dynamic_cast<KeyRegister*>(m.d->ioRegistry->findHandler("KEY"))->setPersonality(IopersonalityMode::C64);
+}
+} // namespace
+
+// The 6502 personality (gs4510.vhdl emu6502): in C64 I/O with $D67D bit 5
+// clear, $AB is LAX #imm (on the 4502 it is LDZ abs), and the VHDL's
+// illegal opcodes do what its microcode does: SAX stores X, SLO only shifts
+TEST_CASE(mega65_6502_personality_opcodes) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    personalitySetup(m, false, {0xAB, 0x42,          // LAX #$42
+                                0xA9, 0x81,          // LDA #$81
+                                0x87, 0x20,          // SAX $20: stores X
+                                0x07, 0x21,          // SLO $21: ASL only
+                                0xEA, 0x0C, 0x00, 0x30}); // NOP; NOP $3000
+    m.phys()->write8(0x21, 0xC0);
+    for (int i = 0; i < 6; i++) cpu->step();
+    ASSERT_EQ((int)cpu->regRead(1), 0x42);
+    ASSERT_EQ((int)m.phys()->read8(0x20), 0x42);
+    ASSERT_EQ((int)m.phys()->read8(0x21), 0x80);
+    ASSERT_EQ((int)cpu->regRead(0), 0x81);           // A untouched by SLO
+    ASSERT((cpu->regRead(7) & 0x01) != 0);           // C from the shift
+    ASSERT_EQ((int)cpu->pc(), 0x100C);
+}
+
+// With $D67D bit 5 set (the default), the 4502 runs: $AB is LDZ abs
+TEST_CASE(mega65_6502_personality_needs_f4502_clear) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    personalitySetup(m, true, {0xAB, 0x00, 0x20});
+    m.phys()->write8(0x2000, 0x99);
+    cpu->step();
+    ASSERT_EQ((int)cpu->regRead(3), 0x99);
+    ASSERT_EQ((int)cpu->pc(), 0x1003);
+}
+
+// MAP on, or the KERNAL test ($3800-$3FFF as the VHDL compares it, with
+// HIRAM): the 4502
+TEST_CASE(mega65_6502_personality_exceptions) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    personalitySetup(m, false, {0xAB, 0x00, 0x20});
+    m.phys()->write8(0x2000, 0x99);
+    MapState ms = cpu->getMapMmu()->getMapState();
+    ms.enables = 0x10;                                // MAP $8000-$9FFF
+    cpu->getMapMmu()->setMapState(ms);
+    cpu->step();
+    ASSERT_EQ((int)cpu->regRead(3), 0x99);            // LDZ $2000
+    cpu->getMapMmu()->clearMapState();
+    m.phys()->write8(0x3800, 0xAB);
+    m.phys()->write8(0x3801, 0x00);
+    m.phys()->write8(0x3802, 0x20);
+    cpu->setPc(0x3800);                               // HIRAM off ($01 = $35): a 6502
+    cpu->step();
+    ASSERT_EQ((int)cpu->regRead(0), 0x00);            // LAX #$00
+    ASSERT_EQ((int)cpu->pc(), 0x3802);
+    m.wr(0x0001, 0x37);                               // HIRAM on: the 4502
+    cpu->setPc(0x3800);
+    cpu->regWrite(3, 0);
+    cpu->step();
+    ASSERT_EQ((int)cpu->regRead(3), 0x99);
+    ASSERT_EQ((int)cpu->pc(), 0x3803);
+}
+
+// KIL traps to the hypervisor ($47), XAA/AHX/SHX/SHY/TAS too ($46)
+TEST_CASE(mega65_6502_personality_traps) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    personalitySetup(m, false, {0x02});
+    cpu->step();
+    ASSERT(cpu->isHypervisor());
+    ASSERT_EQ((int)cpu->pc(), 0x8000 + 0x47 * 4);
+    ASSERT_EQ((int)cpu->hyperState().pc, 0x1001);
+    personalitySetup(m, false, {0x8B, 0x00});
+    cpu->step();
+    ASSERT(cpu->isHypervisor());
+    ASSERT_EQ((int)cpu->pc(), 0x8000 + 0x46 * 4);
 }

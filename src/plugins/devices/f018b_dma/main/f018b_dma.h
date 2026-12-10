@@ -4,6 +4,7 @@
 #include "libdevices/main/isignal_line.h"
 #include "libdevices/main/device_info.h"
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -78,7 +79,11 @@ public:
         };
     }
 
+    /** $D70F reads the math unit's DIVBUSY in bit 7 (gs4510.vhdl). */
+    void setDivBusyHook(std::function<bool()> busy) { m_divBusy = std::move(busy); }
+
 private:
+    std::function<bool()> m_divBusy;
     enum DmaOperation {
         DMA_COPY = 0,
         DMA_MIX  = 1,

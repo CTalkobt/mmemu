@@ -49,6 +49,7 @@ The VIC-IV supports traditional C64 modes plus advanced features:
 - **Palette**: 256 entries from a 4096-colour space.
 - **Raster frame** (`viciv.vhdl`; a MEGA65 measured by cc45 #955): `$D06F` bit 7 chooses PAL (63 cycles × 313 lines, the raster reading 0-312) or NTSC (65 × 263; the counter starts at 7 and holds at 262, and is read a line behind, so `$D012` reads 6-261 and a raster compare of 0-5 or 262 never matches). `$D05D` bit 6 (on at reset) is that one-line delay: off, the raster reads and matches one line on. xemu's frames are 0-311 and 0-262. HYPPO sets `$D06F` bit 7 from the SD card's configuration.
 - **CIA TOD**: the CIAs' TOD input is the VIC-IV's frame (`iomapper.vhdl`), so it counts 50 Hz in PAL and 60 Hz in NTSC.
+- **Phi clock**: the ~1 MHz clock of the CIAs, SIDs, the 1 MHz CPU speed and the VIC-II timing comes from the video frame (`pixel_driver.vhdl`): 63 cycles a raster, 984375 Hz, in PAL and 65, 1022727 Hz, in NTSC. Real time paces it.
 
 ### 4.2 F018B DMA Controller
 The F018B handles high-speed memory transfers within the 28-bit address space:
@@ -62,6 +63,31 @@ Hardware registers at `$D768–$D77F` multiply and divide 32-bit numbers: the pr
 
 See [README-MEGA65-MATH.md](README-MEGA65-MATH.md) for detailed register maps and usage.
 
+#### 4.3.1 Audio DMA
+
+Four channels play samples from chip RAM in the background (`gs4510.vhdl`). Their mix plays through the same output as the SIDs.
+
+| Register | |
+|---|---|
+| `$D711` | bit 7 AUDEN: the mix goes to the audio output; bit 6 a fetch is waiting (read only); bits 5, 4 (NOMIX), 3 stored |
+| `$D712` | bits 7 / 6: the left / right side clipped (read only); bit 1 swaps left and right |
+| `$D713` | bits 7-4 the IRQ flags of channels 0-3, bits 3-0 their IRQ enables |
+| `$D714-$D717` | each channel's IRQ offset, in pages before the top address |
+| `$D71C-$D71F` | pan volumes: the right side of channels 0 and 1, the left of 2 and 3 |
+| `$D720` + 16 × *n* | channel *n*'s control: bit 7 enable, 6 repeat, 5 signed (the sample's sign bit is flipped), 4 sine (a 32-step sine table), 3 stop, 2 `sample_valid` (read only), 1-0 width (`00` low nybble, `01` high nybble, `10` 8-bit, `11` 16-bit) |
+| +1-+3 | base address (where repeat restarts) |
+| +4-+6 | time base: a sample every 2^24 / time base clocks of 40.5 MHz |
+| +7-+8 | top address (16 bits): there the channel stops or, with repeat, restarts at the base |
+| +9 | volume (channels 0 and 1 left, 2 and 3 right) |
+| +A-+C | current address (it changes when +C is written) |
+| +D-+F | timing counter (it changes when +F is written) |
+
+- **Fetches** happen only while the CPU runs at 40 MHz. Below that, a channel stops after its first fetch until the CPU is back at full speed.
+- **`sample_valid`** is set by the first sample and is reset only by a power-off, not by a reset. It is not in the MEGA65 Book, and xemu reads it as 0 (cc45 #971).
+- **IRQ**: when a channel's address reaches its IRQ point, it sets its flag, clears its enable and raises an IRQ. The CPU takes it only if I is clear; with I set the IRQ is lost.
+- **Power-on**: every channel starts at its top address, so `$D720` reads with stop set (`$08`).
+- **Not emulated**: the audio mixer (`$D6F4`/`$D6F5`, NOMIX), so the mix is simply added to the SIDs' output, and the CPU's direct PCM registers (`$D6F8`-`$D6FB`).
+
 ### 4.4 Hypervisor (HYPPO)
 The MEGA65 includes a privileged hypervisor mode implemented in the 45GS02 CPU:
 - **HYPPO ROM** (`HICKUP.M65`, 16KB) is loaded at `$8000-$BFFF` in hypervisor mode.
@@ -73,7 +99,7 @@ The MEGA65 includes a privileged hypervisor mode implemented in the 45GS02 CPU:
   - bit 2 (ROMPROT) write-protects `$20000-$3FFFF` for everything but the hypervisor, CPU and DMA writes alike. HYPPO sets it before it starts the ROM; its `rom_writeenable` / `rom_writeprotect` traps clear and set it;
   - bit 3 (ASCFAST) is stored: the VHDL wires it to nothing. A locked ASC/DIN (CAPS LOCK) key runs a program at full speed regardless;
   - bit 4 (CPUFAST) is the force_fast that `POKE 0,65` sets and `POKE 0,64` clears;
-  - bit 5 (F4502) is stored; mmsim always runs the 4502 (see the gaps below);
+  - bit 5 (F4502), cleared, lets C64-I/O code run as a 6502 (below);
   - bit 6, written 1, holds off IRQ and NMI, and for 65535 clocks (~1.6 ms) after it is cleared; it reads the IEC bus state (0);
   - bit 7 is the pending NMI, read and written.
 - **Interrupts in the hypervisor**: none is taken. An NMI that arrives there stays pending (`$D67D` bit 7) and is taken after the exit; HYPPO clears it before starting the ROM.
@@ -169,4 +195,26 @@ The MEGA65 implementation includes the **45GS02 CPU** with hypervisor support, *
 
 The keyboard registers, `$D67D`, the flat 32-bit jumps, the buffered UARTs, the divider and the raster frame were checked against mega65-core's VHDL (`c65uart.vhdl`, `matrix_to_ascii.vhdl`, `iomapper.vhdl`, `gs4510.vhdl`, `buffereduart.vhdl`, `fast_divide.vhdl`, `viciv.vhdl`) and cc45's hardware runs: `src/plugins/machines/mega65/test/test_mega65_io_accuracy.cpp`, `src/plugins/devices/vic4/test/test_vic4.cpp`.
 
-Not emulated: the 6502 personality (`$D67D` bit 5 clear runs C64-I/O-mode code as a 6502; mmsim always runs the 4502), NTSC's 1.0227 MHz phi clock (NTSC uses PAL's), and DIVBUSY (`$D70F`; the divider is never busy).
+#### 6502 personality
+
+With `$D67D` bit 5 clear, the CPU decodes code as a 6502 (`gs4510.vhdl` emu6502). This needs all of the following:
+- C64 I/O (`$D02F` personality C64);
+- the CPU is outside the hypervisor;
+- nothing is MAPped;
+- the PC is not in the KERNAL test's range.
+
+The VHDL means that test to keep the C65's C64-mode KERNAL on the 4502. But `reg_pc(15 downto 11) = "111"` compares as numbers, so in practice it covers `$3800-$3FFF` with HIRAM on, not `$E000-$FFFF`.
+
+The 6502's documented opcodes run as the 4502 runs them. The other 106, the 4502's own opcodes, decode as the VHDL's 6502 table has them:
+- **NOPs**: `$1A`, `$80`, `$04`, `$0C`, `$1C`, ... take their operands but read no memory.
+- **LAX**: loads A and X.
+- **SAX**: stores X, because the VHDL's store of A is overridden.
+- **SLO, RLA, SRE, RRA, DCP, ISC**: only shift, increment or decrement memory; the accumulator half is gated off.
+- **ANC, ALR**: AND, with the shift's flags.
+- **ARR**: only sets ROR's flags.
+- **AXS**: only ANDs.
+- **LAS**: loads the byte after the instruction.
+- **`$EB`**: is SBC.
+- **Traps**: XAA, AHX, SHX, SHY and TAS trap to the hypervisor (`$46`), and KIL too (`$47`).
+
+Cycles are the NMOS 6502's. Not emulated: ARR's stray write of its result (to an address left over from an earlier instruction).

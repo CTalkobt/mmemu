@@ -45,8 +45,9 @@ public:
     void reset() override;
     /** Device-clocked: `phiCycles` of the ~1 MHz phi clock. */
     void tick(uint64_t phiCycles) override;
+    /** The phi clock tick() counts: 984375 Hz in PAL, 1022727 in NTSC. */
+    void setClockHz(uint32_t hz) override { if (hz) { m_phiHz = hz; m_clockAcc = 0; } }
 
-    static constexpr uint64_t PHI_HZ       = 985248;
     static constexpr uint64_t CPU_CLOCK_HZ = 40500000;
     bool attachSerial(const std::string& spec) override;
 
@@ -56,7 +57,8 @@ public:
     static constexpr int NUM_UARTS = 8;
 
 private:
-    uint64_t m_clockAcc = 0;   // phi cycles * CPU_CLOCK_HZ, remainder below PHI_HZ
+    uint64_t m_phiHz = 984375;
+    uint64_t m_clockAcc = 0;   // phi cycles * CPU_CLOCK_HZ, remainder below m_phiHz
     struct Uart {
         uint8_t  rx[256] = {};
         uint8_t  tx[256] = {};

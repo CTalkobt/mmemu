@@ -188,6 +188,15 @@ public:
      */
     bool nmiPending() const { return m_nmiPending; }
     void setNmiPending(bool on) { m_nmiPending = on; }
+    /** An IRQ raised inside the CPU (gs4510.vhdl irq_internal, the audio
+     *  DMA's): taken like the IRQ line when I is clear, dropped when the
+     *  CPU checks for interrupts with I set (or in MAP, or deferred). */
+    void raiseInternalIrq() { m_internalIrq = true; }
+    /** The 6502 personality (gs4510.vhdl emu6502): the hook says whether the
+     *  instruction at `pc` runs as a 6502 (C64 I/O, $D67D bit 5 clear, no
+     *  MAP, ...). Never in the hypervisor. */
+    void setPersonality6502(std::function<bool(uint16_t pc)> is6502) { m_is6502 = std::move(is6502); }
+    bool internalIrqPending() const { return m_internalIrq; }
     void setInterruptDefer(std::function<bool()> deferred) { m_interruptsDeferred = std::move(deferred); }
 
     // Virtualisation control registers ($D640-$D67F)
@@ -226,11 +235,16 @@ private:
 
     Flat32State     m_flat32;
     bool            m_nmiPending = false;
+    bool            m_internalIrq = false;
+    std::function<bool(uint16_t)> m_is6502;
     std::function<bool()> m_interruptsDeferred;
     /** Far JMP/JSR (op $4C/$6C/$20/$22/$23) after CLD CLD; returns extra cycles. */
     int  flat32Jump(uint8_t op);
     /** Far RTS: pull a 32-bit address; returns extra cycles. */
     int  flat32Return();
+    /** An opcode the 6502 personality decodes differently: @return its
+     *  cycles, or 0 when the 4502's decode applies. */
+    int  step6502(uint8_t op);
     /** Flat32Translate + Flat32Dispatch: false if it trapped (page fault). */
     bool flat32Dispatch(uint32_t addr32);
 

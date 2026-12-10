@@ -92,8 +92,8 @@ void Mega65IoStub::typeKey(int keyNum) {
 void Mega65IoStub::tick(uint64_t phiCycles) {
     // phi cycles to 40.5 MHz CPU clocks, keeping the remainder
     m_clockAcc += phiCycles * CPU_CLOCK_HZ;
-    uint64_t clocks = m_clockAcc / PHI_HZ;
-    m_clockAcc %= PHI_HZ;
+    uint64_t clocks = m_clockAcc / m_phiHz;
+    m_clockAcc %= m_phiHz;
     m_debounce = clocks >= m_debounce ? 0 : m_debounce - clocks;
 
     // Nothing repeats: skip whole scans (the position still advances)
