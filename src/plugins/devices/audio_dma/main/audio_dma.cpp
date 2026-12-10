@@ -310,6 +310,21 @@ uint64_t AudioDmaDevice::clocksToDue(const Channel& c) const {
 }
 
 void AudioDmaDevice::advance(uint64_t clocks) {
+    // Idle (no channel enabled, no fetch waiting): only the output runs. The
+    // per-clock top check is idempotent then, and the IRQ check needs a
+    // channel enabled.
+    bool idle = !m_fetch.active;
+    for (const auto& c : m_ch) idle = idle && !c.enabled && !c.pending;
+    if (idle) {
+        m_sampleClock -= (double)clocks;
+        while (m_sampleClock <= 0) {
+            m_sampleClock += m_clocksPerSample;
+            const size_t cap = (size_t)m_sampleRate * 2 * 2;
+            m_out.push(0.0f, cap);
+            m_out.push(0.0f, cap);
+        }
+        return;
+    }
     while (clocks > 0) {
         // the next event: a sample due on some channel, or an output sample
         uint64_t step = clocks;

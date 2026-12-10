@@ -441,6 +441,32 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // rtc registration disabled (issue #109: RTC accessed via I2C on real hardware)
     io->registerHandler(ioStub);  // Catch-all for $D600-$D6FF and colour RAM $D800-$DBFF
     io->registerHandler(kbd); // For discovery via IKeyboardMatrix interface
+    // What each handler can ever claim, so that an access goes only to the
+    // handlers of its page (RAM pages $02-$7F skip the I/O dispatch). The
+    // bank controller's ROMs and character ROM cover $8000-$FFFF; the I/O
+    // stub's colour RAM reaches $DFFF with CRAM2K, the SD card's sector
+    // buffer is mapped at $DE00-$DFFF. Handlers that declare nothing (the
+    // ACIA in the rs232 slot) are offered every page.
+    using R = std::vector<std::pair<uint16_t, uint16_t>>;
+    io->setClaimRanges(bankCtrl,     R{{0x0000, 0x0001}, {0x8000, 0xFFFF}});
+    io->setClaimRanges(keyReg,       R{{0xD02F, 0xD02F}});
+    io->setClaimRanges(dma,          R{{0xD700, 0xD70F}});
+    io->setClaimRanges(audio,        R{{0xD711, 0xD75F}});
+    io->setClaimRanges(math,         R{{0xD700, 0xD7FF}});
+    io->setClaimRanges(serial,       R{{0xD6C0, 0xD6CF}});
+    io->setClaimRanges(vic4,         R{{0xD000, 0xD3FF}});
+    io->setClaimRanges(sidPair,      R{{0xD400, 0xD43F}});
+    io->setClaimRanges(cia1,         R{{0xDC00, 0xDC0F}});
+    io->setClaimRanges(cia2,         R{{0xDD00, 0xDD0F}});
+    io->setClaimRanges(exitTrap,     R{{0xD6CF, 0xD6CF}});
+    io->setClaimRanges(sdcard,       R{{0xD680, 0xD6FF}, {0xDE00, 0xDFFF}});
+    io->setClaimRanges(fdc,          R{{0xD080, 0xD09F}});
+    io->setClaimRanges(bufferedUart, R{{0xD0E0, 0xD0EF}});
+    io->setClaimRanges(ioStub,       R{{0xD600, 0xD6FF}, {0xD800, 0xDFFF}});
+    io->setClaimRanges(kbd,          R{});
+    // Handlers with nothing to do on a tick: not called every instruction
+    for (IOHandler* h : std::initializer_list<IOHandler*>{ bankCtrl, keyReg, serial, exitTrap, sdcard })
+        io->setUnticked(h);
     dma->setIoRegistry(io);  // DMA needs I/O dispatch for bank byte bit 7
     desc->ioRegistry = io;
 
@@ -735,6 +761,8 @@ MachineDescriptor* Mega65MachineFactory::create() {
         // Wire hypervisor registers ($D640-$D67F)
         auto* hyperRegs = new HypervisorRegs(cpu45);
         io->registerHandler(hyperRegs);
+        io->setClaimRanges(hyperRegs, {{0xD640, 0xD67F}});
+        io->setUnticked(hyperRegs);
         desc->deleters.push_back([hyperRegs, physBus, cpu45]() {
             physBus->setWriteProtect(1, 0, nullptr);
             cpu45->setInterruptDefer(nullptr);
@@ -856,7 +884,8 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // gs4510.vhdl: the background fetches run only with the CPU at 40 MHz
     audio->setFullSpeed([halfRatio]() { return halfRatio() == 81; });
     audio->setIrq([cpu45]() { cpu45->raiseInternalIrq(); });
-    for (IOHandler* h : std::initializer_list<IOHandler*>{ vic4, sidPair, cia1, cia2, kbd, ioStub, bufferedUart })
+    // (the F011's tick only checks whether an image is due to be written back)
+    for (IOHandler* h : std::initializer_list<IOHandler*>{ vic4, sidPair, cia1, cia2, kbd, ioStub, bufferedUart, fdc })
         io->setDeviceClocked(h);
 
     desc->getWarp = [speed]() { return speed->warp; };

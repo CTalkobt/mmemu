@@ -3,6 +3,8 @@
 #include <string>
 
 #include <vector>
+#include <map>
+#include <utility>
 #include <cstdint>
 #include "io_handler.h"
 
@@ -95,6 +97,18 @@ public:
     void clear();
 
     /**
+     * Declare the 16-bit addresses `handler` can ever claim (inclusive
+     * ranges; empty: none). Once any handler has declared, an access below
+     * $10000 is offered only to the handlers that may claim its 256-byte
+     * page, in the usual priority order; handlers that declare nothing are
+     * offered every page. Addresses at or above $10000 go to all handlers.
+     */
+    void setClaimRanges(IOHandler* handler, std::vector<std::pair<uint16_t, uint16_t>> ranges);
+
+    /** A handler whose tick() does nothing: tickAll() skips it. */
+    void setUnticked(IOHandler* handler);
+
+    /**
      * Return the lowest address that any registered handler claims.
      * Returns UINT32_MAX if no handlers are registered or all have base address 0.
      */
@@ -104,7 +118,16 @@ private:
     void rebuildDeviceClockFlags();
 
     std::vector<IOHandler*> m_handlers;
+    std::map<IOHandler*, std::vector<std::pair<uint16_t, uint16_t>>> m_claims;
+    std::vector<std::vector<IOHandler*>> m_pages;   // 256 pages, empty if no claims declared
+    void rebuildPages();
+    const std::vector<IOHandler*>& handlersFor(uint32_t addr) const {
+        return (!m_pages.empty() && addr < 0x10000) ? m_pages[addr >> 8] : m_handlers;
+    }
     std::vector<IOHandler*> m_deviceClocked;   // handlers on the device clock
     std::vector<uint8_t>    m_isDeviceClocked; // parallel to m_handlers
+    std::vector<IOHandler*> m_unticked;
+    std::vector<IOHandler*> m_ticked;          // m_handlers less m_unticked
+    std::vector<uint8_t>    m_tickedIsDevice;  // parallel to m_ticked
     std::vector<IOHandler*> m_ownedHandlers;
 };
