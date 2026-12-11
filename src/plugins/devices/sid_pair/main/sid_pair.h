@@ -32,6 +32,8 @@ public:
     void setClockHz(uint32_t hz) override;
     void setSampleRate(int hz);
     void setPan(float sid1Right, float sid2Right);
+    /** Both SIDs' tick batching (SID6581::setTickBatch). */
+    void setTickBatch(uint32_t cycles) { m_sid1.setTickBatch(cycles); m_sid2.setTickBatch(cycles); }
     /** Stereo frames (L, R, -1..1) to add to the output: pull(buffer, frames)
      *  returns how many it gave. */
     void setPcmSource(std::function<int(float*, int)> pull) { m_pcm = std::move(pull); }

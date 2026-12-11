@@ -46,7 +46,11 @@ public:
     /** Device-clocked: `phiCycles` of the ~1 MHz phi clock. */
     void tick(uint64_t phiCycles) override;
     /** The phi clock tick() counts: 984375 Hz in PAL, 1022727 in NTSC. */
-    void setClockHz(uint32_t hz) override { if (hz) { m_phiHz = hz; m_clockAcc = 0; } }
+    void setClockHz(uint32_t hz) override {
+        if (!hz) return;
+        m_phiHz = hz; m_clockAcc = 0;
+        m_clocksPerPhi = CPU_CLOCK_HZ / hz; m_clocksPerPhiRem = CPU_CLOCK_HZ % hz;
+    }
 
     static constexpr uint64_t CPU_CLOCK_HZ = 40500000;
     bool attachSerial(const std::string& spec) override;
@@ -59,6 +63,8 @@ public:
 private:
     uint64_t m_phiHz = 984375;
     uint64_t m_clockAcc = 0;   // phi cycles * CPU_CLOCK_HZ, remainder below m_phiHz
+    uint64_t m_clocksPerPhi = CPU_CLOCK_HZ / 984375;      // CPU_CLOCK_HZ / m_phiHz
+    uint64_t m_clocksPerPhiRem = CPU_CLOCK_HZ % 984375;   // and its remainder
     struct Uart {
         uint8_t  rx[256] = {};
         uint8_t  tx[256] = {};
@@ -87,4 +93,7 @@ private:
     Uart    m_uart[NUM_UARTS];
     uint8_t m_selected = 0;      // 0-15
     uint8_t m_control = 0;       // $D0E0 bits 7-4
+    /** Something may need the tick: a byte waiting or being sent, or a far
+     *  end. Set by any write or wiring, cleared by a tick that finds none. */
+    bool    m_active = true;
 };

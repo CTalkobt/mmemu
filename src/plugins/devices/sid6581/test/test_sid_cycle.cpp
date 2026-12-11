@@ -207,3 +207,34 @@ TEST_CASE(sid_bus_value_fades) {
     sid.ioPeek(nullptr, 0xD400, &v);
     ASSERT_EQ(v, (uint8_t)0x00);
 }
+
+// Tick batching (the MEGA65's): tick() collects cycles and a register access
+// catches up first, so reads, writes and the output are those of a SID
+// ticked as it goes
+TEST_CASE(sid_cycle_tick_batching_matches) {
+    Sid a, b;
+    b.sid.setTickBatch(64);
+    for (Sid* s : {&a, &b}) {
+        s->voice(0, 0x1234, 0x22, 0xA4, 0x41, 0x600);
+        s->voice(2, 0x3000, 0x00, 0xF0, 0x21);
+        s->w(SID6581::FC_HI, 0x40); s->w(SID6581::RES_FILT, 0xA1); s->w(SID6581::MODE_VOL, 0x1F);
+    }
+    for (int i = 0; i < 20000; ++i) {
+        const uint64_t n = 1 + (i % 3);
+        a.sid.tick(n);
+        b.sid.tick(n);
+        if (i % 997 == 0) {
+            ASSERT_EQ((int)a.r(SID6581::OSC3), (int)b.r(SID6581::OSC3));
+            ASSERT_EQ((int)a.r(SID6581::ENV3), (int)b.r(SID6581::ENV3));
+        }
+        if (i == 5000) { a.w(4, 0x40); b.w(4, 0x40); }               // gate off
+        if (i == 9001) { a.w(18, 0x81); b.w(18, 0x81); }             // voice 3 noise
+        if (i == 12345) { a.w(SID6581::MODE_VOL, 0x07); b.w(SID6581::MODE_VOL, 0x07); }
+    }
+    b.sid.flush();
+    std::vector<float> sa(8192), sb(8192);
+    const int na = a.sid.pullSamples(sa.data(), 8192), nb = b.sid.pullSamples(sb.data(), 8192);
+    ASSERT(na > 500);
+    ASSERT_EQ(na, nb);
+    for (int i = 0; i < na; ++i) ASSERT(std::fabs(sa[i] - sb[i]) < 1e-5f);
+}

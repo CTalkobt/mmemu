@@ -41,6 +41,7 @@ void Mega65MathDevice::reset() {
     m_divRunning = false;
     m_divDoneAt = 0;
     m_divResult = 0;
+    m_cycleSeen = m_cycleSrc ? *m_cycleSrc : 0;
     advanceRng();
     updateCycleCounters();
 }
@@ -66,6 +67,13 @@ void Mega65MathDevice::updateCycleCounters() {
     m_regs[OFF_FRMECY + 1] = (m_frameCounter >> 8) & 0xFF;
     m_regs[OFF_FRMECY + 2] = (m_frameCounter >> 16) & 0xFF;
     m_regs[OFF_FRMECY + 3] = (m_frameCounter >> 24) & 0xFF;
+}
+
+void Mega65MathDevice::syncCycleCounters() {
+    if (!m_cycleSrc) return;
+    const uint64_t now = *m_cycleSrc;
+    tick(now - m_cycleSeen);
+    m_cycleSeen = now;
 }
 
 void Mega65MathDevice::tick(uint64_t cycles) {
@@ -181,6 +189,7 @@ bool Mega65MathDevice::ioPeek(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
     uint32_t off = addr - m_base;
     if (off >= 256 || off <= 0x0F || isAudioDma(off)) return false;
     if (off >= OFF_DIVOUT && off < OFF_DIVOUT + 8) settleDivide();
+    if (off >= OFF_PHICYC && off < OFF_FRMECY + 4) syncCycleCounters();
     *val = m_regs[off];
     return true;
 }
@@ -192,6 +201,7 @@ bool Mega65MathDevice::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
     if (off <= 0x0F) return false; // $D700-$D70F reserved for F018B DMA
     if (isAudioDma(off)) return false;
     if (off >= OFF_DIVOUT && off < OFF_DIVOUT + 8) settleDivide();
+    if (off >= OFF_PHICYC && off < OFF_FRMECY + 4) syncCycleCounters();
     if (off == OFF_RNDREG) {
         *val = m_regs[OFF_RNDREG];
         advanceRng(); // next read gets a new value

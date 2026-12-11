@@ -239,3 +239,46 @@ TEST_CASE(audio_dma_output) {
     ASSERT(n >= 9);
     ASSERT(buf[2 * (n - 1)] > 0.49f && buf[2 * (n - 1)] < 0.51f);
 }
+
+// With a clock source, the machine syncs the device only when nextEvent()
+// is due (idle, a millisecond at a time) and register accesses catch it up
+// first: the same registers, IRQs and output as ticking it every
+// instruction from a clock function
+TEST_CASE(audio_dma_clock_source_matches_ticking) {
+    Fixture a, b;
+    uint64_t clk = 0;
+    a.a.setClock([&clk]() { return clk; });
+    b.a.setClockSource(&clk);
+    for (uint32_t i = 0; i < 0x300; i++) a.bus.write8(0x0F00 + i, (uint8_t)(i * 7));
+    for (uint32_t i = 0; i < 0x300; i++) b.bus.write8(0x0F00 + i, (uint8_t)(i * 7));
+    auto run = [&](uint64_t clocks) {
+        for (uint64_t done = 0; done < clocks;) {
+            const uint64_t k = 1 + (done % 5);      // instructions of 1-5 clocks
+            clk += k; done += k;
+            a.a.tick(0);
+            if (clk >= b.a.nextEvent()) b.a.sync();
+        }
+    };
+    auto both = [&](auto fn) { fn(a); fn(b); };
+    run(100000);                                 // idle
+    both([](Fixture& f) {
+        f.wr(0xD711, 0x80);
+        f.setup(0, 0x0F00, 0x1180, 0x080000);
+        f.wr(0xD714, 0x01);                      // IRQ at $1000
+        f.wr(0xD713, 0x08);                      // channel 0's enable
+        f.wr(0xD720, 0x82);
+    });
+    run(300000);
+    ASSERT_EQ(a.addr(0), b.addr(0));
+    ASSERT_EQ((int)a.rd(0xD713), (int)b.rd(0xD713));
+    ASSERT(a.irqs > 0);
+    ASSERT_EQ(a.irqs, b.irqs);
+    both([](Fixture& f) { f.wr(0xD720, 0x00); });
+    run(100000);                                 // idle again
+    b.a.sync();
+    std::vector<float> sa(8192), sb(8192);
+    const int na = a.a.pullStereo(sa.data(), 4096), nb = b.a.pullStereo(sb.data(), 4096);
+    ASSERT(na > 500);                             // 500k clocks: ~544 samples
+    ASSERT_EQ(na, nb);
+    for (int i = 0; i < 2 * na; i++) ASSERT_EQ(sa[i], sb[i]);
+}

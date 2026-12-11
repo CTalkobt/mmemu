@@ -354,7 +354,9 @@ int MOS45GS02::step() {
     // defer window neither is latched. An NMI edge stays pending until taken;
     // nothing is taken in the hypervisor (InstructionFetch), so an NMI that
     // arrives there waits for the exit ($D67D bit 7 shows it).
-    const bool deferred = m_interruptsDeferred && m_interruptsDeferred();
+    // (asked only when something could be latched: it is used for nothing else)
+    const bool wanted = m_internalIrq || m_state.irqLine || (m_state.nmiLine && !m_state.nmiPrev);
+    const bool deferred = wanted && m_interruptsDeferred && m_interruptsDeferred();
     bool irqPending = false;
     if (!m_state.mapInterruptInhibit) {
         if (m_state.nmiLine && !m_state.nmiPrev && !deferred) m_nmiPending = true;

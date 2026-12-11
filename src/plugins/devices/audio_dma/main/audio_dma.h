@@ -56,6 +56,15 @@ public:
     /** The machine's clock in 40.5 MHz cycles; without it, tick() counts
      *  its cycles as clocks. */
     void setClock(std::function<uint64_t()> now) { m_now = std::move(now); }
+    /** The machine's 40.5 MHz clock count, read directly: with it the
+     *  machine calls sync() when nextEvent() is due instead of tick(), and
+     *  register accesses catch up first. */
+    void setClockSource(const uint64_t* clocks) { m_clockSrc = clocks; }
+    /** The clock by which sync() must run: now while a channel plays or a
+     *  fetch waits; while idle, a while ahead (the output only gets zeros). */
+    uint64_t nextEvent() const { return m_nextEvent; }
+    /** Catch up to the clock now. */
+    void sync();
     /** Whether the CPU runs at 40 MHz now; without it, always. */
     void setFullSpeed(std::function<bool()> full) { m_fullSpeed = std::move(full); }
     /** Raises the CPU's internal IRQ (a channel reached its IRQ address). */
@@ -112,6 +121,9 @@ private:
     uint64_t clocksToDue(const Channel& c) const;
     void     mix(int32_t& l, int32_t& r) const;
     void     readReg(uint32_t off, uint8_t* val) const;
+    bool     writeReg(IBus* bus, uint32_t off, uint8_t val);
+    bool     idle() const;
+    uint64_t now() const { return m_clockSrc ? *m_clockSrc : m_now ? m_now() : 0; }
 
     uint32_t    m_base;
     std::string m_name{"Audio DMA"};
@@ -119,6 +131,8 @@ private:
     std::function<uint64_t()> m_now;
     std::function<bool()>     m_fullSpeed;
     std::function<void()>     m_irq;
+    const uint64_t* m_clockSrc = nullptr;
+    uint64_t    m_nextEvent = 0;
     uint64_t    m_lastClock = 0;
     bool        m_clockSeen = false;
 

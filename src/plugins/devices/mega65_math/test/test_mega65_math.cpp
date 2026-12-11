@@ -179,3 +179,21 @@ TEST_CASE(mega65_math_name_and_base) {
     dev.setBaseAddr(0xDF00);
     ASSERT_EQ(dev.baseAddr(), (uint32_t)0xDF00);
 }
+
+// With a cycle source the counters ($D7F2-$D7F9) are taken when read, as
+// ticking the device by the same cycles gives them; a reset starts them at 0
+TEST_CASE(mega65_math_cycle_source_counters) {
+    Mega65MathDevice ticked(0xD700), lazy(0xD700);
+    uint64_t cycles = 1000;
+    lazy.setCycleSource(&cycles);
+    ticked.tick(123456); cycles += 123456;
+    ASSERT_EQ(read32(lazy, 0xD7F2), read32(ticked, 0xD7F2));
+    ASSERT_EQ(read32(lazy, 0xD7F6), read32(ticked, 0xD7F6));
+    ASSERT_EQ(read32(lazy, 0xD7F2), 123456u);
+    lazy.reset(); ticked.reset();
+    ticked.tick(77); cycles += 77;
+    ASSERT_EQ(read32(lazy, 0xD7F2), 77u);
+    uint8_t v = 0;
+    lazy.ioPeek(nullptr, 0xD7F2, &v);
+    ASSERT_EQ((int)v, 77);
+}

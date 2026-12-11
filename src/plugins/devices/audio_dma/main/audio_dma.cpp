@@ -57,6 +57,7 @@ void AudioDmaDevice::reset() {
     }
     m_fetch = Fetch{};
     m_clockSeen = false;
+    m_nextEvent = 0;
     m_sampleClock = 0;
     m_out.clear();
     for (int i = 0; i < 4; i++) checkTop(i);
@@ -126,6 +127,7 @@ bool AudioDmaDevice::ioRead(IBus*, uint32_t addr, uint8_t* val) {
     const uint32_t off = addr - m_base;
     // $D710 is the CPU's; $D760- the math unit's
     if (off == 0 || off >= 0x50) return false;
+    if (m_clockSrc) sync();
     settle();
     readReg(off, val);
     return true;
@@ -134,6 +136,8 @@ bool AudioDmaDevice::ioRead(IBus*, uint32_t addr, uint8_t* val) {
 bool AudioDmaDevice::ioPeek(IBus*, uint32_t addr, uint8_t* val) {
     const uint32_t off = addr - m_base;
     if (off == 0 || off >= 0x50) return false;
+    // (while idle the catching up only adds silence to the output)
+    if (m_clockSrc) sync();
     readReg(off, val);
     return true;
 }
@@ -141,6 +145,14 @@ bool AudioDmaDevice::ioPeek(IBus*, uint32_t addr, uint8_t* val) {
 bool AudioDmaDevice::ioWrite(IBus* bus, uint32_t addr, uint8_t val) {
     const uint32_t off = addr - m_base;
     if (off == 0 || off >= 0x50) return false;
+    if (m_clockSrc) sync();
+    const bool claimed = writeReg(bus, off, val);
+    // a write may start a channel: then sync() runs every tick
+    if (m_clockSrc && !idle()) m_nextEvent = m_lastClock;
+    return claimed;
+}
+
+bool AudioDmaDevice::writeReg(IBus* bus, uint32_t off, uint8_t val) {
     if (!m_bus) m_bus = bus;
     settle();
     switch (off) {
@@ -309,13 +321,18 @@ uint64_t AudioDmaDevice::clocksToDue(const Channel& c) const {
     return k + 1;
 }
 
+bool AudioDmaDevice::idle() const {
+    if (m_fetch.active) return false;
+    for (const auto& c : m_ch)
+        if (c.enabled || c.pending) return false;
+    return true;
+}
+
 void AudioDmaDevice::advance(uint64_t clocks) {
     // Idle (no channel enabled, no fetch waiting): only the output runs. The
     // per-clock top check is idempotent then, and the IRQ check needs a
     // channel enabled.
-    bool idle = !m_fetch.active;
-    for (const auto& c : m_ch) idle = idle && !c.enabled && !c.pending;
-    if (idle) {
+    if (idle()) {
         m_sampleClock -= (double)clocks;
         while (m_sampleClock <= 0) {
             m_sampleClock += m_clocksPerSample;
@@ -364,7 +381,19 @@ void AudioDmaDevice::advance(uint64_t clocks) {
     }
 }
 
+void AudioDmaDevice::sync() {
+    const uint64_t t = now();
+    const uint64_t clocks = m_clockSeen ? t - m_lastClock : 0;
+    m_lastClock = t;
+    m_clockSeen = true;
+    if (clocks) advance(clocks);
+    // Idle, nothing changes but the output's zeros: catch up a millisecond
+    // at a time (a register access catches up first)
+    m_nextEvent = idle() ? t + (uint64_t)CLOCK_HZ / 1000 : t;
+}
+
 void AudioDmaDevice::tick(uint64_t cycles) {
+    if (m_clockSrc) { if (now() >= m_nextEvent) sync(); return; }
     uint64_t clocks = cycles;
     if (m_now) {
         const uint64_t now = m_now();

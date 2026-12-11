@@ -142,5 +142,6 @@ private:
     std::vector<IOHandler*> m_unticked;
     std::vector<IOHandler*> m_ticked;          // m_handlers less m_unticked
     std::vector<uint8_t>    m_tickedIsDevice;  // parallel to m_ticked
+    std::vector<IOHandler*> m_tickedCpu;       // m_ticked's CPU-clocked handlers, in order
     std::vector<IOHandler*> m_ownedHandlers;
 };

@@ -52,6 +52,9 @@ public:
 
     /** The machine's clock in 40.5 MHz cycles, which times the divider. */
     void setClock(std::function<uint64_t()> now) { m_now = std::move(now); }
+    /** The machine's count of CPU cycles: the cycle counters follow it when
+     *  read, and the device needs no tick. */
+    void setCycleSource(const uint64_t* cycles) { m_cycleSrc = cycles; m_cycleSeen = cycles ? *cycles : 0; }
     /** $D70F bit 7: a divide is in progress. */
     bool divBusy();
 
@@ -70,6 +73,7 @@ private:
     void settleDivide();
     void advanceRng();
     void updateCycleCounters();
+    void syncCycleCounters();
 
     uint32_t m_base;
     std::string m_name{"MEGA65 Math"};
@@ -78,6 +82,8 @@ private:
     uint32_t m_phiCounter;      // Total PHI cycles ($D7F2-$D7F5)
     uint32_t m_frameCounter;    // Frame cycle counter ($D7F6-$D7F9)
     std::function<uint64_t()> m_now;
+    const uint64_t* m_cycleSrc = nullptr;
+    uint64_t m_cycleSeen = 0;   // *m_cycleSrc as the counters last took it
     bool     m_divRunning = false;
     uint64_t m_divDoneAt = 0;   // clock the running divide outputs at
     uint64_t m_divResult = 0;   // its quotient
