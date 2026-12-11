@@ -49,7 +49,16 @@ public:
     void setMapMmu(MapMmu* mmu) { m_mapMmu = mmu; }
 
     /** Set full C65 ROM (128KB) for $D030 ROM banking. */
-    void setFullRom(const uint8_t* data, uint32_t size) { m_fullRom = data; m_fullRomSize = size; }
+    void setFullRom(const uint8_t* data, uint32_t size) { m_fullRom = data; m_fullRomSize = size; updateOverlays(); }
+
+    /**
+     * What ioRead() does for the whole page ($00-$FF) in the present state:
+     * 0 it claims none of it (but $0000/$0001, which callers handle apart),
+     * 1 it serves all 256 bytes from `*rom`, -1 anything else.
+     */
+    int pageSource(int page, const uint8_t** rom) const;
+    /** Called when anything pageSource() depends on here changes ($00, $01, the ROMs, reset). */
+    void setOnChange(std::function<void()> fn) { m_onChange = std::move(fn); }
 
     /** Set callback to query VIC-III $D030 register for C65 ROM banking. */
     void setD030Query(std::function<uint8_t()> fn) { m_d030Query = std::move(fn); }
@@ -98,6 +107,7 @@ private:
 
     std::function<uint8_t()> m_d030Query;
     std::function<bool()>    m_hyperQuery;
+    std::function<void()>    m_onChange;
     uint8_t d030() const { return m_d030Query ? m_d030Query() : 0; }
     bool inHypervisor() const { return m_hyperQuery ? m_hyperQuery() : false; }
 };

@@ -7,6 +7,22 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: faster at 40.5 MHz
+
+- The cursor blinked slowly at 40.5 MHz because mmsim ran well below real
+  time there. Its host cost per emulated second is now about half what it
+  was.
+- **I/O dispatch** looks up each page's handlers from the ranges they claim,
+  instead of asking every handler, and devices with nothing to do in
+  `tick()` are no longer ticked.
+- **The audio DMA** does only its sample countdown while no channel is
+  playing.
+- **Reads** of RAM and ROM go through a page table in the MAP MMU, which the
+  45GS02 reads directly. The table is cleared whenever something changes
+  what a page shows: the CPU port, `$D030`, `$D02F`, MAP, the hypervisor,
+  the I/O handlers or the memory layout. While a debugger watches the bus,
+  reads take the slow path.
+
 ### MEGA65: the audio DMA, the 6502 personality, DIVBUSY and NTSC's phi clock, from the VHDL
 
 - **The audio DMA** is rewritten from `gs4510.vhdl`, and can be heard.

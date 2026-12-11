@@ -38,7 +38,43 @@ bool C64BankController::isBlockMapped(int block) const {
     return m_mapMmu->getMapState().enables & (1 << block);
 }
 
+int C64BankController::pageSource(int page, const uint8_t** rom) const {
+    const uint32_t addr = (uint32_t)page << 8;
+    // a whole page of ROM at `off`, or "can't say" if the ROM is too short
+    auto from = [&](const uint8_t* data, uint32_t size, uint32_t off) {
+        if (!data || off + 0x100 > size) return -1;
+        *rom = data + off;
+        return 1;
+    };
+    if (addr < 0x8000) return 0;
+    if (addr >= 0xD000 && addr <= 0xDFFF) return -1;      // character ROM / I/O
+    if (inHypervisor() && addr < 0xE000) return 0;
+    const uint8_t d030val = d030();
+    if (addr <= 0x9FFF) {
+        if (isBlockMapped(4) || !(d030val & 0x08)) return 0;
+        if (!m_fullRom) return 0;
+        return from(m_fullRom, m_fullRomSize, addr);
+    }
+    if (addr <= 0xBFFF) {
+        if (isBlockMapped(5) || !((d030val & 0x10) || (hiram() && loram()))) return 0;
+        if (m_fullRom) return from(m_fullRom, m_fullRomSize, addr);
+        if (m_basicRom) return from(m_basicRom, m_basicSize, addr - 0xA000);
+        return 0;
+    }
+    if (addr <= 0xCFFF) {
+        if (isBlockMapped(6) || !(d030val & 0x20)) return 0;
+        if (!m_fullRom) return 0;
+        return from(m_fullRom, m_fullRomSize, addr);
+    }
+    // $E000-$FFFF
+    if (isBlockMapped(7) || !((d030val & 0x80) || hiram())) return 0;
+    if (m_fullRom) return from(m_fullRom, m_fullRomSize, addr);
+    if (m_kernalRom) return from(m_kernalRom, m_kernalSize, addr - 0xE000);
+    return 0;
+}
+
 void C64BankController::updateOverlays() {
+    if (m_onChange) m_onChange();
     // BASIC ROM overlay handled via ioRead() — see above.
 
     // KERNAL and BASIC ROM overlays are now handled via ioRead() interception,

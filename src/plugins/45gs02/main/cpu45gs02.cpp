@@ -59,6 +59,7 @@ void MOS45GS02::reset() {
         // Without this, a second reset saves the hypervisor's own context
         // (PC=$8100) as the program state and HYPPO "returns" into itself.
         m_state.hypervisor = false;
+        invalidateFastPages();
         if (m_mapMmu) m_mapMmu->clearMapState();
         if (m_bus) m_state.pc = read8(0xFFFC) | ((uint16_t)read8(0xFFFD) << 8);
         if (m_hyperRam) memcpy(m_hyperRam, m_hyperRom, m_hyperRomSize);
@@ -104,6 +105,7 @@ void MOS45GS02::enterHypervisor(uint16_t trapAddr) {
 
     // Enter hypervisor mode (gs4510.vhdl TrapToHypervisor)
     m_state.hypervisor = true;
+    invalidateFastPages();
     m_state.p |= FLAG_I | FLAG_E;  // Interrupts disabled, 8-bit stack
     m_state.p &= ~FLAG_D;          // Never leave decimal mode set in the hypervisor
     m_state.pc = trapAddr;
@@ -152,6 +154,7 @@ void MOS45GS02::exitHypervisor() {
 
     // Exit hypervisor mode
     m_state.hypervisor = false;
+    invalidateFastPages();
 }
 
 const RegDescriptor* MOS45GS02::regDescriptor(int idx) const { return (idx >= 0 && idx < 9) ? &s_regDescriptors[idx] : nullptr; }
@@ -216,6 +219,10 @@ uint8_t MOS45GS02::read8(uint16_t addr) {
     if (m_state.hypervisor && m_hyperRam && addr >= 0x8000 && addr <= 0xBFFF) {
         uint16_t off = addr - 0x8000;
         return (off < m_hyperRomSize) ? m_hyperRam[off] : 0xFF;
+    }
+    if (m_fastPages && addr > 1 && !m_bus->getObserver() &&
+        !(m_fastPhysBus && m_fastPhysBus->getObserver())) {
+        if (const uint8_t* p = m_fastPages[addr >> 8]) return p[addr & 0xFF];
     }
     return m_bus ? m_bus->read8(translate(addr)) : 0xFF;
 }
@@ -2040,7 +2047,7 @@ int MOS45GS02::disassembleEntry(IBus* bus, uint32_t addr, void* entryOut) {
 }
 
 void MOS45GS02::saveState(uint8_t* buf) const { memcpy(buf, &m_state, sizeof(m_state)); }
-void MOS45GS02::loadState(const uint8_t* buf) { memcpy(&m_state, buf, sizeof(m_state)); }
+void MOS45GS02::loadState(const uint8_t* buf) { memcpy(&m_state, buf, sizeof(m_state)); invalidateFastPages(); }
 int MOS45GS02::isCallAt(IBus* bus, uint32_t addr) { uint8_t op = bus->peek8(addr); return (op == 0x20 || op == 0x22 || op == 0x23) ? 3 : 0; }
 bool MOS45GS02::isReturnAt(IBus* bus, uint32_t addr) { uint8_t op = bus->peek8(addr); return op == 0x60 || op == 0x40 || op == 0x62; }
 bool MOS45GS02::isProgramEnd(IBus* bus) {

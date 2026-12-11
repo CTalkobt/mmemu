@@ -51,6 +51,16 @@ public:
     void clearWriteLog() override { m_writeLog.clear(); }
 
     void addRegion(uint32_t base, uint32_t size, const uint8_t* data, bool writable = false);
+
+    /**
+     * The 256 bytes at the page holding `addr` as one array, if they are all
+     * read from one place (a region, or an allocated page): what peek8Raw()
+     * would return for each. nullptr otherwise (e.g. unallocated). The
+     * pointer stays valid until the layout listener is called.
+     */
+    const uint8_t* directPage(uint32_t addr) const;
+    /** Called whenever pages are freed or regions change (reset, loadState, overlays). */
+    void setLayoutListener(std::function<void()> fn) { m_layoutListener = std::move(fn); }
     void addRomOverlay   (uint32_t base, uint32_t size, const uint8_t* data) override;
     void removeRomOverlay(uint32_t base) override;
 
@@ -69,6 +79,8 @@ private:
     BusConfig   m_config;
     uint32_t    m_addrMask;
     uint32_t    m_pageBits;  // log2(page size) = 12 (4 KB)
+    std::function<void()> m_layoutListener;
+    void layoutChanged() { if (m_layoutListener) m_layoutListener(); }
 
     uint32_t    m_wpLo = 1, m_wpHi = 0;  // write-protected range (empty)
     std::function<bool()> m_wpActive;

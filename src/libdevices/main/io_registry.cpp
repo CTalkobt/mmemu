@@ -17,11 +17,53 @@ void IORegistry::setDeviceClocked(IOHandler* handler, bool deviceClocked) {
     rebuildDeviceClockFlags();
 }
 
+void IORegistry::setClaimRanges(IOHandler* handler, std::vector<std::pair<uint16_t, uint16_t>> ranges) {
+    m_claims[handler] = std::move(ranges);
+    rebuildPages();
+}
+
+void IORegistry::addWriteWatch(uint16_t addr, std::function<void()> fn) {
+    m_writeWatches.push_back({addr, std::move(fn)});
+    m_watchPage[addr >> 8] = 1;
+}
+
+void IORegistry::rebuildPages() {
+    m_pages.clear();
+    if (m_onChange) m_onChange();
+    if (m_claims.empty()) return;
+    m_pages.assign(256, {});
+    for (int page = 0; page < 256; page++) {
+        const uint32_t lo = (uint32_t)page << 8, hi = lo | 0xFF;
+        for (auto* h : m_handlers) {
+            auto it = m_claims.find(h);
+            bool offer = it == m_claims.end();
+            if (!offer)
+                for (const auto& r : it->second)
+                    if (r.first <= hi && r.second >= lo) { offer = true; break; }
+            if (offer) m_pages[page].push_back(h);
+        }
+    }
+}
+
+void IORegistry::setUnticked(IOHandler* handler) {
+    if (std::find(m_unticked.begin(), m_unticked.end(), handler) == m_unticked.end())
+        m_unticked.push_back(handler);
+    rebuildDeviceClockFlags();
+}
+
 void IORegistry::rebuildDeviceClockFlags() {
+    rebuildPages();
     m_isDeviceClocked.assign(m_handlers.size(), 0);
     for (size_t i = 0; i < m_handlers.size(); ++i)
         if (std::find(m_deviceClocked.begin(), m_deviceClocked.end(), m_handlers[i]) != m_deviceClocked.end())
             m_isDeviceClocked[i] = 1;
+    m_ticked.clear();
+    m_tickedIsDevice.clear();
+    for (size_t i = 0; i < m_handlers.size(); ++i) {
+        if (std::find(m_unticked.begin(), m_unticked.end(), m_handlers[i]) != m_unticked.end()) continue;
+        m_ticked.push_back(m_handlers[i]);
+        m_tickedIsDevice.push_back(m_isDeviceClocked[i]);
+    }
 }
 
 bool IORegistry::unregisterHandler(IOHandler* handler) {
@@ -32,6 +74,9 @@ bool IORegistry::unregisterHandler(IOHandler* handler) {
     if (d != m_deviceClocked.end()) m_deviceClocked.erase(d);
     auto o = std::find(m_ownedHandlers.begin(), m_ownedHandlers.end(), handler);
     if (o != m_ownedHandlers.end()) m_ownedHandlers.erase(o);
+    m_claims.erase(handler);
+    auto u = std::find(m_unticked.begin(), m_unticked.end(), handler);
+    if (u != m_unticked.end()) m_unticked.erase(u);
     rebuildDeviceClockFlags();
     return true;
 }
@@ -48,7 +93,7 @@ IORegistry::~IORegistry() {
 }
 
 bool IORegistry::dispatchRead(IBus* bus, uint32_t addr, uint8_t* val) {
-    for (auto* handler : m_handlers) {
+    for (auto* handler : handlersFor(addr)) {
         if (handler->ioRead(bus, addr, val)) {
             return true;
         }
@@ -57,7 +102,7 @@ bool IORegistry::dispatchRead(IBus* bus, uint32_t addr, uint8_t* val) {
 }
 
 bool IORegistry::dispatchPeek(IBus* bus, uint32_t addr, uint8_t* val) {
-    for (auto* handler : m_handlers) {
+    for (auto* handler : handlersFor(addr)) {
         if (handler->ioPeek(bus, addr, val)) {
             return true;
         }
@@ -66,8 +111,11 @@ bool IORegistry::dispatchPeek(IBus* bus, uint32_t addr, uint8_t* val) {
 }
 
 bool IORegistry::dispatchWrite(IBus* bus, uint32_t addr, uint8_t val) {
-    for (auto* handler : m_handlers) {
+    for (auto* handler : handlersFor(addr)) {
         if (handler->ioWrite(bus, addr, val)) {
+            if (addr < 0x10000 && m_watchPage[addr >> 8])
+                for (auto& w : m_writeWatches)
+                    if (w.first == addr) w.second();
             return true;
         }
     }
@@ -75,17 +123,17 @@ bool IORegistry::dispatchWrite(IBus* bus, uint32_t addr, uint8_t val) {
 }
 
 void IORegistry::tickAll(uint64_t cycles) {
-    for (auto* handler : m_handlers) {
+    for (auto* handler : m_ticked) {
         handler->tick(cycles);
     }
 }
 
 void IORegistry::tickAll(uint64_t cpuCycles, uint64_t deviceCycles) {
-    for (size_t i = 0; i < m_handlers.size(); ++i) {
-        if (m_isDeviceClocked[i]) {
-            if (deviceCycles) m_handlers[i]->tick(deviceCycles);
+    for (size_t i = 0; i < m_ticked.size(); ++i) {
+        if (m_tickedIsDevice[i]) {
+            if (deviceCycles) m_ticked[i]->tick(deviceCycles);
         } else {
-            m_handlers[i]->tick(cpuCycles);
+            m_ticked[i]->tick(cpuCycles);
         }
     }
 }
@@ -114,6 +162,13 @@ IOHandler* IORegistry::findHandler(const std::string& name) {
 void IORegistry::clear() {
     m_handlers.clear();
     m_isDeviceClocked.clear();
+    m_claims.clear();
+    m_pages.clear();
+    m_unticked.clear();
+    m_writeWatches.clear();
+    std::fill(std::begin(m_watchPage), std::end(m_watchPage), 0);
+    m_ticked.clear();
+    m_tickedIsDevice.clear();
 }
 
 uint32_t IORegistry::lowestHandlerBase() const {

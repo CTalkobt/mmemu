@@ -56,6 +56,9 @@ public:
     }
 
     // Debug logging control for MAP translations and memory access patterns
+    /** Forget any cached view of the address space (MAP, banking or mode changed). */
+    virtual void invalidateFastPages() {}
+
     virtual void setLogMapTranslations(bool enabled) {}
     virtual void setLogMemoryAccess(bool enabled) {}
     virtual bool isLoggingTranslations() const { return false; }

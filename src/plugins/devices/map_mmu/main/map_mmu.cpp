@@ -52,8 +52,20 @@ uint32_t MapMmu::translate(uint32_t vaddr) const {
     return vaddr;  // Passthrough: physical address = virtual address (C64 mode)
 }
 
+void MapMmu::resolveFastPage(int page) {
+    m_fastResolved[page] = true;
+    m_fastPage[page] = nullptr;
+    if (!m_fastResolver || m_logMemAccess || m_logTranslations) return;
+    const uint32_t base = (uint32_t)page << 8;
+    if (m_hyperRam && base + 0xFF >= m_hyperBase && base < m_hyperBase + m_hyperSize &&
+        m_hyperActive && m_hyperActive())
+        return;
+    m_fastPage[page] = m_fastResolver(page);
+}
+
 uint8_t MapMmu::read8(uint32_t addr) {
     addr &= 0xFFFF;
+    if (!m_fastResolved[addr >> 8]) resolveFastPage((int)(addr >> 8));
 
     // Hypervisor overlay: $8000-$BFFF reads from hypervisor RAM when active
     if (m_hyperRam && addr >= m_hyperBase && addr < m_hyperBase + m_hyperSize &&
@@ -143,6 +155,7 @@ void MapMmu::setIoHooks(std::function<bool(IBus*, uint32_t, uint8_t*)> readFn,
     m_ioRead = std::move(readFn);
     m_ioWrite = std::move(writeFn);
     m_ioPeek = std::move(peekFn);
+    invalidateFastPages();
 }
 
 void MapMmu::setHypervisorOverlay(std::function<bool()> isActive,
@@ -151,6 +164,7 @@ void MapMmu::setHypervisorOverlay(std::function<bool()> isActive,
     m_hyperRam  = ram;
     m_hyperBase = base;
     m_hyperSize = size;
+    invalidateFastPages();
 }
 
 void MapMmu::setMapState(const MapState& state) {
@@ -162,6 +176,7 @@ void MapMmu::setMapState(const MapState& state) {
             if (state.enables & (1 << i)) log->debug("  block {}: offset=${:05X}", i, state.offsets[i]);
     }
     m_mapState = state;
+    invalidateFastPages();
 }
 
 void MapMmu::reset() {
@@ -170,6 +185,7 @@ void MapMmu::reset() {
 
 void MapMmu::clearMapState() {
     std::memset(&m_mapState, 0, sizeof(MapState));
+    invalidateFastPages();
 }
 
 size_t MapMmu::stateSize() const {
@@ -182,4 +198,5 @@ void MapMmu::saveState(uint8_t *buf) const {
 
 void MapMmu::loadState(const uint8_t *buf) {
     std::memcpy(&m_mapState, buf, sizeof(MapState));
+    invalidateFastPages();
 }

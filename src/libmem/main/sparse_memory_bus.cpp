@@ -120,6 +120,7 @@ void SparseMemoryBus::write8(uint32_t addr, uint8_t val) {
 }
 
 void SparseMemoryBus::reset() {
+    layoutChanged();
     clearWriteLog();
     for (auto& [pageAddr, pageData] : m_pages) {
         delete[] pageData;
@@ -180,10 +181,26 @@ void SparseMemoryBus::getWrites(uint32_t *addrs, uint8_t *before,
 
 void SparseMemoryBus::addRegion(uint32_t base, uint32_t size, const uint8_t* data, bool writable) {
     m_regions.push_back({base, size, data, writable});
+    layoutChanged();
+}
+
+const uint8_t* SparseMemoryBus::directPage(uint32_t addr) const {
+    const uint32_t lo = (addr & m_addrMask) & ~0xFFu, hi = lo + 0xFF;
+    // the first region that overlaps the page serves its bytes only if it
+    // holds all of them (regions take priority, in order, byte by byte)
+    for (const auto& r : m_regions) {
+        if (hi < r.base || lo >= r.base + r.size) continue;
+        if (lo >= r.base && hi < r.base + r.size) return r.data + (lo - r.base);
+        return nullptr;
+    }
+    if ((1u << m_pageBits) < 0x100) return nullptr;
+    auto it = m_pages.find(getPageAddr(lo));
+    return it != m_pages.end() ? it->second + getPageOffset(lo) : nullptr;
 }
 
 void SparseMemoryBus::addRomOverlay(uint32_t base, uint32_t size, const uint8_t* data) {
     m_regions.insert(m_regions.begin(), {base, size, data, false});
+    layoutChanged();
 }
 
 void SparseMemoryBus::removeRomOverlay(uint32_t base) {
@@ -191,6 +208,7 @@ void SparseMemoryBus::removeRomOverlay(uint32_t base) {
         return r.base == base;
     });
     m_regions.erase(it, m_regions.end());
+    layoutChanged();
 }
 
 bool SparseMemoryBus::isHaltRequested() {

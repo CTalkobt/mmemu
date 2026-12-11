@@ -1046,3 +1046,63 @@ TEST_CASE(mega65_swiftlink_modem) {
     EXPECT_TRUE(desc->ioRegistry->findHandler("SwiftLink") == nullptr);
     delete desc;
 }
+
+// The MAP unit's fast-read table against the full read path, all through a
+// HYPPO boot (MAP, $01, $D030, the hypervisor and its traps all change)
+// and then at 40.5 MHz at the READY prompt: every cached page must read
+// exactly as the slow path does. Passes trivially without HICKUP.M65.
+TEST_CASE(mega65_fast_reads_match_through_a_boot) {
+    ensureMega65Registered();
+    auto* desc = MachineRegistry::instance().createMachine("mega65");
+    ASSERT(desc != nullptr);
+    if (!desc->warnings.empty()) {
+        printf("  (skipped: %s)\n", desc->warnings[0].c_str());
+        delete desc;
+        return;
+    }
+    if (desc->onReset) desc->onReset(*desc);
+    auto* cpu = static_cast<MOS45GS02*>(desc->cpus[0].cpu);
+    auto* mmu = dynamic_cast<MapMmu*>(cpu->getMapMmu());
+    ASSERT(mmu != nullptr);
+    auto* phys = desc->buses[0].bus;
+    long checks = 0, cached = 0, mismatches = 0;
+    auto check = [&]() {
+        for (int page = 0; page < 256; page++) {
+            const uint8_t* p = mmu->fastPages()[page];
+            if (!p) continue;
+            cached++;
+            for (int i = page ? 0 : 2; i < 256; i++) {
+                const uint16_t a = (uint16_t)((page << 8) | i);
+                if (p[i] != mmu->read8(a)) {
+                    if (mismatches++ < 5)
+                        printf("  mismatch at $%04X: fast $%02X, slow $%02X (pc $%04X)\n",
+                               a, p[i], mmu->read8(a), cpu->pc());
+                }
+            }
+        }
+        checks++;
+    };
+    const uint8_t ready[] = { 0x12, 0x05, 0x01, 0x04, 0x19, 0x2E };
+    bool found = false;
+    for (long s = 0; s < 10000000 && !found; s++) {
+        desc->schedulerStep(*desc);
+        if (s % 2500 == 0) check();
+        if (s % 100000 == 0)
+            for (uint32_t a = 0x0800; a < 0x1000 && !found; a++) {
+                bool m = true;
+                for (int k = 0; k < 6 && m; k++) m = phys->peek8(a + k) == ready[k];
+                found = m;
+            }
+    }
+    ASSERT(found);
+    desc->setWarp(false);
+    desc->setCpuSpeedMHz(40.5);
+    for (long s = 0; s < 2000000; s++) {
+        desc->schedulerStep(*desc);
+        if (s % 2500 == 0) check();
+    }
+    ASSERT(checks > 0);
+    ASSERT(cached > 0);
+    ASSERT_EQ(mismatches, 0L);
+    delete desc;
+}
