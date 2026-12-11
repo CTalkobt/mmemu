@@ -1313,3 +1313,101 @@ TEST_CASE(vic4_frame_pixel_format_matches_vic2) {
         ASSERT(col == 6 ? b > r : r > b);
     }
 }
+
+// --- Line by line (viciv.vhdl's line buffer) ---
+
+namespace {
+// Tick to `cycle` of raster line `line` (the next time it comes round)
+void tickTo(VIC4& vic, int line, int cycle) {
+    while (vic.rasterLine() != line) vic.tick(1);
+    while ((int)vic.rasterCycle() < cycle) vic.tick(1);
+}
+// Run into the next frame, so the one recorded is whole
+void finishFrame(VIC4& vic) {
+    while (vic.rasterLine() == 0) vic.tick(1);
+    while (vic.rasterLine() != 0) vic.tick(1);
+    vic.tick(1);
+}
+constexpr int ROW_OF = VIC4::FIRST_FRAME_LINE;   // raster line of frame row 0
+uint32_t px(const std::vector<uint32_t>& b, int x, int y) { return b[(size_t)y * VIC4::V4_FRAME_W + x]; }
+} // namespace
+
+// A register written during a raster line shows from the next line: the
+// line was already in the line buffer
+TEST_CASE(vic4_line_buffer_register_split) {
+    Vic4Fixture f;
+    f.unlock();
+    f.vic.ioWrite(nullptr, 0xD021, 0x02);
+    finishFrame(f.vic);                          // recording from line 0
+    tickTo(f.vic, 100, 20);
+    f.vic.ioWrite(nullptr, 0xD021, 0x05);
+    finishFrame(f.vic);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H);
+    f.vic.renderFrame(buf.data());
+    const int x = VIC4::V4_DISPLAY_X + 100;
+    ASSERT_EQ(px(buf, x, 60), f.vic.getPaletteRGBA(2));
+    ASSERT_EQ(px(buf, x, 100 - ROW_OF), f.vic.getPaletteRGBA(2));      // the line written in
+    ASSERT_EQ(px(buf, x, 101 - ROW_OF), f.vic.getPaletteRGBA(5));      // the next
+    ASSERT_EQ(px(buf, x, 200), f.vic.getPaletteRGBA(5));
+}
+
+// The border colour goes out pixel by pixel: a $D020 write mid-line changes
+// the right border of that line, not the left
+TEST_CASE(vic4_border_changes_mid_line) {
+    Vic4Fixture f;
+    f.unlock();
+    f.vic.ioWrite(nullptr, 0xD020, 0x01);
+    finishFrame(f.vic);
+    tickTo(f.vic, 100, 30);                      // the beam in the text area
+    f.vic.ioWrite(nullptr, 0xD020, 0x07);
+    finishFrame(f.vic);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H);
+    f.vic.renderFrame(buf.data());
+    const int y = 100 - ROW_OF, right = VIC4::V4_FRAME_W - 1;
+    ASSERT_EQ(px(buf, 0, y - 1), f.vic.getPaletteRGBA(1));
+    ASSERT_EQ(px(buf, right, y - 1), f.vic.getPaletteRGBA(1));
+    ASSERT_EQ(px(buf, 0, y), f.vic.getPaletteRGBA(1));
+    ASSERT_EQ(px(buf, right, y), f.vic.getPaletteRGBA(7));
+    ASSERT_EQ(px(buf, 0, y + 1), f.vic.getPaletteRGBA(7));
+    ASSERT_EQ(px(buf, 0, 0), f.vic.getPaletteRGBA(1));
+    ASSERT_EQ(px(buf, 0, VIC2::FRAME_H - 1), f.vic.getPaletteRGBA(7));
+    // the text area keeps the background
+    f.vic.ioWrite(nullptr, 0xD021, 0x03);   // (drawn from the recorded frame: still the old one)
+    f.vic.renderFrame(buf.data());
+    ASSERT(px(buf, VIC4::V4_DISPLAY_X + 8, y + 1) != f.vic.getPaletteRGBA(7));
+}
+
+// The VIC-II personality (C64 mode) draws from the line buffer too
+TEST_CASE(vic4_line_buffer_locked_split) {
+    Vic4Fixture f, ref;
+    f.vic.ioWrite(nullptr, 0xD021, 0x02);
+    finishFrame(f.vic);
+    tickTo(f.vic, 150, 10);
+    f.vic.ioWrite(nullptr, 0xD021, 0x05);
+    finishFrame(f.vic);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H), before(buf.size()), after(buf.size());
+    f.vic.renderFrame(buf.data());
+    ref.vic.ioWrite(nullptr, 0xD021, 0x02);
+    ref.vic.renderFrame(before.data());
+    ref.vic.ioWrite(nullptr, 0xD021, 0x05);
+    ref.vic.renderFrame(after.data());
+    const int x = VIC4::V4_DISPLAY_X + 40;
+    ASSERT_EQ(px(buf, x, 150 - ROW_OF), px(before, x, 150 - ROW_OF));
+    ASSERT_EQ(px(buf, x, 151 - ROW_OF), px(after, x, 151 - ROW_OF));
+    ASSERT(px(before, x, 150 - ROW_OF) != px(after, x, 150 - ROW_OF));
+}
+
+// A frame without changes during it is drawn from the registers as they
+// are, so a register poked while the machine stands shows at once
+TEST_CASE(vic4_line_buffer_paused_poke_shows) {
+    Vic4Fixture f;
+    f.unlock();
+    f.vic.ioWrite(nullptr, 0xD021, 0x02);
+    finishFrame(f.vic);
+    finishFrame(f.vic);
+    f.vic.ioWrite(nullptr, 0xD021, 0x09);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H);
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(px(buf, VIC4::V4_DISPLAY_X + 100, 60), f.vic.getPaletteRGBA(9));
+    ASSERT_EQ(px(buf, VIC4::V4_DISPLAY_X + 100, 200), f.vic.getPaletteRGBA(9));
+}

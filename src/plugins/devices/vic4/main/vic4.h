@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <functional>
 
 #include "plugins/devices/vic3/main/vic3.h"
@@ -128,7 +129,13 @@ public:
     void renderSpritesV4(uint32_t* buf);
     /** Foreground pixels of the last background render (for $D01B); empty = none. */
     std::vector<uint8_t> m_fgMaskV4;
-    void clearFgMaskV4() { m_fgMaskV4.assign((size_t)V4_FRAME_W * FRAME_H, 0); }
+    /** Clear the rows being drawn (m_clipY0-m_clipY1) of m_fgMaskV4. */
+    void clearFgMaskV4() {
+        if (m_fgMaskV4.size() != (size_t)V4_FRAME_W * FRAME_H) m_fgMaskV4.assign((size_t)V4_FRAME_W * FRAME_H, 0);
+        std::fill(m_fgMaskV4.begin() + (size_t)m_clipY0 * V4_FRAME_W, m_fgMaskV4.begin() + (size_t)m_clipY1 * V4_FRAME_W, 0);
+    }
+    /** The raster line drawn at frame row 0 (the text area's top, $33, is row DISPLAY_Y). */
+    static constexpr int FIRST_FRAME_LINE = 0x33 - DISPLAY_Y;
 
     std::vector<std::pair<std::string, uint32_t>> getDerivedValues() const override;
     std::vector<std::string> deviceAliases() const override { return {"VIC4", "VICIV", "VIC-IV"}; }
@@ -144,6 +151,42 @@ private:
     void renderFCM(uint32_t* buf);
     void renderBitplanes16(uint32_t* buf);
     void renderBackground80col(uint32_t* buf);
+    /** renderFrame's work for the registers as they are, rows m_clipY0-m_clipY1. */
+    void renderWithRegisters(uint32_t* buf);
+
+    // viciv.vhdl draws each raster line into a line buffer while the line
+    // before is shown, from the registers and memory then: a register
+    // written during a line shows from the next. The border colour ($D020)
+    // is applied as each pixel goes out, so it changes mid-line. A frame is
+    // recorded as the register state each line started with (a new entry
+    // only when it changes) and the $D020 writes with their position.
+    struct LineRegs {
+        uint8_t  regs[64];
+        uint8_t  ext[64];
+        uint32_t bank;
+        bool     locked;
+        /** The same for drawing: but for $D020 (drawn from the border
+         *  writes) and the registers the VIC changes itself. */
+        bool sameBut20(const LineRegs& o) const;
+    };
+    struct BorderWrite { uint16_t line; int16_t x; uint8_t val; };
+    struct FrameRegs {
+        std::vector<LineRegs>    states;
+        std::vector<uint16_t>    lineState;   // per raster line from 0: index into states
+        std::vector<BorderWrite> borders;
+        uint8_t                  border0 = 0; // $D020 as line 0 started
+        bool                     fromTop = false;
+        void clear() { states.clear(); lineState.clear(); borders.clear(); fromTop = false; }
+    };
+    FrameRegs m_frames[2];       // [0] being recorded, [1] the last whole frame
+    void onLineStart() override;
+    void captureRegs(LineRegs& r) const;
+    void loadRegs(const LineRegs& r);
+    /** Frame X (V4 pixels) of the beam in the current cycle. */
+    int  beamFrameX() const;
+    /** Paint the border pixels of frame rows y0-y1 from the border writes. */
+    void paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint8_t& colour, int y0, int y1);
+    std::vector<uint32_t> m_v2Frame;   // the VIC-II personality's FRAME_W frame
 
     // Extended registers $D048-$D07F (indexed as $D0xx - $D040)
     uint8_t m_extRegs[64];

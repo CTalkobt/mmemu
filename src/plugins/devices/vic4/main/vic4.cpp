@@ -13,6 +13,8 @@ VIC4::VIC4()
 void VIC4::reset() {
     VIC3::reset();
     std::memset(m_extRegs, 0, sizeof(m_extRegs));
+    m_frames[0].clear();
+    m_frames[1].clear();
 
     // viciv.vhdl reset: "Set CPU to 40.5MHz" (FAST, VFAST set, C128 2 MHz clear)
     m_regs[0x31] |= D031_FAST;
@@ -143,6 +145,10 @@ bool VIC4::ioWrite(IBus* bus, uint32_t addr, uint8_t val) {
 
     // Everything else handled by VIC3
     bool handled = VIC3::ioWrite(bus, addr, val);
+
+    // The border colour goes out pixel by pixel: where the beam is now
+    if (offset == 0x20 && m_frames[0].fromTop)
+        m_frames[0].borders.push_back({ m_rasterLine, (int16_t)beamFrameX(), m_regs[EXTCOL] });
 
     // $D018 CB bits 3-1 set CHARPTR bits 13-11 and clear bits 10-0 (viciv.vhdl)
     if (offset == 0x18) {
@@ -335,7 +341,7 @@ void VIC4::renderFCM(uint32_t* buf) {
     uint32_t bgCol     = getPaletteRGBA(m_regs[BGCOL0] & 0xFF, btBank);
 
     // Fill border using V4 dimensions
-    for (int i = 0; i < V4_FRAME_W * FRAME_H; ++i) buf[i] = borderCol;
+    for (int i = m_clipY0 * V4_FRAME_W; i < m_clipY1 * V4_FRAME_W; ++i) buf[i] = borderCol;
     clearFgMaskV4();
 
     uint32_t scrBase  = screenBase();
@@ -360,6 +366,7 @@ void VIC4::renderFCM(uint32_t* buf) {
     if (lineStep == 0) lineStep = cols * bytesPerChar;
 
     for (int row = 0; row < rows; ++row) {
+        if (DISPLAY_Y + row * 8 + 8 <= m_clipY0 || DISPLAY_Y + row * 8 >= m_clipY1) continue;
         uint32_t rowBase = scrBase + (uint32_t)row * lineStep;
         for (int col = 0; col < cols; ++col) {
             int cellIdx = row * cols + col;
@@ -405,7 +412,7 @@ void VIC4::renderFCM(uint32_t* buf) {
 
                 for (int r = 0; r < 8; ++r) {
                     int fy = py + r;
-                    if (fy < 0 || fy >= FRAME_H) continue;
+                    if (fy < 0 || fy >= FRAME_H || clipRow(fy)) continue;
 
                     for (int c = 0; c < 8; ++c) {
                         uint8_t byteVal = m_dmaBus ? m_dmaBus->peek8(dataAddr + r * 8 + c) : 0;
@@ -446,7 +453,7 @@ void VIC4::renderFCM(uint32_t* buf) {
                 // $FF = foreground from colour RAM, $00 = background.
                 for (int r = 0; r < 8; ++r) {
                     int fy = py + r;
-                    if (fy < 0 || fy >= FRAME_H) continue;
+                    if (fy < 0 || fy >= FRAME_H || clipRow(fy)) continue;
 
                     for (int c = 0; c < 8; ++c) {
                         uint8_t pixVal = m_dmaBus ? m_dmaBus->peek8(dataAddr + r * 8 + c) : 0;
@@ -483,7 +490,7 @@ void VIC4::renderBackground80col(uint32_t* buf) {
     uint32_t bgCol     = getPaletteRGBA(m_regs[BGCOL0] & 0xFF, btBank);
 
     // Fill border using V4 dimensions
-    for (int i = 0; i < V4_FRAME_W * FRAME_H; ++i) buf[i] = borderCol;
+    for (int i = m_clipY0 * V4_FRAME_W; i < m_clipY1 * V4_FRAME_W; ++i) buf[i] = borderCol;
     clearFgMaskV4();
 
     uint32_t scrBase  = screenBase();
@@ -513,6 +520,7 @@ void VIC4::renderBackground80col(uint32_t* buf) {
         uint32_t rowBase = scrBase + (uint32_t)row * lineStep;
         int py = DISPLAY_Y + row * 8;
         if (py >= FRAME_H) break;
+        if (py + 8 <= m_clipY0 || py >= m_clipY1) continue;
 
         for (int col = 0; col < cols; ++col) {
             uint32_t scrAddr = rowBase + (uint32_t)col * bytesPerChar;
@@ -550,7 +558,7 @@ void VIC4::renderBackground80col(uint32_t* buf) {
 
             for (int r = 0; r < 8; ++r) {
                 int fy = py + r;
-                if (fy < DISPLAY_Y || fy >= DISPLAY_Y + DISPLAY_H) continue;
+                if (fy < DISPLAY_Y || fy >= DISPLAY_Y + DISPLAY_H || clipRow(fy)) continue;
 
                 uint8_t bits = dmaPeek(glyphAddr + r);
                 if (reverse) bits ^= 0xFF;
@@ -612,8 +620,12 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
     uint32_t mc0 = getPaletteRGBA(m_regs[SPMC0], sprPalBank);
     uint32_t mc1 = getPaletteRGBA(m_regs[SPMC1], sprPalBank);
 
-    std::vector<uint32_t> col((size_t)V4_FRAME_W * FRAME_H);
-    std::vector<int8_t>   owner((size_t)V4_FRAME_W * FRAME_H, -1);
+    const size_t frame = (size_t)V4_FRAME_W * FRAME_H;
+    if (m_sprCol.size() < frame) { m_sprCol.assign(frame, 0); m_sprOwner.assign(frame, -1); }
+    uint32_t* col = m_sprCol.data();
+    int8_t* owner = m_sprOwner.data();
+    const size_t from = (size_t)m_clipY0 * V4_FRAME_W, to = (size_t)m_clipY1 * V4_FRAME_W;
+    std::fill(owner + from, owner + to, (int8_t)-1);
 
     for (int sp = 7; sp >= 0; --sp) {                       // 0 drawn last -> on top
         if (!(m_regs[SPENA] & (1 << sp))) continue;
@@ -675,7 +687,7 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
                 }
                 for (int dy = 0; dy < pxH; ++dy) {
                     int py = fy0 + r * pxH + dy;
-                    if (py < DISPLAY_Y || py >= DISPLAY_Y + DISPLAY_H) continue;
+                    if (py < DISPLAY_Y || py >= DISPLAY_Y + DISPLAY_H || clipRow(py)) continue;
                     for (int dx = 0; dx < pxW; ++dx) {
                         int px = fx0 + x * pxW + dx;
                         if (px < V4_DISPLAY_X || px >= V4_DISPLAY_X + V4_DISPLAY_W) continue;
@@ -687,8 +699,8 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
         }
     }
 
-    bool haveMask = m_fgMaskV4.size() == owner.size();
-    for (size_t i = 0; i < owner.size(); ++i) {
+    bool haveMask = m_fgMaskV4.size() == frame;
+    for (size_t i = from; i < to; ++i) {
         int sp = owner[i];
         if (sp < 0) continue;
         if (haveMask && (m_regs[SPBGPR] & (1 << sp)) && m_fgMaskV4[i]) continue;
@@ -696,16 +708,129 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Line by line (viciv.vhdl's line buffer)
+// ---------------------------------------------------------------------------
+
+bool VIC4::LineRegs::sameBut20(const LineRegs& o) const {
+    // Not compared: what drawing does not use and the VIC changes itself
+    // (the light pen $D013/$D014, the IRQ flags and mask $D019/$D01A, the
+    // collisions $D01E/$D01F), and $D020, drawn from the border writes
+    static const bool SKIP[64] = {
+        false, false, false, false, false, false, false, false,
+        false, false, false, false, false, false, false, false,
+        false, false, false, true,  true,  false, false, false,
+        false, true,  true,  false, false, false, true,  true,
+        true,
+    };
+    if (bank != o.bank || locked != o.locked || std::memcmp(ext, o.ext, sizeof(ext)) != 0) return false;
+    for (int i = 0; i < 64; ++i)
+        if (!SKIP[i] && regs[i] != o.regs[i]) return false;
+    return true;
+}
+
+void VIC4::captureRegs(LineRegs& r) const {
+    std::memcpy(r.regs, m_regs, sizeof(r.regs));
+    std::memcpy(r.ext, m_extRegs, sizeof(r.ext));
+    r.bank = m_bankBase;
+    r.locked = m_locked;
+}
+
+void VIC4::loadRegs(const LineRegs& r) {
+    std::memcpy(m_regs, r.regs, sizeof(r.regs));
+    std::memcpy(m_extRegs, r.ext, sizeof(r.ext));
+    m_bankBase = r.bank;
+    m_locked = r.locked;
+}
+
+void VIC4::onLineStart() {
+    // Line `m_rasterLine` was assembled during the line before: the registers
+    // as that one ended
+    if (m_rasterLine == 0) {
+        std::swap(m_frames[0], m_frames[1]);
+        m_frames[0].clear();
+        m_frames[0].fromTop = true;
+        m_frames[0].border0 = m_regs[EXTCOL];
+    }
+    FrameRegs& f = m_frames[0];
+    if (!f.fromTop) return;
+    LineRegs now;
+    captureRegs(now);
+    if (f.states.empty() || !f.states.back().sameBut20(now)) f.states.push_back(now);
+    f.lineState.push_back((uint16_t)(f.states.size() - 1));
+}
+
+int VIC4::beamFrameX() const {
+    // The VIC-II X of this cycle (VICE's tables), frame X = X + 8, doubled
+    int x = cycleXpos((int)rasterCycle());
+    if (x >= 0x180) x -= 0x200;                 // the right border wraps to the left
+    return std::clamp((x + 8) * 2, 0, (int)V4_FRAME_W);
+}
+
+void VIC4::paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint8_t& colour,
+                           int y0, int y1) {
+    const bool locked = isLocked();
+    auto rgba = [&](uint8_t c) { return locked ? palette(c & 0x0F) : getPaletteRGBA(c, getBackPalBank()); };
+    for (int y = y0; y < y1; ++y) {
+        const int line = y + FIRST_FRAME_LINE;
+        while (next < f.borders.size() && f.borders[next].line < line) colour = f.borders[next++].val;
+        const bool all = y < DISPLAY_Y || y >= DISPLAY_Y + DISPLAY_H;
+        uint32_t* row = buf + (size_t)y * V4_FRAME_W;
+        int x = 0;
+        auto paint = [&](int to) {
+            const uint32_t c = rgba(colour);
+            for (; x < to; ++x)
+                if (all || x < V4_DISPLAY_X || x >= V4_DISPLAY_X + V4_DISPLAY_W) row[x] = c;
+        };
+        while (next < f.borders.size() && f.borders[next].line == line) {
+            paint(f.borders[next].x);
+            colour = f.borders[next++].val;
+        }
+        paint(V4_FRAME_W);
+    }
+}
+
 void VIC4::renderFrame(uint32_t* buffer) {
+    // The last whole frame, line by line, if its registers changed during
+    // it; otherwise the registers as they are now (as when paused)
+    const FrameRegs& f = m_frames[1];
+    if (!f.fromTop || f.lineState.empty() || (f.states.size() <= 1 && f.borders.empty())) {
+        m_clipY0 = 0; m_clipY1 = FRAME_H;
+        renderWithRegisters(buffer);
+        return;
+    }
+    LineRegs live;
+    captureRegs(live);
+    auto stateOf = [&](int y) {
+        const size_t line = (size_t)std::max(0, y + FIRST_FRAME_LINE);
+        return f.lineState[std::min(line, f.lineState.size() - 1)];
+    };
+    size_t next = 0;
+    uint8_t colour = f.border0;
+    for (int y = 0; y < FRAME_H;) {
+        const uint16_t s = stateOf(y);
+        int y1 = y + 1;
+        while (y1 < FRAME_H && stateOf(y1) == s) ++y1;
+        loadRegs(f.states[s]);
+        m_clipY0 = y; m_clipY1 = y1;
+        renderWithRegisters(buffer);
+        if (!f.borders.empty()) paintBorderRows(buffer, f, next, colour, y, y1);
+        y = y1;
+    }
+    loadRegs(live);
+    m_clipY0 = 0; m_clipY1 = FRAME_H;
+}
+
+void VIC4::renderWithRegisters(uint32_t* buffer) {
     if (isLocked()) {
         // VIC-II personality renders a FRAME_W-wide frame; the output buffer is
         // V4_FRAME_W wide, so double each pixel horizontally (as 40-column modes do).
         static_assert(V4_FRAME_W == FRAME_W * 2, "VIC-IV frame must be 2x VIC-II width");
-        std::vector<uint32_t> v2(FRAME_W * FRAME_H);
-        VIC2::renderFrame(v2.data());
-        for (int y = 0; y < FRAME_H; ++y)
+        m_v2Frame.resize((size_t)FRAME_W * FRAME_H);
+        VIC2::renderFrame(m_v2Frame.data());
+        for (int y = m_clipY0; y < m_clipY1; ++y)
             for (int x = 0; x < FRAME_W; ++x)
-                buffer[y * V4_FRAME_W + 2 * x] = buffer[y * V4_FRAME_W + 2 * x + 1] = v2[y * FRAME_W + x];
+                buffer[y * V4_FRAME_W + 2 * x] = buffer[y * V4_FRAME_W + 2 * x + 1] = m_v2Frame[y * FRAME_W + x];
         return;
     }
 
@@ -743,7 +868,7 @@ void VIC4::renderBitplanes16(uint32_t* buf) {
     uint8_t btBank    = getBackPalBank(); // Backdrop/Border
     uint8_t bpPal     = getBtPalBank();   // Bitplane palette
     uint32_t borderCol = getPaletteRGBA(m_regs[EXTCOL] & 0xFF, btBank);
-    for (int i = 0; i < V4_FRAME_W * FRAME_H; ++i) buf[i] = borderCol;
+    for (int i = m_clipY0 * V4_FRAME_W; i < m_clipY1 * V4_FRAME_W; ++i) buf[i] = borderCol;
     clearFgMaskV4();
 
     uint8_t bpEnable = m_regs[REG_BPEN];
@@ -774,6 +899,7 @@ void VIC4::renderBitplanes16(uint32_t* buf) {
     for (int y = 0; y < DISPLAY_H; ++y) {
         int srcY = (y + bpyOff) % DISPLAY_H;
         int fy = DISPLAY_Y + y;
+        if (clipRow(fy)) continue;
 
         for (int x = 0; x < pixelsPerLine; ++x) {
             int srcX = (x + bpxOff) % pixelsPerLine;

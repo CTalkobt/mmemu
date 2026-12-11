@@ -595,6 +595,7 @@ void VIC2::nextLine() {
         const int prevLine = m_rasterLine == 0 ? m_linesPerFrame - 1 : m_rasterLine - 1;
         if (!m_frameStartPending && reportedLine(m_rasterLine) != reportedLine(prevLine)) rasterCompare();
     }
+    onLineStart();
 }
 
 void VIC2::rasterCompare() {
@@ -639,11 +640,12 @@ void VIC2::renderBackground(uint32_t* buf) {
     uint32_t bg2    = palette(m_regs[BGCOL2] & 0x0F);
     uint32_t bg3    = palette(m_regs[BGCOL3] & 0x0F);
 
-    // Fill with border color
-    for (int i = 0; i < FRAME_W * FRAME_H; ++i) buf[i] = extCol;
+    // Fill with border color (the rows being drawn)
+    for (int i = m_clipY0 * FRAME_W; i < m_clipY1 * FRAME_W; ++i) buf[i] = extCol;
     // Foreground mask for sprite-background priority: hires 1 bits and
     // multicolour 10/11 pairs are foreground; 0 and 01 are background.
-    m_fgMask.assign((size_t)FRAME_W * FRAME_H, 0);
+    if (m_fgMask.size() != (size_t)FRAME_W * FRAME_H) m_fgMask.assign((size_t)FRAME_W * FRAME_H, 0);
+    std::fill(m_fgMask.begin() + (size_t)m_clipY0 * FRAME_W, m_fgMask.begin() + (size_t)m_clipY1 * FRAME_W, 0);
     uint8_t* fg = m_fgMask.data();
 
     bool bmm = (m_regs[SCR1] & SCR1_BMM) != 0;
@@ -670,6 +672,7 @@ void VIC2::renderBackground(uint32_t* buf) {
     }
 
     for (int row = 0; row < 25; ++row) {
+        if (DISPLAY_Y + row * 8 + 8 <= m_clipY0 || DISPLAY_Y + row * 8 >= m_clipY1) continue;
         for (int col = 0; col < 40; ++col) {
             int cellIdx = row * 40 + col;
             uint8_t code = dmaPeek(scrBase + cellIdx);
@@ -694,7 +697,7 @@ void VIC2::renderBackground(uint32_t* buf) {
                     for (int r = 0; r < 8; ++r) {
                         uint8_t bits = dmaPeek(bitmapOffset + r);
                         int fy = py + r;
-                        if (fy < DISPLAY_Y || fy >= DISPLAY_Y + DISPLAY_H) continue;
+                        if (fy < DISPLAY_Y || fy >= DISPLAY_Y + DISPLAY_H || clipRow(fy)) continue;
                         for (int b = 7; b >= 0; --b) {
                             int fx = px + (7 - b);
                             if (fx < DISPLAY_X || fx >= DISPLAY_X + DISPLAY_W) continue;
@@ -716,7 +719,7 @@ void VIC2::renderBackground(uint32_t* buf) {
                     for (int r = 0; r < 8; ++r) {
                         uint8_t bits = dmaPeek(bitmapOffset + r);
                         int fy = py + r;
-                        if (fy < DISPLAY_Y || fy >= DISPLAY_Y + DISPLAY_H) continue;
+                        if (fy < DISPLAY_Y || fy >= DISPLAY_Y + DISPLAY_H || clipRow(fy)) continue;
                         for (int pair = 0; pair < 4; ++pair) {
                             uint8_t sel = (bits >> (6 - pair * 2)) & 0x03;
                             uint32_t c = mc[sel];
@@ -762,7 +765,7 @@ void VIC2::renderBackground(uint32_t* buf) {
                     }
 
                     int fy = py + r;
-                    if (fy < DISPLAY_Y || fy >= DISPLAY_Y + DISPLAY_H) continue;
+                    if (fy < DISPLAY_Y || fy >= DISPLAY_Y + DISPLAY_H || clipRow(fy)) continue;
 
                     if (mcm && (colorNibble & 0x08)) {
                         // Multicolor: 2 bits per pixel → 4 colors, 4×8 resolution
@@ -811,8 +814,12 @@ void VIC2::renderSprites(uint32_t* buf, const uint8_t* fgMask) {
     // The highest-priority (lowest-numbered) sprite with a non-transparent
     // pixel decides it; its $D01B bit then decides whether a background
     // foreground pixel covers it.
-    std::vector<uint32_t> col((size_t)FRAME_W * FRAME_H);
-    std::vector<int8_t>   owner((size_t)FRAME_W * FRAME_H, -1);
+    const size_t frame = (size_t)FRAME_W * FRAME_H;
+    if (m_sprCol.size() < frame) { m_sprCol.assign(frame, 0); m_sprOwner.assign(frame, -1); }
+    uint32_t* col = m_sprCol.data();
+    int8_t* owner = m_sprOwner.data();
+    const size_t from = (size_t)m_clipY0 * FRAME_W, to = (size_t)m_clipY1 * FRAME_W;
+    std::fill(owner + from, owner + to, (int8_t)-1);
 
     for (int sp = 7; sp >= 0; --sp) {           // 0 drawn last -> on top
         if (!(m_regs[SPENA] & (1 << sp))) continue;
@@ -840,7 +847,7 @@ void VIC2::renderSprites(uint32_t* buf, const uint8_t* fgMask) {
             if (!rowBits) continue;
             for (int dy = 0; dy < yScale; ++dy) {
                 int py = fy0 + r * yScale + dy;
-                if (py < DISPLAY_Y || py >= DISPLAY_Y + DISPLAY_H) continue;
+                if (py < DISPLAY_Y || py >= DISPLAY_Y + DISPLAY_H || clipRow(py)) continue;
                 for (int b = 0; b < 24; ++b) {
                     uint32_t c;
                     if (multi) {
@@ -862,7 +869,7 @@ void VIC2::renderSprites(uint32_t* buf, const uint8_t* fgMask) {
         }
     }
 
-    for (size_t i = 0; i < owner.size(); ++i) {
+    for (size_t i = from; i < to; ++i) {
         int sp = owner[i];
         if (sp < 0) continue;
         if (fgMask && (m_regs[SPBGPR] & (1 << sp)) && fgMask[i]) continue;

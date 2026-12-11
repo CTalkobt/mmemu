@@ -273,6 +273,14 @@ protected:
     static constexpr int SPRITE_Y_ORIGIN = 50;
 
     std::vector<uint8_t> m_fgMask;  ///< filled by renderBackground for sprite priority
+    /** Frame rows the renderers draw, [m_clipY0, m_clipY1): a frame drawn in
+     *  bands of lines (the VIC-IV's line-by-line registers). */
+    int m_clipY0 = 0, m_clipY1 = FRAME_H;
+    bool clipRow(int y) const { return y < m_clipY0 || y >= m_clipY1; }
+    /** Called as each raster line starts (m_rasterLine is the new line). */
+    virtual void onLineStart() {}
+    std::vector<uint32_t> m_sprCol;   ///< renderSprites' scratch: the winning sprite's colour
+    std::vector<int8_t>   m_sprOwner; ///< and the sprite (-1 none)
     void updateIrq();
     /** Sprite collisions on raster line `line` ($D01E/$D01F and their IRQs)
      *  for its pixels from m_collT up to pixel time `tTo` (8 per cycle, 0 at
