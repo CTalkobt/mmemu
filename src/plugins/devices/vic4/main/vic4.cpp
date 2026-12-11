@@ -131,6 +131,7 @@ void VIC4::legacyGeometry() {
     const int bBot = top + 400 - (rsel ? 0 : 8);
     const int textY = top - 3 * 2 + 2 * (m_regs[0x11] & 0x07);
     m_extRegs[0x3B] = v400 ? 50 - 1 : 25 - 1;
+    m_extRegs[0x1B] = v400 ? 1 - 1 : 2 - 1;   // $D05B CHRYSCL: chargen_y_scale_400/200 - 1
     auto set12 = [&](int lo, int v) {
         m_extRegs[lo] = v & 0xFF;
         m_extRegs[lo + 1] = (m_extRegs[lo + 1] & 0xF0) | ((v >> 8) & 0x0F);
@@ -138,6 +139,36 @@ void VIC4::legacyGeometry() {
     set12(0x08, bTop);                       // $D048/$D049 TBDRPOS
     set12(0x0A, bBot);                       // $D04A/$D04B BBDRPOS
     set12(0x0E, textY);                      // $D04E/$D04F TEXTYPOS
+}
+
+void VIC4::charLineMap(int textY, int rows) {
+    // viciv.vhdl: chargen_y shows; each line it takes chargen_y_next, which
+    // steps when chargen_y_sub (5 bits) reaches chargen_y_scale; a row ends
+    // when the character line wraps from 7. Scale 2 restarts the count at 1
+    // after an odd line (lines of 3 and 2).
+    const int scale = m_extRegs[0x1B];
+    m_rowStart.assign(rows, 0);
+    m_rowEnd.assign(rows, 0);
+    m_charLine.assign(V4_FRAME_H, 0);
+    int cy = 0, next = scale == 0 ? 1 : 0, sub = scale == 0 ? 0 : 1, row = 0;
+    if (rows > 0) m_rowStart[0] = m_rowEnd[0] = (int16_t)std::clamp(textY, 0, (int)V4_FRAME_H);
+    for (int fy = textY; fy < V4_FRAME_H && row < rows; ++fy) {
+        if (fy >= 0) {
+            m_charLine[fy] = (int8_t)cy;
+            m_rowEnd[row] = (int16_t)(fy + 1);
+        }
+        const int oldCy = cy;
+        cy = next;
+        if (sub == scale) {
+            next = (next + 1) & 7;
+            sub = (scale == 2 && (oldCy & 1)) ? 1 : 0;
+        } else {
+            sub = (sub + 1) & 31;
+        }
+        if (oldCy == 7 && cy == 0 && ++row < rows)
+            m_rowStart[row] = m_rowEnd[row] = (int16_t)std::clamp(fy + 1, 0, (int)V4_FRAME_H);
+    }
+    for (int r = row + 1; r < rows; ++r) m_rowStart[r] = m_rowEnd[r] = V4_FRAME_H;
 }
 
 int VIC4::legacyTop() const {
@@ -446,9 +477,10 @@ void VIC4::renderFCM(uint32_t* buf) {
     uint16_t lineStep = getLineStep();
     if (lineStep == 0) lineStep = cols * bytesPerChar;
 
-    const int rh = (m_regs[REG_D031] & D031_V400) ? 1 : 2;   // frame lines per character line
+    charLineMap(geo.textY, rows);
     for (int row = 0; row < rows; ++row) {
-        if (geo.textY + (row + 1) * 8 * rh <= pClip0() || geo.textY + row * 8 * rh >= pClip1()) continue;
+        const int pyEnd = m_rowEnd[row];
+        if (pyEnd <= pClip0() || m_rowStart[row] >= pClip1()) continue;
         uint32_t rowBase = scrBase + (uint32_t)row * lineStep;
         for (int col = 0; col < cols; ++col) {
             int cellIdx = row * cols + col;
@@ -483,7 +515,7 @@ void VIC4::renderFCM(uint32_t* buf) {
             // Character data: 64 bytes at charBase + charNum * 64
             uint32_t dataAddr = charBase + (uint32_t)charNum * 64;
 
-            int py = geo.textY + row * 8 * rh;
+            int py = m_rowStart[row];
             int px = geo.textX + col * cellW;
 
             if (isNCM) {
@@ -492,9 +524,9 @@ void VIC4::renderFCM(uint32_t* buf) {
                 // NCM chars are always 16 logical pixels wide (8 bytes per row).
                 uint8_t colHigh = (fgColor & 0xF0);
 
-                for (int fr = 0; fr < 8 * rh; ++fr) {
-                    int fy = py + fr, r = fr / rh;
-                    if (fy < 0 || fy >= V4_FRAME_H || clipLine(fy)) continue;
+                for (int fy = py; fy < pyEnd; ++fy) {
+                    const int r = m_charLine[fy];
+                    if (clipLine(fy)) continue;
 
                     for (int c = 0; c < 8; ++c) {
                         uint8_t byteVal = m_dmaBus ? m_dmaBus->peek8(dataAddr + r * 8 + c) : 0;
@@ -533,9 +565,9 @@ void VIC4::renderFCM(uint32_t* buf) {
                 // --- Full-Colour Mode ---
                 // Each byte = 1 logical pixel → pixScale output pixels.
                 // $FF = foreground from colour RAM, $00 = background.
-                for (int fr = 0; fr < 8 * rh; ++fr) {
-                    int fy = py + fr, r = fr / rh;
-                    if (fy < 0 || fy >= V4_FRAME_H || clipLine(fy)) continue;
+                for (int fy = py; fy < pyEnd; ++fy) {
+                    const int r = m_charLine[fy];
+                    if (clipLine(fy)) continue;
 
                     for (int c = 0; c < 8; ++c) {
                         uint8_t pixVal = m_dmaBus ? m_dmaBus->peek8(dataAddr + r * 8 + c) : 0;
@@ -586,7 +618,6 @@ void VIC4::renderBackground80col(uint32_t* buf) {
     bool chr16  = (ctrl54 & D054_CHR16)  != 0;
     bool h640   = (m_regs[REG_D031] & D031_H640) != 0;
     bool attr   = (m_regs[REG_D031] & D031_ATTR) != 0;
-    bool v400   = (m_regs[REG_D031] & D031_V400) != 0;
     int pixScale = h640 ? 1 : 2; // 40-col: double each pixel
 
     // CHR16 enables 2-byte screen RAM (16-bit char numbers).
@@ -597,17 +628,17 @@ void VIC4::renderBackground80col(uint32_t* buf) {
     int cols = (chrCount < 0) ? defaultCols : chrCount;
     int rows = getDispRows();
     int cellW = 8 * pixScale; // output pixels per character cell
-    const int rh = v400 ? 1 : 2;  // frame lines per character line
 
     int bytesPerChar = chr16 ? 2 : 1;
     uint16_t lineStep = getLineStep();
     if (lineStep == 0) lineStep = cols * bytesPerChar;
 
+    charLineMap(geo.textY, rows);
     for (int row = 0; row < rows; ++row) {
         uint32_t rowBase = scrBase + (uint32_t)row * lineStep;
-        int py = geo.textY + row * 8 * rh;
+        const int py = m_rowStart[row], pyEnd = m_rowEnd[row];
         if (py >= V4_FRAME_H) break;
-        if (py + 8 * rh <= pClip0() || py >= pClip1()) continue;
+        if (pyEnd <= pClip0() || py >= pClip1()) continue;
 
         for (int col = 0; col < cols; ++col) {
             uint32_t scrAddr = rowBase + (uint32_t)col * bytesPerChar;
@@ -643,8 +674,8 @@ void VIC4::renderBackground80col(uint32_t* buf) {
 
             int px = geo.textX + col * cellW;
 
-            for (int fr = 0; fr < 8 * rh; ++fr) {
-                int fy = py + fr, r = fr / rh;
+            for (int fy = py; fy < pyEnd; ++fy) {
+                const int r = m_charLine[fy];
                 if (fy < geo.y0 || fy >= geo.y1 || clipLine(fy)) continue;
 
                 uint8_t bits = dmaPeek(glyphAddr + r);

@@ -187,6 +187,12 @@ private:
     using Span = std::pair<int16_t, int16_t>;
     Span borderSpan(int y) const;
     std::vector<Span> m_liveWin;
+    /** The character generator's lines (viciv.vhdl chargen_y, stepped by
+     *  CHRYSCL $D05B: physical lines per character line - 1) from TEXTYPOS:
+     *  each text row's frame lines, and each frame line's character line. */
+    void charLineMap(int textY, int rows);
+    std::vector<int16_t> m_rowStart, m_rowEnd;
+    std::vector<int8_t>  m_charLine;
     void renderFCM(uint32_t* buf);
     void renderBitplanes16(uint32_t* buf);
     void renderBackground80col(uint32_t* buf);

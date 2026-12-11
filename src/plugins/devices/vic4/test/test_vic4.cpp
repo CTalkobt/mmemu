@@ -1651,3 +1651,48 @@ TEST_CASE(vic4_d06f_side_borders_not_in_hypervisor) {
     ASSERT_EQ(px(buf, X0, Y0 + 50), border);
     ASSERT(px(buf, X0 + 14, Y0 + 50) != border);
 }
+
+// CHRYSCL ($D05B): physical lines per character line - 1, set by the hot
+// registers to 1 (200 lines) or 0 (V400); written, it stretches the text
+TEST_CASE(vic4_chryscl_text_height) {
+    Vic4Fixture f;
+    f.unlock();
+    uint8_t v = 0xFF;
+    f.vic.ioRead(nullptr, 0xD05B, &v);
+    ASSERT_EQ(v, 1);
+    f.vic.ioWrite(nullptr, 0xD031, VIC3::D031_V400);
+    f.vic.ioRead(nullptr, 0xD05B, &v);
+    ASSERT_EQ(v, 0);
+    f.vic.ioWrite(nullptr, 0xD031, 0x00);
+
+    f.vic.ioWrite(nullptr, 0xD068, 0x00);            // CHARPTR $2000
+    f.vic.ioWrite(nullptr, 0xD069, 0x20);
+    f.vic.ioWrite(nullptr, 0xD06A, 0x00);
+    f.bus.write8(0x2008, 0xFF);                      // character 1: its first line only
+    f.bus.write8(0x0400, 1);
+    f.bus.write8(0x0400 + 40, 1);                    // row 1 too
+    f.colorRam[0] = 1;
+    f.colorRam[40] = 1;
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    const int X0 = VIC4::V4_DISPLAY_X, L0 = VIC4::V4_DISPLAY_Y;
+    auto at = [&](int y) { return buf[(size_t)y * VIC4::V4_FRAME_W + X0]; };
+    f.vic.renderFrame(buf.data());
+    const uint32_t fg = at(L0), bg = at(L0 + 2);
+    ASSERT(fg != bg);
+    ASSERT_EQ(at(L0 + 1), fg);
+    ASSERT_EQ(at(L0 + 16), fg);                      // row 1: 16 lines on
+
+    f.vic.ioWrite(nullptr, 0xD05B, 3);               // 4 lines a character line
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(at(L0 + 3), fg);
+    ASSERT_EQ(at(L0 + 4), bg);
+    ASSERT_EQ(at(L0 + 31), bg);
+    ASSERT_EQ(at(L0 + 32), fg);                      // row 1: 32 lines on
+
+    f.vic.ioWrite(nullptr, 0xD05B, 2);               // the VHDL's 3, 3, 2, 3, 2, 3, 2, 3
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(at(L0 + 2), fg);
+    ASSERT_EQ(at(L0 + 3), bg);
+    ASSERT_EQ(at(L0 + 20), bg);
+    ASSERT_EQ(at(L0 + 21), fg);                      // row 1: 21 lines on
+}
