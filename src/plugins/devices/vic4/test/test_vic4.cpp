@@ -1503,3 +1503,69 @@ TEST_CASE(vic4_render_text_position_and_borders) {
     ASSERT_EQ(px(buf, X0 + 100, Y0 + 8), bg);
     ASSERT_EQ(px(buf, X0 + 20, Y0 + 8), fg);
 }
+
+// Bitplanes (without 16-colour pairs too) start where the character
+// generator does and are clipped by the border; H640 shows all 80 bytes
+TEST_CASE(vic4_bitplanes_at_text_position) {
+    Vic4Fixture f;
+    f.unlock();
+    f.vic.ioWrite(nullptr, 0xD020, 0x02);
+    f.vic.ioWrite(nullptr, 0xD031, VIC3::D031_BPM);
+    f.vic.ioWrite(nullptr, 0xD032, 0x01);            // plane 0 at $0000
+    f.vic.ioWrite(nullptr, 0xD033, 0x00);
+    f.vic.ioWrite(nullptr, 0xD03B, 0);
+    f.bus.write8(0x0000, 0x80);                      // the first pixel only
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H);
+    const int X0 = VIC4::V4_DISPLAY_X, Y0 = VIC2::DISPLAY_Y;
+    const uint32_t one = f.vic.getPaletteRGBA(1), zero = f.vic.getPaletteRGBA(0);
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(px(buf, X0, Y0), one);
+    ASSERT_EQ(px(buf, X0 + 1, Y0), one);
+    ASSERT_EQ(px(buf, X0 + 2, Y0), zero);
+    ASSERT_EQ(px(buf, X0 - 1, Y0), px(buf, 0, 0));   // border
+
+    f.vic.ioWrite(nullptr, 0xD04C, 80 + 8);          // 8 physical pixels right
+    f.vic.ioWrite(nullptr, 0xD04E, 104 + 4);         // 2 frame rows down
+    f.vic.renderFrame(buf.data());
+    ASSERT(px(buf, X0, Y0) != one);
+    ASSERT_EQ(px(buf, X0 + 8, Y0 + 2), one);
+
+    f.vic.ioWrite(nullptr, 0xD04C, 80);
+    f.vic.ioWrite(nullptr, 0xD04E, 104);
+    f.vic.ioWrite(nullptr, 0xD031, VIC3::D031_BPM | VIC3::D031_H640);
+    f.bus.write8(79, 0x01);                          // the last pixel of the 640
+    f.vic.ioWrite(nullptr, 0xD04C, 80);              // (H640 moved the text 2 left)
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(px(buf, X0 + 639, Y0), one);
+    ASSERT_EQ(px(buf, X0 + 638, Y0), zero);
+}
+
+// border_x_left/right change only when the VHDL recomputes them: a $D05C
+// write, or a legacy register with the hot registers on
+TEST_CASE(vic4_side_borders_recomputed_when_written) {
+    Vic4Fixture f;
+    f.unlock();
+    f.vic.ioWrite(nullptr, 0xD020, 0x02);
+    f.vic.ioWrite(nullptr, 0xD021, 0x06);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H);
+    const int X0 = VIC4::V4_DISPLAY_X, Y0 = VIC2::DISPLAY_Y;
+    f.vic.renderFrame(buf.data());
+    const uint32_t border = px(buf, 0, 0), bg = px(buf, X0 + 100, Y0 + 100);
+    ASSERT_EQ(px(buf, X0, Y0 + 50), bg);
+
+    f.vic.ioWrite(nullptr, 0xD05D, 0x40);            // hot registers off
+    f.vic.ioWrite(nullptr, 0xD016, 0xC0);            // 38 columns: not yet
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(px(buf, X0, Y0 + 50), bg);
+    f.vic.ioWrite(nullptr, 0xD05C, 80);              // the side border written: now
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(px(buf, X0 + 13, Y0 + 50), border);
+    ASSERT_EQ(px(buf, X0 + 14, Y0 + 50), bg);
+    ASSERT_EQ(px(buf, X0 + VIC4::V4_DISPLAY_W - 19, Y0 + 50), bg);
+    ASSERT_EQ(px(buf, X0 + VIC4::V4_DISPLAY_W - 18, Y0 + 50), border);
+
+    f.vic.ioWrite(nullptr, 0xD05D, 0xC0);            // hot registers on
+    f.vic.ioWrite(nullptr, 0xD016, 0xC8);            // 40 columns at once
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(px(buf, X0, Y0 + 50), bg);
+}
