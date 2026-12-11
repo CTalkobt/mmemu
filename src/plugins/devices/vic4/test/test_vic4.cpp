@@ -1411,3 +1411,34 @@ TEST_CASE(vic4_line_buffer_paused_poke_shows) {
     ASSERT_EQ(px(buf, VIC4::V4_DISPLAY_X + 100, 60), f.vic.getPaletteRGBA(9));
     ASSERT_EQ(px(buf, VIC4::V4_DISPLAY_X + 100, 200), f.vic.getPaletteRGBA(9));
 }
+
+// While frames are being shown, each line is drawn as it starts, from the
+// memory then (viciv.vhdl fetches it into the line buffer): screen memory
+// written mid-frame shows from the next line
+TEST_CASE(vic4_line_buffer_memory_split) {
+    Vic4Fixture f, ref;
+    for (Vic4Fixture* x : {&f, &ref})
+        for (int i = 8; i < 16; ++i) x->charRom[i] = 0xFF;      // character 1: solid
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H), blank(buf.size()), solid(buf.size());
+    ref.vic.renderFrame(blank.data());
+    for (int i = 0; i < 1000; ++i) ref.bus.write8(0x0400 + i, 1);
+    ref.vic.tick(1);
+    // (ref: a stopped machine draws memory as it is)
+    for (int k = 0; k < 4; ++k) ref.vic.renderFrame(solid.data());
+
+    f.vic.renderFrame(buf.data());                // someone watches: line by line
+    finishFrame(f.vic);
+    tickTo(f.vic, 120, 20);
+    for (int i = 0; i < 1000; ++i) f.bus.write8(0x0400 + i, 1);
+    finishFrame(f.vic);
+    f.vic.renderFrame(buf.data());
+    const int x = VIC4::V4_DISPLAY_X + 10;
+    ASSERT(px(blank, x, 110 - ROW_OF) != px(solid, x, 110 - ROW_OF));
+    ASSERT_EQ(px(buf, x, 110 - ROW_OF), px(blank, x, 110 - ROW_OF));
+    ASSERT_EQ(px(buf, x, 120 - ROW_OF), px(blank, x, 120 - ROW_OF));   // the line written in
+    ASSERT_EQ(px(buf, x, 121 - ROW_OF), px(solid, x, 121 - ROW_OF));
+    ASSERT_EQ(px(buf, x, 200), px(solid, x, 200));
+    // Stopped: after a few calls with no new frame, memory as it is
+    for (int k = 0; k < 4; ++k) f.vic.renderFrame(buf.data());
+    ASSERT_EQ(px(buf, x, 110 - ROW_OF), px(solid, x, 110 - ROW_OF));
+}

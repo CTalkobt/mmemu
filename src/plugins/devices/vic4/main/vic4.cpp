@@ -15,6 +15,10 @@ void VIC4::reset() {
     std::memset(m_extRegs, 0, sizeof(m_extRegs));
     m_frames[0].clear();
     m_frames[1].clear();
+    m_liveFrames = 0;
+    m_liveFromTop = false;
+    m_shownValid = false;
+    m_staleCalls = 0;
 
     // viciv.vhdl reset: "Set CPU to 40.5MHz" (FAST, VFAST set, C128 2 MHz clear)
     m_regs[0x31] |= D031_FAST;
@@ -662,6 +666,7 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
         const uint32_t mcCols[4] = {0, mc0, spColor, mc1};
 
         for (int r = 0; r < height; ++r) {
+            if (fy0 + (r + 1) * pxH <= m_clipY0 || fy0 + r * pxH >= m_clipY1) continue;
             uint8_t row[8];
             bool any = false;
             for (int i = 0; i < bytesPerRow; ++i) {
@@ -752,12 +757,36 @@ void VIC4::onLineStart() {
         m_frames[0].fromTop = true;
         m_frames[0].border0 = m_regs[EXTCOL];
     }
+    if (m_rasterLine == 0) {
+        // A frame drawn line by line is complete: its border, then shown
+        if (m_liveFromTop) {
+            size_t next = 0;
+            uint8_t colour = m_frames[1].border0;
+            if (!m_frames[1].borders.empty())
+                paintBorderRows(m_liveFrame.data(), m_frames[1], next, colour, 0, FRAME_H);
+            std::swap(m_liveFrame, m_shownFrame);
+            m_shownValid = true;
+            ++m_framesDone;
+        }
+        if (m_liveFrames > 0 && --m_liveFrames == 0) m_shownValid = false;   // nobody watching
+        m_liveFromTop = m_liveFrames > 0;
+        if (m_liveFromTop) m_liveFrame.resize((size_t)V4_FRAME_W * FRAME_H);
+    }
     FrameRegs& f = m_frames[0];
-    if (!f.fromTop) return;
-    LineRegs now;
-    captureRegs(now);
-    if (f.states.empty() || !f.states.back().sameBut20(now)) f.states.push_back(now);
-    f.lineState.push_back((uint16_t)(f.states.size() - 1));
+    if (f.fromTop) {
+        LineRegs now;
+        captureRegs(now);
+        if (f.states.empty() || !f.states.back().sameBut20(now)) f.states.push_back(now);
+        f.lineState.push_back((uint16_t)(f.states.size() - 1));
+    }
+    if (m_liveFromTop) {
+        const int y = (int)m_rasterLine - FIRST_FRAME_LINE;
+        if (y >= 0 && y < FRAME_H) {
+            m_clipY0 = y; m_clipY1 = y + 1;
+            renderWithRegisters(m_liveFrame.data());
+            m_clipY0 = 0; m_clipY1 = FRAME_H;
+        }
+    }
 }
 
 int VIC4::beamFrameX() const {
@@ -791,6 +820,20 @@ void VIC4::paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint
 }
 
 void VIC4::renderFrame(uint32_t* buffer) {
+    m_liveFrames = LIVE_FRAMES;
+    if (m_shownValid) {
+        const bool fresh = m_framesDone != m_framesSeen;
+        m_framesSeen = m_framesDone;
+        m_staleCalls = fresh ? 0 : m_staleCalls + 1;
+        if (m_staleCalls < STALE_CALLS) {
+            std::copy(m_shownFrame.begin(), m_shownFrame.end(), buffer);
+            return;
+        }
+    }
+    renderRecorded(buffer);
+}
+
+void VIC4::renderRecorded(uint32_t* buffer) {
     // The last whole frame, line by line, if its registers changed during
     // it; otherwise the registers as they are now (as when paused)
     const FrameRegs& f = m_frames[1];

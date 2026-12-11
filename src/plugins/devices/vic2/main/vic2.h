@@ -277,6 +277,13 @@ protected:
      *  bands of lines (the VIC-IV's line-by-line registers). */
     int m_clipY0 = 0, m_clipY1 = FRAME_H;
     bool clipRow(int y) const { return y < m_clipY0 || y >= m_clipY1; }
+    /** The display window in frame pixels: 25 rows / 40 columns, or with
+     *  RSEL / CSEL clear the 24 / 38 the border leaves ($D011 bit 3, $D016 bit 3). */
+    void displayWindow(int& x0, int& x1, int& y0, int& y1) const {
+        const bool rsel = m_regs[SCR1] & SCR1_RSEL, csel = m_regs[SCR2] & SCR2_CSEL;
+        x0 = DISPLAY_X + (csel ? 0 : 7);  x1 = DISPLAY_X + DISPLAY_W - (csel ? 0 : 9);
+        y0 = DISPLAY_Y + (rsel ? 0 : 4);  y1 = DISPLAY_Y + DISPLAY_H - (rsel ? 0 : 4);
+    }
     /** Called as each raster line starts (m_rasterLine is the new line). */
     virtual void onLineStart() {}
     std::vector<uint32_t> m_sprCol;   ///< renderSprites' scratch: the winning sprite's colour

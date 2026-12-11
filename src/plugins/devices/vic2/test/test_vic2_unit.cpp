@@ -919,3 +919,63 @@ TEST_CASE(vic2_sprite_dma_y_expanded) {
     at(142, 20);
     ASSERT(!f.vic.baAt(142, 54));
 }
+
+// --- Scrolling and the 24-row / 38-column window ---
+
+namespace {
+// Character 1 solid, at screen position 0 only; the rest blank
+struct ScrollFixture : VicFixture {
+    std::vector<uint32_t> buf = std::vector<uint32_t>((size_t)VIC2::FRAME_W * VIC2::FRAME_H);
+    ScrollFixture() {
+        for (int i = 8; i < 16; ++i) charRom[i] = 0xFF;
+        bus.write8(0x0400, 1);
+        colorRam[0] = 1;                                     // white
+        vic.ioWrite(nullptr, 0xD020, 0x00);
+        vic.ioWrite(nullptr, 0xD021, 0x06);
+    }
+    uint32_t at(int x, int y) { vic.renderFrame(buf.data()); return buf[(size_t)y * VIC2::FRAME_W + x]; }
+};
+constexpr int X0 = VIC2::DISPLAY_X, Y0 = VIC2::DISPLAY_Y;
+} // namespace
+
+// YSCROLL 3 puts the first row at the window's top; each step moves it a line
+TEST_CASE(vic2_render_yscroll) {
+    ScrollFixture f;
+    const uint32_t white = f.vic.paletteColor(1), blue = f.vic.paletteColor(6);
+    f.vic.ioWrite(nullptr, 0xD011, 0x1B);                    // YSCROLL 3
+    ASSERT_EQ(f.at(X0, Y0), white);
+    ASSERT_EQ(f.at(X0, Y0 + 8), blue);
+    f.vic.ioWrite(nullptr, 0xD011, 0x1D);                    // YSCROLL 5: two lines down
+    ASSERT_EQ(f.at(X0, Y0), blue);                           // uncovered: background
+    ASSERT_EQ(f.at(X0, Y0 + 2), white);
+    ASSERT_EQ(f.at(X0, Y0 + 9), white);
+    ASSERT_EQ(f.at(X0, Y0 + 10), blue);
+}
+
+// XSCROLL moves the cells right; the pixels it uncovers are background
+TEST_CASE(vic2_render_xscroll) {
+    ScrollFixture f;
+    const uint32_t white = f.vic.paletteColor(1), blue = f.vic.paletteColor(6);
+    f.vic.ioWrite(nullptr, 0xD016, 0x0B);                    // CSEL, XSCROLL 3
+    ASSERT_EQ(f.at(X0, Y0), blue);
+    ASSERT_EQ(f.at(X0 + 2, Y0), blue);
+    ASSERT_EQ(f.at(X0 + 3, Y0), white);
+    ASSERT_EQ(f.at(X0 + 10, Y0), white);
+    ASSERT_EQ(f.at(X0 + 11, Y0), blue);
+}
+
+// RSEL/CSEL clear: the border covers 4 lines top and bottom and 7 pixels
+// left, 9 right
+TEST_CASE(vic2_render_24_rows_38_columns) {
+    ScrollFixture f;
+    const uint32_t black = f.vic.paletteColor(0), blue = f.vic.paletteColor(6);
+    f.vic.ioWrite(nullptr, 0xD011, 0x13);                    // 24 rows
+    f.vic.ioWrite(nullptr, 0xD016, 0x00);                    // 38 columns
+    ASSERT_EQ(f.at(X0 + 10, Y0 + 3), black);
+    ASSERT_EQ(f.at(X0 + 7, Y0 + 4), f.vic.paletteColor(1));    // character 0, inside
+    ASSERT_EQ(f.at(X0 + 6, Y0 + 5), black);
+    ASSERT_EQ(f.at(X0 + 100, VIC2::DISPLAY_Y + VIC2::DISPLAY_H - 5), blue);
+    ASSERT_EQ(f.at(X0 + 100, VIC2::DISPLAY_Y + VIC2::DISPLAY_H - 4), black);
+    ASSERT_EQ(f.at(X0 + VIC2::DISPLAY_W - 10, Y0 + 100), blue);
+    ASSERT_EQ(f.at(X0 + VIC2::DISPLAY_W - 9, Y0 + 100), black);
+}
