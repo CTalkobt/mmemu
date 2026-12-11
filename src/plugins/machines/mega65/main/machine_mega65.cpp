@@ -632,6 +632,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // Load HYPPO Hypervisor ROM (16 KB)
     // -----------------------------------------------------------------------
     auto* cpu45 = static_cast<MOS45GS02*>(cpu);
+    vic4->setHypervisorQuery([cpu45]() { return cpu45->isHypervisor(); });
     cpu45->setFastReadPages(mmu->fastPages(), physBus);
 
     // Set experimental prefix mode: default (false) = NEG/NEG always consumes as QUAD prefix

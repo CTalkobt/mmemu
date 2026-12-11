@@ -79,7 +79,7 @@ TEST_CASE(mega65_chips_vic4) {
     vic.setColorRam(mockColorRam.data());
 
     // Call renderFrame
-    std::vector<uint32_t> frameBuffer(VIC4::V4_FRAME_W * 312, 0);
+    std::vector<uint32_t> frameBuffer(VIC4::V4_FRAME_W * VIC4::V4_FRAME_H, 0);
     vic.renderFrame(frameBuffer.data());
 }
 

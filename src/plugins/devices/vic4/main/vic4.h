@@ -25,6 +25,11 @@ public:
     static constexpr int V4_FRAME_W    = 768; // 384 * 2
     static constexpr int V4_DISPLAY_W  = 640; // 320 * 2
     static constexpr int V4_DISPLAY_X  = 64;  // 32 * 2
+    // Two lines per raster line: viciv.vhdl's output is physical lines, two
+    // per VIC-II line (one per line in V400)
+    static constexpr int V4_FRAME_H    = 544; // FRAME_H * 2
+    static constexpr int V4_DISPLAY_Y  = 72;  // DISPLAY_Y * 2
+    static constexpr int V4_DISPLAY_H  = 400; // DISPLAY_H * 2
 
     VIC4();
     ~VIC4() override = default;
@@ -39,7 +44,7 @@ public:
 
     // IVideoOutput overrides
     VideoDimensions getDimensions() const override {
-        return {V4_FRAME_W, FRAME_H, V4_DISPLAY_W, DISPLAY_H};
+        return {V4_FRAME_W, V4_FRAME_H, V4_DISPLAY_W, V4_DISPLAY_H};
     }
     void renderFrame(uint32_t* buffer) override;
 
@@ -111,6 +116,9 @@ public:
     void applyVideoStandard();
     /** Called with true for NTSC, false for PAL when the standard is applied. */
     void setStandardHook(std::function<void(bool ntsc)> hook) { m_onStandard = std::move(hook); }
+    /** Whether the CPU is in the hypervisor: viciv.vhdl skips the side
+     *  border recompute of a $D06F write there (so as not to upset freezing). */
+    void setHypervisorQuery(std::function<bool()> q) { m_inHypervisor = std::move(q); }
     static constexpr int PAL_FRAME_LINES  = 313;
     static constexpr int NTSC_FRAME_LINES = 263;
     static constexpr int NTSC_FIRST_READ  = 6;    // vicii_first_raster 7, read one line behind
@@ -118,7 +126,7 @@ public:
 
     // Override VIC2 sprite rendering with VIC-IV extensions
     /**
-     * Draw the enabled sprites over a V4_FRAME_W x FRAME_H frame, clipped to
+     * Draw the enabled sprites over a V4_FRAME_W x V4_FRAME_H frame, clipped to
      * the display window. Mono, multicolour ($D01C, 8-bit $D025/$D026) and
      * 16-colour sprites (palette sprite*16+nibble); 24/64 wide, variable
      * height, X/Y expansion, SPR640. X is placed as in viciv.vhdl: physical
@@ -129,10 +137,14 @@ public:
     void renderSpritesV4(uint32_t* buf);
     /** Foreground pixels of the last background render (for $D01B); empty = none. */
     std::vector<uint8_t> m_fgMaskV4;
-    /** Clear the rows being drawn (m_clipY0-m_clipY1) of m_fgMaskV4. */
+    /** The frame lines being drawn: the raster rows m_clipY0-m_clipY1, two lines each. */
+    int pClip0() const { return m_clipY0 * 2; }
+    int pClip1() const { return m_clipY1 * 2; }
+    bool clipLine(int y) const { return y < pClip0() || y >= pClip1(); }
+    /** Clear the lines being drawn of m_fgMaskV4. */
     void clearFgMaskV4() {
-        if (m_fgMaskV4.size() != (size_t)V4_FRAME_W * FRAME_H) m_fgMaskV4.assign((size_t)V4_FRAME_W * FRAME_H, 0);
-        std::fill(m_fgMaskV4.begin() + (size_t)m_clipY0 * V4_FRAME_W, m_fgMaskV4.begin() + (size_t)m_clipY1 * V4_FRAME_W, 0);
+        if (m_fgMaskV4.size() != (size_t)V4_FRAME_W * V4_FRAME_H) m_fgMaskV4.assign((size_t)V4_FRAME_W * V4_FRAME_H, 0);
+        std::fill(m_fgMaskV4.begin() + (size_t)pClip0() * V4_FRAME_W, m_fgMaskV4.begin() + (size_t)pClip1() * V4_FRAME_W, 0);
     }
     /** The raster line drawn at frame row 0 (the text area's top, $33, is row DISPLAY_Y). */
     static constexpr int FIRST_FRAME_LINE = 0x33 - DISPLAY_Y;
@@ -142,6 +154,7 @@ public:
 
 private:
     std::function<void(bool)> m_onStandard;
+    std::function<bool()> m_inHypervisor;
 
     /** $D012 / raster compare line for the counter's line (see applyVideoStandard). */
     int reportedLine(int line) const override;
@@ -167,10 +180,10 @@ private:
     static int frameXOf(int physX) { return physX - (DEFAULT_SIDE_BORDER - V4_DISPLAY_X); }
     int legacyTop() const;         // raster_correction + single_top_border_200 - vicii_first_raster * 2
     int frameYOf(int physY) const;
-    /** Where the text starts and the window the border leaves, in frame pixels. */
+    /** Where the text starts and the window the border leaves, in frame pixels and lines. */
     struct Geometry { int textX, textY, x0, x1, y0, y1; };
     Geometry geometry() const;
-    /** Each frame row's span inside the border (x0 == x1: all border). */
+    /** Each frame line's span inside the border (x0 == x1: all border). */
     using Span = std::pair<int16_t, int16_t>;
     Span borderSpan(int y) const;
     std::vector<Span> m_liveWin;

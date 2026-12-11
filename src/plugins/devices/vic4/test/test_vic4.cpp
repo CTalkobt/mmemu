@@ -92,7 +92,7 @@ TEST_CASE(vic4_key_integration) {
 namespace {
 
 struct Vic4Fixture {
-    FlatMemoryBus bus{"system", 16};
+    FlatMemoryBus bus{"system", 20};     // bitplanes reach past 64 KB
     std::vector<uint8_t> charRom = std::vector<uint8_t>(4096, 0);
     std::vector<uint8_t> colorRam = std::vector<uint8_t>(1024, 0);
     VIC4 vic;
@@ -113,7 +113,7 @@ TEST_CASE(vic4_render_locked) {
     Vic4Fixture f;
     f.vic.ioWrite(nullptr, 0xD020, 0x01); // white border
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
     ASSERT_EQ(buf[0], (uint32_t)0xFFFFFFFF); // VIC2 rendering
 }
@@ -126,7 +126,7 @@ TEST_CASE(vic4_render_unlocked_vic3_fallback) {
     f.vic.ioWrite(nullptr, 0xD054, 0x00);
     f.vic.ioWrite(nullptr, 0xD020, 0x01);
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
     ASSERT_EQ(buf[0], f.vic.getPaletteRGBA(1));
 }
@@ -220,11 +220,11 @@ TEST_CASE(vic4_fcm_basic) {
     // Color RAM: fg color for $FF substitution (not used here)
     f.colorRam[0] = 0x01;
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     int px = VIC4::V4_DISPLAY_X;
-    int py = VIC2::DISPLAY_Y;
+    int py = VIC4::V4_DISPLAY_Y;
 
     // Pixel 0 = palette 5 (green), doubled in 40-col mode
     ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(5));
@@ -258,11 +258,11 @@ TEST_CASE(vic4_fcm_ff_uses_color_ram) {
     // Color RAM: fg = palette index 7 (yellow)
     f.colorRam[0] = 7;
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     int px = VIC4::V4_DISPLAY_X;
-    int py = VIC2::DISPLAY_Y;
+    int py = VIC4::V4_DISPLAY_Y;
 
     // $FF pixel → uses colour RAM fg (index 7)
     ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(7));
@@ -294,11 +294,11 @@ TEST_CASE(vic4_fcm_chr16) {
 
     f.colorRam[0] = 0x01;
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     int px = VIC4::V4_DISPLAY_X;
-    int py = VIC2::DISPLAY_Y;
+    int py = VIC4::V4_DISPLAY_Y;
     ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(3));
 }
 
@@ -324,11 +324,11 @@ TEST_CASE(vic4_fcm_fclrlo_only) {
     // Put something visible in FCM data
     f.bus.write8(0x2000 + 256 * 64, 5);
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     int px = VIC4::V4_DISPLAY_X;
-    int py = VIC2::DISPLAY_Y;
+    int py = VIC4::V4_DISPLAY_Y;
     // Should be border (black), not palette 5 — FCM skipped this char
     ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(0));
 }
@@ -364,11 +364,11 @@ TEST_CASE(vic4_ncm_basic) {
     // Row 0, byte 0: high nibble=3, low nibble=5 → pixels: $A3, $A5
     f.bus.write8(0x2000, 0x35);
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     int px = VIC4::V4_DISPLAY_X;
-    int py = VIC2::DISPLAY_Y;
+    int py = VIC4::V4_DISPLAY_Y;
 
     // Left pixel: upper 4 bits from colour RAM ($A0) | high nibble (3) = $A3
     // Doubled in 40-col mode: px+0 and px+1
@@ -402,11 +402,11 @@ TEST_CASE(vic4_ncm_nibble_f_uses_color_ram) {
     // NCM data: byte = $FF → high nibble=$F, low nibble=$F
     f.bus.write8(0x2000, 0xFF);
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     int px = VIC4::V4_DISPLAY_X;
-    int py = VIC2::DISPLAY_Y;
+    int py = VIC4::V4_DISPLAY_Y;
 
     // Nibble $F → use full colour RAM value (0x78) as palette index
     ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(0x78));
@@ -435,11 +435,11 @@ TEST_CASE(vic4_ncm_zero_nibble_is_bg) {
     // NCM data: $00 → both nibbles = 0 → background
     f.bus.write8(0x2000, 0x00);
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     int px = VIC4::V4_DISPLAY_X;
-    int py = VIC2::DISPLAY_Y;
+    int py = VIC4::V4_DISPLAY_Y;
     ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(2));
 }
 
@@ -515,16 +515,16 @@ TEST_CASE(vic4_fcm_variable_rows) {
     f.bus.write8(0x2080, 7); // char 2 pixel 0 = palette 7
     f.colorRam[40] = 0x01;
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     int px = VIC4::V4_DISPLAY_X;
     // Row 0
-    ASSERT_EQ(buf[VIC2::DISPLAY_Y * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(5));
+    ASSERT_EQ(buf[VIC4::V4_DISPLAY_Y * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(5));
     // Row 1 (8 pixels down)
-    ASSERT_EQ(buf[(VIC2::DISPLAY_Y + 8) * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(7));
+    ASSERT_EQ(buf[(VIC4::V4_DISPLAY_Y + 16) * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(7));
     // Row 2 should NOT have been rendered (only 2 rows) — stays as border (black)
-    ASSERT_EQ(buf[(VIC2::DISPLAY_Y + 16) * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(0));
+    ASSERT_EQ(buf[(VIC4::V4_DISPLAY_Y + 32) * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(0));
 }
 
 TEST_CASE(vic4_fcm_linestep) {
@@ -554,12 +554,12 @@ TEST_CASE(vic4_fcm_linestep) {
     f.bus.write8(0x2080, 9); // char 2 pixel 0 = palette 9
     f.colorRam[40] = 0x01; // colour RAM still uses cellIdx = row*cols+col = 1*40+0 = 40
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     int px = VIC4::V4_DISPLAY_X;
-    ASSERT_EQ(buf[VIC2::DISPLAY_Y * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(3));
-    ASSERT_EQ(buf[(VIC2::DISPLAY_Y + 8) * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(9));
+    ASSERT_EQ(buf[VIC4::V4_DISPLAY_Y * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(3));
+    ASSERT_EQ(buf[(VIC4::V4_DISPLAY_Y + 16) * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(9));
 }
 
 TEST_CASE(vic4_ncm_without_chr16_is_fcm) {
@@ -585,11 +585,11 @@ TEST_CASE(vic4_ncm_without_chr16_is_fcm) {
     // FCM data: pixel 0 = palette 5
     f.bus.write8(0x2000, 5);
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     int px = VIC4::V4_DISPLAY_X;
-    int py = VIC2::DISPLAY_Y;
+    int py = VIC4::V4_DISPLAY_Y;
     // Should render as FCM (byte=5 → palette 5), not NCM
     ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(5));
 }
@@ -599,7 +599,7 @@ TEST_CASE(vic4_ncm_without_chr16_is_fcm) {
 // Frame position of VIC-IV sprite coordinates (VIC-II resolution): X=24, Y=50
 // is the display's top-left, each sprite pixel two physical pixels wide.
 static int sprFx(int x) { return VIC4::V4_DISPLAY_X + (x - 24) * 2; }
-static int sprFy(int y) { return VIC2::DISPLAY_Y + (y - 50); }
+static int sprFy(int y) { return VIC4::V4_DISPLAY_Y + (y - 50) * 2; }   // two frame lines per VIC-II line
 
 TEST_CASE(vic4_sprite_extended_height) {
     Vic4Fixture f;
@@ -636,18 +636,18 @@ TEST_CASE(vic4_sprite_extended_height) {
         f.bus.write8(0x0340 + r * 3 + 2, 0xFF);
     }
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     int fx = sprFx(50), fy = sprFy(60);
     // Row 0 should be white
     ASSERT_EQ(buf[fy * VIC4::V4_FRAME_W + fx], f.vic.getPaletteRGBA(1));
     // Row 21 (beyond VIC-II limit) should also be white
-    ASSERT_EQ(buf[(fy + 21) * VIC4::V4_FRAME_W + fx], f.vic.getPaletteRGBA(1));
+    ASSERT_EQ(buf[(fy + 42) * VIC4::V4_FRAME_W + fx], f.vic.getPaletteRGBA(1));
     // Row 29 (last) should be white
-    ASSERT_EQ(buf[(fy + 29) * VIC4::V4_FRAME_W + fx], f.vic.getPaletteRGBA(1));
+    ASSERT_EQ(buf[(fy + 58) * VIC4::V4_FRAME_W + fx], f.vic.getPaletteRGBA(1));
     // Row 30 should NOT be sprite (background = black)
-    ASSERT_EQ(buf[(fy + 30) * VIC4::V4_FRAME_W + fx], f.vic.getPaletteRGBA(0));
+    ASSERT_EQ(buf[(fy + 60) * VIC4::V4_FRAME_W + fx], f.vic.getPaletteRGBA(0));
 }
 
 TEST_CASE(vic4_sprite_16colour) {
@@ -678,7 +678,7 @@ TEST_CASE(vic4_sprite_16colour) {
     // Byte 0 of row 0: high nibble=5, low nibble=3
     f.bus.write8(0x0340, 0x53);
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     // Color = sprite# * 16 + nibble. Sprite 0 → 0*16+5=5, 0*16+3=3; each pixel doubled
@@ -711,7 +711,7 @@ TEST_CASE(vic4_sprite_16colour_transparent) {
     // Nibble 0 = transparent
     f.bus.write8(0x0340, 0x05); // high=0 (transparent), low=5
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     // First pixel: transparent → background (blue)
@@ -746,7 +746,7 @@ TEST_CASE(vic4_sprite_y_msb) {
     f.bus.write8(0x0341, 0xFF);
     f.bus.write8(0x0342, 0xFF);
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
     int fx = sprFx(50), fy = sprFy(100);
     ASSERT_EQ(buf[fy * VIC4::V4_FRAME_W + fx], f.vic.getPaletteRGBA(1));
@@ -789,7 +789,7 @@ TEST_CASE(vic4_sprite_pointer_relocation) {
     f.bus.write8(0x0381, 0xFF);
     f.bus.write8(0x0382, 0xFF);
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     ASSERT_EQ(buf[sprFy(60) * VIC4::V4_FRAME_W + sprFx(50)], f.vic.getPaletteRGBA(1));
@@ -819,7 +819,7 @@ TEST_CASE(vic4_sprite_multicolor) {
     f.bus.write8(0x07F8, 0x0D);
     f.bus.write8(0x0340, 0x1B);             // pairs 00 01 10 11
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
     int fx = sprFx(100), fy = sprFy(100);
     // Each sprite pixel is 2 physical pixels; a multicolour pair is 4
@@ -852,7 +852,7 @@ TEST_CASE(vic4_sprite_spr640_and_clipping) {
     f.bus.write8(0x07F8, 0x0D);
     f.bus.write8(0x0340, 0xFF); f.bus.write8(0x0341, 0xFF); f.bus.write8(0x0342, 0xFF);
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
     int fy = sprFy(100);
     ASSERT_EQ(buf[fy * VIC4::V4_FRAME_W + VIC4::V4_DISPLAY_X - 1], f.vic.getPaletteRGBA(0));  // border
@@ -885,7 +885,7 @@ TEST_CASE(vic4_sprite_background_priority) {
     f.bus.write8(0x07F8, 0x0D);
     f.bus.write8(0x0340, 0xFF);
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     int fx = sprFx(24), fy = sprFy(50);
     f.vic.renderFrame(buf);
     ASSERT_EQ(buf[fy * VIC4::V4_FRAME_W + fx], f.vic.getPaletteRGBA(1));      // in front
@@ -925,7 +925,7 @@ TEST_CASE(vic4_textxpos_and_sprite_first_x) {
     f.bus.write8(0x07F8, 0x0D);
     f.bus.write8(0x0340, 0x80);                     // one sprite pixel
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     int fy = sprFy(100);
     f.vic.renderFrame(buf);
     ASSERT_EQ(buf[fy * VIC4::V4_FRAME_W + sprFx(100)], f.vic.getPaletteRGBA(1));
@@ -1125,14 +1125,14 @@ TEST_CASE(vic4_bitplane16_basic) {
 
     // Plane 0: first byte = 0xFF (all bits set → bit 0 of nibble)
     f.bus.write8(0x0000, 0xFF);
-    // Plane 1: first byte = 0xFF (all bits set → bit 1 of nibble)
-    f.bus.write8(0x2000, 0xFF);
+    // Plane 1 (odd planes from the second 64 KB): first byte = 0xFF
+    f.bus.write8(0x10000, 0xFF);
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     int px = VIC4::V4_DISPLAY_X;
-    int py = VIC2::DISPLAY_Y;
+    int py = VIC4::V4_DISPLAY_Y;
     // Both planes set → nibble = 0b11 = 3 → palette index 3
     ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(3));
 }
@@ -1155,13 +1155,13 @@ TEST_CASE(vic4_bitplane16_transparent) {
     // Both planes zero → nibble = 0 → colour 0 (palette 0 = black, not border)
     // In 16-colour bitplane, 0 is still rendered (not transparent in basic mode)
     f.bus.write8(0x0000, 0x00);
-    f.bus.write8(0x2000, 0x00);
+    f.bus.write8(0x10000, 0x00);
 
-    uint32_t buf[VIC4::V4_FRAME_W * VIC2::FRAME_H];
+    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
 
     int px = VIC4::V4_DISPLAY_X;
-    int py = VIC2::DISPLAY_Y;
+    int py = VIC4::V4_DISPLAY_Y;
     ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(0));
 }
 
@@ -1296,14 +1296,14 @@ TEST_CASE(vic4_frame_pixel_format_matches_vic2) {
         // VIC-IV locked (VIC-II personality) and unlocked (VIC-III/IV rendering)
         Vic4Fixture locked;
         locked.vic.ioWrite(nullptr, 0xD020, col);
-        std::vector<uint32_t> bl(VIC4::V4_FRAME_W * VIC2::FRAME_H);
+        std::vector<uint32_t> bl(VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
         locked.vic.renderFrame(bl.data());
 
         Vic4Fixture unlocked;
         unlocked.unlock();
         unlocked.vic.ioWrite(nullptr, 0xD054, 0x00);
         unlocked.vic.ioWrite(nullptr, 0xD020, col);
-        std::vector<uint32_t> bu(VIC4::V4_FRAME_W * VIC2::FRAME_H);
+        std::vector<uint32_t> bu(VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
         unlocked.vic.renderFrame(bu.data());
 
         ASSERT_EQ(bl[0], b2[0]);
@@ -1329,7 +1329,8 @@ void finishFrame(VIC4& vic) {
     vic.tick(1);
 }
 constexpr int ROW_OF = VIC4::FIRST_FRAME_LINE;   // raster line of frame row 0
-uint32_t px(const std::vector<uint32_t>& b, int x, int y) { return b[(size_t)y * VIC4::V4_FRAME_W + x]; }
+// The first frame line of raster row y (frame lines are two to a raster line)
+uint32_t px(const std::vector<uint32_t>& b, int x, int y) { return b[(size_t)y * 2 * VIC4::V4_FRAME_W + x]; }
 } // namespace
 
 // A register written during a raster line shows from the next line: the
@@ -1342,7 +1343,7 @@ TEST_CASE(vic4_line_buffer_register_split) {
     tickTo(f.vic, 100, 20);
     f.vic.ioWrite(nullptr, 0xD021, 0x05);
     finishFrame(f.vic);
-    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
     f.vic.renderFrame(buf.data());
     const int x = VIC4::V4_DISPLAY_X + 100;
     ASSERT_EQ(px(buf, x, 60), f.vic.getPaletteRGBA(2));
@@ -1361,7 +1362,7 @@ TEST_CASE(vic4_border_changes_mid_line) {
     tickTo(f.vic, 100, 30);                      // the beam in the text area
     f.vic.ioWrite(nullptr, 0xD020, 0x07);
     finishFrame(f.vic);
-    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
     f.vic.renderFrame(buf.data());
     const int y = 100 - ROW_OF, right = VIC4::V4_FRAME_W - 1;
     ASSERT_EQ(px(buf, 0, y - 1), f.vic.getPaletteRGBA(1));
@@ -1385,7 +1386,7 @@ TEST_CASE(vic4_line_buffer_locked_split) {
     tickTo(f.vic, 150, 10);
     f.vic.ioWrite(nullptr, 0xD021, 0x05);
     finishFrame(f.vic);
-    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H), before(buf.size()), after(buf.size());
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H), before(buf.size()), after(buf.size());
     f.vic.renderFrame(buf.data());
     ref.vic.ioWrite(nullptr, 0xD021, 0x02);
     ref.vic.renderFrame(before.data());
@@ -1406,7 +1407,7 @@ TEST_CASE(vic4_line_buffer_paused_poke_shows) {
     finishFrame(f.vic);
     finishFrame(f.vic);
     f.vic.ioWrite(nullptr, 0xD021, 0x09);
-    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
     f.vic.renderFrame(buf.data());
     ASSERT_EQ(px(buf, VIC4::V4_DISPLAY_X + 100, 60), f.vic.getPaletteRGBA(9));
     ASSERT_EQ(px(buf, VIC4::V4_DISPLAY_X + 100, 200), f.vic.getPaletteRGBA(9));
@@ -1419,7 +1420,7 @@ TEST_CASE(vic4_line_buffer_memory_split) {
     Vic4Fixture f, ref;
     for (Vic4Fixture* x : {&f, &ref})
         for (int i = 8; i < 16; ++i) x->charRom[i] = 0xFF;      // character 1: solid
-    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H), blank(buf.size()), solid(buf.size());
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H), blank(buf.size()), solid(buf.size());
     ref.vic.renderFrame(blank.data());
     for (int i = 0; i < 1000; ++i) ref.bus.write8(0x0400 + i, 1);
     ref.vic.tick(1);
@@ -1475,7 +1476,7 @@ TEST_CASE(vic4_render_text_position_and_borders) {
     for (int i = 8; i < 16; ++i) f.bus.write8(0x2000 + i, 0xFF);   // character 1: solid
     f.bus.write8(0x0400, 1);
     f.colorRam[0] = 1;
-    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
     const int X0 = VIC4::V4_DISPLAY_X, Y0 = VIC2::DISPLAY_Y;
     f.vic.renderFrame(buf.data());
     const uint32_t border = px(buf, 0, 0), fg = px(buf, X0, Y0), bg = px(buf, X0 + 16, Y0);
@@ -1504,9 +1505,10 @@ TEST_CASE(vic4_render_text_position_and_borders) {
     ASSERT_EQ(px(buf, X0 + 20, Y0 + 8), fg);
 }
 
-// Bitplanes (without 16-colour pairs too) start where the character
-// generator does and are clipped by the border; H640 shows all 80 bytes
-TEST_CASE(vic4_bitplanes_at_text_position) {
+// bitplanes.vhdl: bitplanes (without 16-colour pairs too) start at the
+// display's top-left, moved by $D03C/$D03D, are clipped by the border, and
+// are in 8x8 cards; H640 shows all 640 pixels
+TEST_CASE(vic4_bitplanes_position_and_cards) {
     Vic4Fixture f;
     f.unlock();
     f.vic.ioWrite(nullptr, 0xD020, 0x02);
@@ -1514,30 +1516,85 @@ TEST_CASE(vic4_bitplanes_at_text_position) {
     f.vic.ioWrite(nullptr, 0xD032, 0x01);            // plane 0 at $0000
     f.vic.ioWrite(nullptr, 0xD033, 0x00);
     f.vic.ioWrite(nullptr, 0xD03B, 0);
-    f.bus.write8(0x0000, 0x80);                      // the first pixel only
-    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H);
+    f.bus.write8(0x0000, 0x80);                      // line 0, the first pixel
+    f.bus.write8(0x0001, 0x40);                      // line 1 (same card), the second
+    f.bus.write8(0x0008, 0x80);                      // line 0, the next card: pixel 8
+    f.bus.write8(320, 0x80);                         // line 8: the next card row
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
     const int X0 = VIC4::V4_DISPLAY_X, Y0 = VIC2::DISPLAY_Y;
     const uint32_t one = f.vic.getPaletteRGBA(1), zero = f.vic.getPaletteRGBA(0);
     f.vic.renderFrame(buf.data());
     ASSERT_EQ(px(buf, X0, Y0), one);
     ASSERT_EQ(px(buf, X0 + 1, Y0), one);
     ASSERT_EQ(px(buf, X0 + 2, Y0), zero);
+    ASSERT_EQ(px(buf, X0 + 2, Y0 + 1), one);
+    ASSERT_EQ(px(buf, X0 + 16, Y0), one);
+    ASSERT_EQ(px(buf, X0, Y0 + 8), one);
     ASSERT_EQ(px(buf, X0 - 1, Y0), px(buf, 0, 0));   // border
 
-    f.vic.ioWrite(nullptr, 0xD04C, 80 + 8);          // 8 physical pixels right
-    f.vic.ioWrite(nullptr, 0xD04E, 104 + 4);         // 2 frame rows down
+    f.vic.ioWrite(nullptr, 0xD03C, 4);               // 4 VIC-II pixels right
+    f.vic.ioWrite(nullptr, 0xD03D, 2);               // 2 lines down
     f.vic.renderFrame(buf.data());
     ASSERT(px(buf, X0, Y0) != one);
     ASSERT_EQ(px(buf, X0 + 8, Y0 + 2), one);
+    f.vic.ioWrite(nullptr, 0xD03C, 0);
+    f.vic.ioWrite(nullptr, 0xD03D, 0);
 
-    f.vic.ioWrite(nullptr, 0xD04C, 80);
-    f.vic.ioWrite(nullptr, 0xD04E, 104);
     f.vic.ioWrite(nullptr, 0xD031, VIC3::D031_BPM | VIC3::D031_H640);
-    f.bus.write8(79, 0x01);                          // the last pixel of the 640
-    f.vic.ioWrite(nullptr, 0xD04C, 80);              // (H640 moved the text 2 left)
+    f.bus.write8(79 * 8, 0x01);                      // the last card of line 0: pixel 639
+    f.vic.ioWrite(nullptr, 0xD05C, 80);              // (the side border as it was)
     f.vic.renderFrame(buf.data());
     ASSERT_EQ(px(buf, X0 + 639, Y0), one);
     ASSERT_EQ(px(buf, X0 + 638, Y0), zero);
+}
+
+// V400 bitplanes: the frame's two lines of a raster line come from the odd
+// ($D033 bits 7-5) and even (bits 3-1) address sets; without V400 both from
+// the even set
+TEST_CASE(vic4_bitplanes_v400_interlace) {
+    Vic4Fixture f;
+    f.unlock();
+    f.vic.ioWrite(nullptr, 0xD031, VIC3::D031_BPM);
+    f.vic.ioWrite(nullptr, 0xD032, 0x01);
+    f.vic.ioWrite(nullptr, 0xD033, 0x20);            // even set $0000, odd set $2000
+    f.vic.ioWrite(nullptr, 0xD03B, 0);
+    f.bus.write8(0x0000, 0x80);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    const int X0 = VIC4::V4_DISPLAY_X, L0 = VIC4::V4_DISPLAY_Y;
+    auto at = [&](int x, int y) { return buf[(size_t)y * VIC4::V4_FRAME_W + x]; };
+    const uint32_t one = f.vic.getPaletteRGBA(1), zero = f.vic.getPaletteRGBA(0);
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(at(X0, L0), one);
+    ASSERT_EQ(at(X0, L0 + 1), one);
+    f.vic.ioWrite(nullptr, 0xD031, VIC3::D031_BPM | VIC3::D031_V400);
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(at(X0, L0), zero);                     // the odd set: nothing there
+    ASSERT_EQ(at(X0, L0 + 1), one);
+}
+
+// V400 text: 50 rows, each character line one frame line
+TEST_CASE(vic4_v400_text_rows) {
+    Vic4Fixture f;
+    f.unlock();
+    f.vic.ioWrite(nullptr, 0xD068, 0x00);            // CHARPTR $2000
+    f.vic.ioWrite(nullptr, 0xD069, 0x20);
+    f.vic.ioWrite(nullptr, 0xD06A, 0x00);
+    f.bus.write8(0x2008, 0xFF);                      // character 1: its first line only
+    f.bus.write8(0x0400, 1);
+    f.bus.write8(0x0400 + 40 * 49, 1);               // row 49
+    f.colorRam[0] = 1;
+    f.colorRam[40 * 49] = 1;
+    f.vic.ioWrite(nullptr, 0xD031, VIC3::D031_V400);
+    ASSERT_EQ(f.vic.getDispRows(), 50);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    const int X0 = VIC4::V4_DISPLAY_X, L0 = VIC4::V4_DISPLAY_Y;
+    auto at = [&](int x, int y) { return buf[(size_t)y * VIC4::V4_FRAME_W + x]; };
+    f.vic.renderFrame(buf.data());
+    const uint32_t fg = at(X0, L0), bg = at(X0, L0 + 1);
+    ASSERT(fg != bg);
+    ASSERT_EQ(at(X0, L0 + 8 * 49), fg);              // row 49 starts 392 lines down
+    ASSERT_EQ(at(X0, L0 + 8 * 49 + 1), bg);
+    ASSERT_EQ(at(X0, L0 + VIC4::V4_DISPLAY_H), at(0, 0));   // then the border
 }
 
 // border_x_left/right change only when the VHDL recomputes them: a $D05C
@@ -1547,7 +1604,7 @@ TEST_CASE(vic4_side_borders_recomputed_when_written) {
     f.unlock();
     f.vic.ioWrite(nullptr, 0xD020, 0x02);
     f.vic.ioWrite(nullptr, 0xD021, 0x06);
-    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
     const int X0 = VIC4::V4_DISPLAY_X, Y0 = VIC2::DISPLAY_Y;
     f.vic.renderFrame(buf.data());
     const uint32_t border = px(buf, 0, 0), bg = px(buf, X0 + 100, Y0 + 100);
@@ -1568,4 +1625,29 @@ TEST_CASE(vic4_side_borders_recomputed_when_written) {
     f.vic.ioWrite(nullptr, 0xD016, 0xC8);            // 40 columns at once
     f.vic.renderFrame(buf.data());
     ASSERT_EQ(px(buf, X0, Y0 + 50), bg);
+}
+
+// A $D06F write recomputes the side borders, but not in the hypervisor
+// (viciv.vhdl: "only if not in hypervisor mode, so that we don't mess up
+// freezing")
+TEST_CASE(vic4_d06f_side_borders_not_in_hypervisor) {
+    Vic4Fixture f;
+    f.unlock();
+    bool hyper = true;
+    f.vic.setHypervisorQuery([&]() { return hyper; });
+    f.vic.ioWrite(nullptr, 0xD020, 0x02);
+    f.vic.ioWrite(nullptr, 0xD021, 0x06);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    const int X0 = VIC4::V4_DISPLAY_X, Y0 = VIC2::DISPLAY_Y;
+    f.vic.ioWrite(nullptr, 0xD05D, 0x40);            // hot registers off
+    f.vic.ioWrite(nullptr, 0xD016, 0xC0);            // 38 columns, pending
+    f.vic.ioWrite(nullptr, 0xD06F, 0x00);            // in the hypervisor: no recompute
+    f.vic.renderFrame(buf.data());
+    const uint32_t border = px(buf, 0, 0);
+    ASSERT(px(buf, X0, Y0 + 50) != border);
+    hyper = false;
+    f.vic.ioWrite(nullptr, 0xD06F, 0x00);            // outside it: recomputed
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(px(buf, X0, Y0 + 50), border);
+    ASSERT(px(buf, X0 + 14, Y0 + 50) != border);
 }
