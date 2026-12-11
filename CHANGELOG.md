@@ -57,6 +57,12 @@ The canonical version is defined in the `VERSION` file at the repository root.
   of each raster line come from the odd and even sets; without it both from
   the even set (odd raster lines used the odd set before). H640 bitplanes
   show all 640 pixels, clipped by the border.
+- VIC-IV CHRYSCL (`$D05B`, physical lines per character line - 1) sets the
+  text's height, stepped as viciv.vhdl's chargen_y counter does (scale 2
+  gives lines of 3 and 2); the hot registers set it to 1, or 0 in V400.
+  `$D031` bit 0 (interlace) changes only the composite / 15 kHz output's
+  fields (frame_generator.vhdl, pixel_driver.vhdl): the HDMI/VGA picture,
+  which mmsim draws, shows every line of V400 each frame.
 
 ### MEGA65: faster at 40.5 MHz
 
