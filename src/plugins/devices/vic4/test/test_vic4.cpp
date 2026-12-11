@@ -462,14 +462,14 @@ TEST_CASE(vic4_chrcount_custom) {
 TEST_CASE(vic4_disprows_default) {
     Vic4Fixture f;
     f.unlock();
-    // Default DISPROWS = 0 → 25
+    // DISPROWS holds the last row's number (viciv.vhdl display_row_count): 24 → 25
     ASSERT_EQ(f.vic.getDispRows(), 25);
 }
 
 TEST_CASE(vic4_disprows_custom) {
     Vic4Fixture f;
     f.unlock();
-    f.vic.ioWrite(nullptr, 0xD07B, 50); // 50 rows
+    f.vic.ioWrite(nullptr, 0xD07B, 49); // 50 rows
     ASSERT_EQ(f.vic.getDispRows(), 50);
 }
 
@@ -494,7 +494,7 @@ TEST_CASE(vic4_fcm_variable_rows) {
 
     // FCM with only 2 rows
     f.vic.ioWrite(nullptr, 0xD054, VIC4::D054_FCLRLO);
-    f.vic.ioWrite(nullptr, 0xD07B, 2); // 2 rows
+    f.vic.ioWrite(nullptr, 0xD07B, 1); // 2 rows
     f.vic.ioWrite(nullptr, 0xD020, 0x00);
     f.vic.ioWrite(nullptr, 0xD021, 0x00);
 
@@ -1441,4 +1441,65 @@ TEST_CASE(vic4_line_buffer_memory_split) {
     // Stopped: after a few calls with no new frame, memory as it is
     for (int k = 0; k < 4; ++k) f.vic.renderFrame(buf.data());
     ASSERT_EQ(px(buf, x, 110 - ROW_OF), px(solid, x, 110 - ROW_OF));
+}
+
+// viciv_interpret_legacy_mode_registers: the hot registers set the text's
+// rows, its first line and the top and bottom border (physical lines; PAL's
+// 25 rows start at 104)
+TEST_CASE(vic4_legacy_vertical_geometry) {
+    Vic4Fixture f;
+    f.unlock();
+    ASSERT_EQ(f.vic.getTopBorder(), (uint16_t)104);
+    ASSERT_EQ(f.vic.getBottomBorder(), (uint16_t)504);
+    ASSERT_EQ(f.vic.getTextYPos(), (uint16_t)104);
+    ASSERT_EQ(f.vic.getTextXPos(), (uint16_t)80);
+    ASSERT_EQ(f.vic.getDispRows(), 25);
+    f.vic.ioWrite(nullptr, 0xD011, 0x10);            // 24 rows, Y scroll 0
+    ASSERT_EQ(f.vic.getTopBorder(), (uint16_t)112);
+    ASSERT_EQ(f.vic.getBottomBorder(), (uint16_t)496);
+    ASSERT_EQ(f.vic.getTextYPos(), (uint16_t)98);
+    f.vic.ioWrite(nullptr, 0xD031, 0x08);            // V400: 50 rows
+    ASSERT_EQ(f.vic.getDispRows(), 50);
+}
+
+// The text is drawn at TEXTXPOS/TEXTYPOS, inside the border that $D05C and
+// TBDRPOS/BBDRPOS leave
+TEST_CASE(vic4_render_text_position_and_borders) {
+    Vic4Fixture f;
+    f.unlock();
+    f.vic.ioWrite(nullptr, 0xD020, 0x02);
+    f.vic.ioWrite(nullptr, 0xD021, 0x06);
+    f.vic.ioWrite(nullptr, 0xD068, 0x00);            // CHARPTR $2000
+    f.vic.ioWrite(nullptr, 0xD069, 0x20);
+    f.vic.ioWrite(nullptr, 0xD06A, 0x00);
+    for (int i = 8; i < 16; ++i) f.bus.write8(0x2000 + i, 0xFF);   // character 1: solid
+    f.bus.write8(0x0400, 1);
+    f.colorRam[0] = 1;
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC2::FRAME_H);
+    const int X0 = VIC4::V4_DISPLAY_X, Y0 = VIC2::DISPLAY_Y;
+    f.vic.renderFrame(buf.data());
+    const uint32_t border = px(buf, 0, 0), fg = px(buf, X0, Y0), bg = px(buf, X0 + 16, Y0);
+    ASSERT(border != fg && fg != bg && bg != border);
+    ASSERT_EQ(px(buf, X0 - 1, Y0), border);
+    ASSERT_EQ(px(buf, X0, Y0 - 1), border);
+
+    f.vic.ioWrite(nullptr, 0xD04C, 80 + 16);         // 16 physical pixels right
+    f.vic.ioWrite(nullptr, 0xD04E, 104 + 16);        // 16 physical lines (8 frame rows) down
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(px(buf, X0, Y0), bg);
+    ASSERT_EQ(px(buf, X0 + 15, Y0 + 8), bg);
+    ASSERT_EQ(px(buf, X0 + 16, Y0 + 7), bg);
+    ASSERT_EQ(px(buf, X0 + 16, Y0 + 8), fg);
+    ASSERT_EQ(px(buf, X0 + 31, Y0 + 15), fg);
+
+    f.vic.ioWrite(nullptr, 0xD05C, 100);             // side border 20 physical pixels wider
+    f.vic.ioWrite(nullptr, 0xD048, 120);             // top border 8 frame rows lower
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(px(buf, X0 + 19, Y0 + 50), border);
+    ASSERT_EQ(px(buf, X0 + 20, Y0 + 50), bg);
+    ASSERT_EQ(px(buf, X0 + VIC4::V4_DISPLAY_W - 21, Y0 + 50), bg);
+    ASSERT_EQ(px(buf, X0 + VIC4::V4_DISPLAY_W - 20, Y0 + 50), border);
+    ASSERT_EQ(px(buf, X0 + 100, Y0 + 7), border);
+    ASSERT_EQ(px(buf, X0 + 100, Y0 + 8), bg);
+    ASSERT_EQ(px(buf, X0 + 20, Y0 + 8), fg);
 }

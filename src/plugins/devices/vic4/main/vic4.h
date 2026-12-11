@@ -73,7 +73,7 @@ public:
 
     // Display geometry accessors
     int getChrCount() const;       // $D05E: characters per row
-    int getDispRows() const;       // $D07B: text rows
+    int getDispRows() const;       // $D07B: text rows (the register holds rows - 1)
     uint16_t getLineStep() const;  // $D058-$D059: bytes between rows
 
     // Border positions
@@ -148,6 +148,27 @@ private:
 
     bool m_c128Fast = false;  // C128 2 MHz bit ($D030.0 in VIC-II I/O mode)
     void interpretLegacyRegisters();
+    /** The legacy registers' text position, borders and rows (viciv.vhdl
+     *  viciv_interpret_legacy_mode_registers): $D04C-$D04F, $D048-$D04B, $D07B. */
+    void legacyGeometry();
+
+    // viciv.vhdl coordinates: physical pixels across (800 wide, the text at
+    // the side border, 80, by default), physical lines down (two per VIC-II
+    // line). The frame shows physical X 16-783 and VIC-II raster lines from
+    // FIRST_FRAME_LINE; the top border's edge for 25 rows (raster $33) is
+    // physical line 104 in PAL, 42 in NTSC.
+    static constexpr int DEFAULT_SIDE_BORDER = 80;
+    static constexpr int PHYS_DISPLAY_W = 800;
+    static int frameXOf(int physX) { return physX - (DEFAULT_SIDE_BORDER - V4_DISPLAY_X); }
+    int legacyTop() const;         // raster_correction + single_top_border_200 - vicii_first_raster * 2
+    int frameYOf(int physY) const;
+    /** Where the text starts and the window the border leaves, in frame pixels. */
+    struct Geometry { int textX, textY, x0, x1, y0, y1; };
+    Geometry geometry() const;
+    /** Each frame row's span inside the border (x0 == x1: all border). */
+    using Span = std::pair<int16_t, int16_t>;
+    Span borderSpan(int y) const;
+    std::vector<Span> m_liveWin;
     void renderFCM(uint32_t* buf);
     void renderBitplanes16(uint32_t* buf);
     void renderBackground80col(uint32_t* buf);
@@ -185,7 +206,8 @@ private:
     /** Frame X (V4 pixels) of the beam in the current cycle. */
     int  beamFrameX() const;
     /** Paint the border pixels of frame rows y0-y1 from the border writes. */
-    void paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint8_t& colour, int y0, int y1);
+    void paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint8_t& colour, int y0, int y1,
+                         const Span* win);
     std::vector<uint32_t> m_v2Frame;   // the VIC-II personality's FRAME_W frame
 
     // While something shows the frames (renderFrame was called in the last
