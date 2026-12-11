@@ -40,14 +40,23 @@ The canonical version is defined in the `VERSION` file at the repository root.
   `display_row_count`). The hot registers set them as the VHDL does: 25 rows
   from physical line 104 (PAL; 42 NTSC), 4 VIC-II lines in for 24 rows, the
   text 3 lines up moved by the Y scroll, 50 rows in V400. Sprites are placed
-  from the physical pixel and hidden by the border. Bitplanes, with or
-  without 16-colour pairs (unlocked, plain bitplanes drew text before), start
-  there too and are clipped by the border; H640 bitplanes show all 640
-  pixels (80 bytes a row, cut to 320 before). The side border's edges
+  from the physical pixel and hidden by the border. The side border's edges
   (border_x_left/right) are kept, recomputed only when the VHDL does: a
-  `$D05C`/`$D05D` or `$D06F` write, or a legacy register with the hot
-  registers on (`$D06F`'s is skipped in the hypervisor there; mmsim
-  recomputes it always).
+  `$D05C`/`$D05D` write, a `$D06F` write outside the hypervisor, or a legacy
+  register with the hot registers on.
+- The VIC-IV's frame is 768x544: two lines per raster line, as viciv.vhdl
+  outputs physical lines (it was 768x272, so screenshots are twice as high
+  and the GUI's kept ratio is no longer squashed). V400 text shows its 50
+  rows, a character line to each frame line; TEXTYPOS and the borders are
+  exact to the physical line.
+- VIC-IV bitplanes follow bitplanes.vhdl (unlocked, plain bitplanes drew text
+  before): from the display's top-left moved by `$D03C`/`$D03D` (signed
+  offsets, not a wrapping scroll), in 8x8 cards as the C64 bitmap (they were
+  read as linear rows), odd planes from the second 64 KB and the address
+  set's bits 3-1 / 7-5 as address bits 15-13. In V400 the frame's two lines
+  of each raster line come from the odd and even sets; without it both from
+  the even set (odd raster lines used the odd set before). H640 bitplanes
+  show all 640 pixels, clipped by the border.
 
 ### MEGA65: faster at 40.5 MHz
 
