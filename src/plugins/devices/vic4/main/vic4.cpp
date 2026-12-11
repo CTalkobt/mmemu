@@ -51,6 +51,7 @@ void VIC4::reset() {
     m_legacyTouched = false;
     applyVideoStandard();
     legacyGeometry();       // as the registers are: 25 rows, 40 columns
+    updateSideBorders();
 }
 
 void VIC4::applyVideoStandard() {
@@ -98,6 +99,15 @@ void VIC4::interpretLegacyRegisters() {
     m_extRegs[0x29] = (m_extRegs[0x29] & 0x3F) | ((m_bankBase >> 8) & 0xC0);
 
     legacyGeometry();
+    updateSideBorders();
+}
+
+void VIC4::updateSideBorders() {
+    // The side border, 7 / 9 VIC-II pixels (14 / 18 physical) more with CSEL clear
+    const int side = (int)getSideBorderWidth();
+    const bool csel = (m_regs[0x16] & 0x08) != 0;
+    m_borderLeft = side + (csel ? 0 : 14);
+    m_borderRight = PHYS_DISPLAY_W - side - (csel ? 0 : 18);
 }
 
 void VIC4::legacyGeometry() {
@@ -144,13 +154,9 @@ int VIC4::frameYOf(int physY) const {
 }
 
 VIC4::Geometry VIC4::geometry() const {
-    // border_x_left/right (viciv_update_side_border_dimensions): the side
-    // border, 7 / 9 VIC-II pixels (14 / 18 physical) more with CSEL clear
     Geometry g;
-    const int side = (int)getSideBorderWidth();
-    const bool csel = (m_regs[0x16] & 0x08) != 0;
-    g.x0 = std::clamp(frameXOf(side + (csel ? 0 : 14)), 0, (int)V4_FRAME_W);
-    g.x1 = std::clamp(frameXOf(PHYS_DISPLAY_W - side - (csel ? 0 : 18)), g.x0, (int)V4_FRAME_W);
+    g.x0 = std::clamp(frameXOf(m_borderLeft), 0, (int)V4_FRAME_W);
+    g.x1 = std::clamp(frameXOf(m_borderRight), g.x0, (int)V4_FRAME_W);
     g.y0 = std::clamp(frameYOf(getTopBorder()), 0, (int)FRAME_H);
     g.y1 = std::clamp(frameYOf(getBottomBorder()), g.y0, (int)FRAME_H);
     g.textX = frameXOf(getTextXPos());
@@ -202,6 +208,7 @@ bool VIC4::ioWrite(IBus* bus, uint32_t addr, uint8_t val) {
         const uint8_t old = m_extRegs[offset - 0x0040];
         m_extRegs[offset - 0x0040] = val;
         if (offset == 0x006F && ((old ^ val) & 0x80)) applyVideoStandard();
+        if (offset == 0x005C || offset == 0x005D || offset == 0x006F) updateSideBorders();
         if (offset == 0x005D) {
             // HOTREG: enabling applies a pending legacy write, disabling cancels it
             if (!(val & 0x80)) m_legacyTouched = false;
@@ -802,7 +809,8 @@ bool VIC4::LineRegs::sameBut20(const LineRegs& o) const {
         false, true,  true,  false, false, false, true,  true,
         true,
     };
-    if (bank != o.bank || locked != o.locked || std::memcmp(ext, o.ext, sizeof(ext)) != 0) return false;
+    if (bank != o.bank || locked != o.locked || borderLeft != o.borderLeft || borderRight != o.borderRight ||
+        std::memcmp(ext, o.ext, sizeof(ext)) != 0) return false;
     for (int i = 0; i < 64; ++i)
         if (!SKIP[i] && regs[i] != o.regs[i]) return false;
     return true;
@@ -813,6 +821,8 @@ void VIC4::captureRegs(LineRegs& r) const {
     std::memcpy(r.ext, m_extRegs, sizeof(r.ext));
     r.bank = m_bankBase;
     r.locked = m_locked;
+    r.borderLeft = (int16_t)m_borderLeft;
+    r.borderRight = (int16_t)m_borderRight;
 }
 
 void VIC4::loadRegs(const LineRegs& r) {
@@ -820,6 +830,8 @@ void VIC4::loadRegs(const LineRegs& r) {
     std::memcpy(m_extRegs, r.ext, sizeof(r.ext));
     m_bankBase = r.bank;
     m_locked = r.locked;
+    m_borderLeft = r.borderLeft;
+    m_borderRight = r.borderRight;
 }
 
 void VIC4::onLineStart() {
@@ -965,8 +977,8 @@ void VIC4::renderWithRegisters(uint32_t* buffer) {
     }
 
     // Check for bitplane mode with 16-colour extensions
-    uint8_t bp16ens = m_extRegs[0x31]; // $D071: 16-colour bitplane enables
-    if ((m_regs[REG_D031] & D031_BPM) && bp16ens) {
+    // Bitplanes (16-colour pairs per $D071, the others one bit per plane)
+    if (m_regs[REG_D031] & D031_BPM) {
         renderBitplanes16(buffer);
         renderSpritesV4(buffer);
         return;
@@ -991,8 +1003,13 @@ void VIC4::renderBitplanes16(uint32_t* buf) {
     uint8_t btBank    = getBackPalBank(); // Backdrop/Border
     uint8_t bpPal     = getBtPalBank();   // Bitplane palette
     uint32_t borderCol = getPaletteRGBA(m_regs[EXTCOL] & 0xFF, btBank);
+    uint32_t bgCol     = getPaletteRGBA(m_regs[BGCOL0] & 0xFF, btBank);
     for (int i = m_clipY0 * V4_FRAME_W; i < m_clipY1 * V4_FRAME_W; ++i) buf[i] = borderCol;
     clearFgMaskV4();
+    // From the character generator's start, inside the border
+    const Geometry geo = geometry();
+    for (int y = std::max(geo.y0, m_clipY0); y < std::min(geo.y1, m_clipY1); ++y)
+        std::fill(buf + (size_t)y * V4_FRAME_W + geo.x0, buf + (size_t)y * V4_FRAME_W + geo.x1, bgCol);
 
     uint8_t bpEnable = m_regs[REG_BPEN];
     uint8_t bpComp   = m_regs[0x3B];
@@ -1007,8 +1024,7 @@ void VIC4::renderBitplanes16(uint32_t* buf) {
 
     bool h640 = (m_regs[REG_D031] & D031_H640) != 0;
     int pixScale = h640 ? 1 : 2;
-    int pixelsPerLine = h640 ? 640 : 320;
-    if (pixelsPerLine > DISPLAY_W) pixelsPerLine = DISPLAY_W;
+    int pixelsPerLine = h640 ? 640 : 320;      // 80 or 40 bytes a row
 
     uint32_t bpAddrEven[8], bpAddrOdd[8];
     for (int i = 0; i < 8; ++i) {
@@ -1021,8 +1037,8 @@ void VIC4::renderBitplanes16(uint32_t* buf) {
 
     for (int y = 0; y < DISPLAY_H; ++y) {
         int srcY = (y + bpyOff) % DISPLAY_H;
-        int fy = DISPLAY_Y + y;
-        if (clipRow(fy)) continue;
+        int fy = geo.textY + y;
+        if (fy < geo.y0 || fy >= geo.y1 || clipRow(fy)) continue;
 
         for (int x = 0; x < pixelsPerLine; ++x) {
             int srcX = (x + bpxOff) % pixelsPerLine;
@@ -1073,9 +1089,9 @@ void VIC4::renderBitplanes16(uint32_t* buf) {
             }
 
             uint32_t color = getPaletteRGBA(finalColor, bpPal);
-            int fx = V4_DISPLAY_X + x * pixScale;
+            int fx = geo.textX + x * pixScale;
             for (int s = 0; s < pixScale; ++s) {
-                if (fx + s >= 0 && fx + s < V4_FRAME_W)
+                if (fx + s >= geo.x0 && fx + s < geo.x1)
                     buf[fy * V4_FRAME_W + fx + s] = color;
             }
         }

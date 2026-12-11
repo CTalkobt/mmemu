@@ -151,6 +151,11 @@ private:
     /** The legacy registers' text position, borders and rows (viciv.vhdl
      *  viciv_interpret_legacy_mode_registers): $D04C-$D04F, $D048-$D04B, $D07B. */
     void legacyGeometry();
+    /** viciv_update_side_border_dimensions: border_x_left/right from the
+     *  side border width and CSEL, recomputed only when the VHDL does (a
+     *  $D05C/$D05D or $D06F write, or the hot registers' legacy update). */
+    void updateSideBorders();
+    int m_borderLeft = 80, m_borderRight = 720;   // physical X
 
     // viciv.vhdl coordinates: physical pixels across (800 wide, the text at
     // the side border, 80, by default), physical lines down (two per VIC-II
@@ -186,6 +191,7 @@ private:
         uint8_t  ext[64];
         uint32_t bank;
         bool     locked;
+        int16_t  borderLeft, borderRight;
         /** The same for drawing: but for $D020 (drawn from the border
          *  writes) and the registers the VIC changes itself. */
         bool sameBut20(const LineRegs& o) const;

@@ -40,10 +40,14 @@ The canonical version is defined in the `VERSION` file at the repository root.
   `display_row_count`). The hot registers set them as the VHDL does: 25 rows
   from physical line 104 (PAL; 42 NTSC), 4 VIC-II lines in for 24 rows, the
   text 3 lines up moved by the Y scroll, 50 rows in V400. Sprites are placed
-  from the physical pixel and hidden by the border. Not yet: bitplane modes
-  keep the fixed position; the side border's edges are taken from `$D05C`
-  and `$D016` as they are, where the VHDL recomputes them only when those
-  are written.
+  from the physical pixel and hidden by the border. Bitplanes, with or
+  without 16-colour pairs (unlocked, plain bitplanes drew text before), start
+  there too and are clipped by the border; H640 bitplanes show all 640
+  pixels (80 bytes a row, cut to 320 before). The side border's edges
+  (border_x_left/right) are kept, recomputed only when the VHDL does: a
+  `$D05C`/`$D05D` or `$D06F` write, or a legacy register with the hot
+  registers on (`$D06F`'s is skipped in the hypervisor there; mmsim
+  recomputes it always).
 
 ### MEGA65: faster at 40.5 MHz
 
