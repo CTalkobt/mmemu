@@ -98,6 +98,7 @@ SID6581::SID6581(const std::string& name, uint32_t baseAddr)
 // ---------------------------------------------------------------------------
 
 void SID6581::reset() {
+    m_pending = 0;
     std::memset(m_regs, 0, sizeof(m_regs));
     for (int i = 0; i < 3; ++i) {
         Voice& v = m_voices[i];
@@ -134,6 +135,7 @@ void SID6581::reset() {
 // general/fuxxortest ef2-inst4b waits for it to change)
 bool SID6581::readReg(uint32_t addr, uint8_t* val, bool peek) {
     if ((addr & ~addrMask()) != m_baseAddr) return false;
+    flush();
     uint8_t reg = addr & 0x1F;
     int v = -1;
 
@@ -172,6 +174,7 @@ bool SID6581::ioPeek(IBus* /*bus*/, uint32_t addr, uint8_t* val) { return readRe
 
 bool SID6581::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
     if ((addr & ~addrMask()) != m_baseAddr) return false;
+    flush();
     uint8_t reg = addr & 0x1F;
 
     m_busValue = val;                   // any write drives the data bus
@@ -201,6 +204,15 @@ void SID6581::writeVoiceReg(Voice& v, int reg, uint8_t val) {
 // ---------------------------------------------------------------------------
 
 void SID6581::tick(uint64_t cycles) {
+    if (m_batch) {
+        m_pending += cycles;
+        if (m_pending >= m_batch) flush();
+        return;
+    }
+    run(cycles);
+}
+
+void SID6581::run(uint64_t cycles) {
     synthesize(cycles);
     if (m_busTtl) {                     // the bus value fades (reSID clock)
         if (cycles >= m_busTtl) { m_busTtl = 0; m_busValue = 0; }
@@ -268,13 +280,11 @@ void SID6581::synthesize(uint64_t cycles) {
         for (Voice& v : m_voices) v.wave.clock();
         for (Voice& v : m_voices) v.env.clock();
         float vi = 0.0f, vnf = 0.0f;
-        float voice[3];   // for the scope: each voice's swing, -1..1
         for (int i = 0; i < 3; ++i) {
             Voice& v = m_voices[i];
             const uint32_t wave = v.wave.output();
             const float env = (float)v.env.output();
             float ac = ((float)wave - waveZero) * env / 128.0f;
-            voice[i] = ((float)wave - 2048.0f) / 2048.0f * env / 255.0f;
             if (filt & (1 << i))           vi += ac;
             else if (!(i == 2 && v3off))   vnf += ac + voiceDc;
         }
@@ -309,7 +319,12 @@ void SID6581::synthesize(uint64_t cycles) {
             m_sampleSum = 0.0;
             m_sampleCycles = 0;
             s = std::max(-1.0f, std::min(1.0f, s));
-            for (int i = 0; i < 3; ++i) m_scope[i][m_scopePos] = voice[i];
+            // the scope: each voice's swing this cycle, -1..1
+            for (int i = 0; i < 3; ++i) {
+                const Voice& v = m_voices[i];
+                m_scope[i][m_scopePos] = ((float)v.wave.lastOutput() - 2048.0f) / 2048.0f *
+                                         (float)v.env.output() / 255.0f;
+            }
             m_scope[3][m_scopePos] = s;
             m_scopePos = (m_scopePos + 1) & (SCOPE_LEN - 1);
             if (m_scopeCount < SCOPE_LEN) ++m_scopeCount;

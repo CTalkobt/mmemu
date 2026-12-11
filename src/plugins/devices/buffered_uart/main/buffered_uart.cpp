@@ -14,10 +14,12 @@ void BufferedUart::reset() {
     m_selected = 0;
     m_clockAcc = 0;
     m_control = 0;
+    m_active = true;
 }
 
 void BufferedUart::setEndpoint(int n, std::shared_ptr<SerialEndpoint> ep) {
     if (n >= 0 && n < NUM_UARTS) m_uart[n].endpoint = std::move(ep);
+    m_active = true;
 }
 
 bool BufferedUart::attachSerial(const std::string& spec) {
@@ -29,6 +31,7 @@ bool BufferedUart::attachSerial(const std::string& spec) {
     auto ep = makeSerialEndpoint(spec.substr(6));
     if (!ep) return false;
     m_uart[spec[4] - '0'].endpoint = std::shared_ptr<SerialEndpoint>(std::move(ep));
+    m_active = true;
     return true;
 }
 
@@ -77,6 +80,7 @@ bool BufferedUart::ioRead(IBus*, uint32_t addr, uint8_t* val) {
 
 bool BufferedUart::ioWrite(IBus*, uint32_t addr, uint8_t val) {
     if ((addr & 0xFFF0) != 0xD0E0) return false;
+    m_active = true;
     uint8_t reg = addr & 0x0F;
     if (reg == 0x0) {
         m_control = val & 0xF0;
@@ -108,10 +112,16 @@ bool BufferedUart::ioWrite(IBus*, uint32_t addr, uint8_t val) {
 void BufferedUart::tick(uint64_t phiCycles) {
     // Device-clocked: phi cycles (~1 MHz) to the 40.5 MHz clock the bit-rate
     // divisors count, keeping the remainder
-    m_clockAcc += phiCycles * CPU_CLOCK_HZ;
-    uint64_t cycles = m_clockAcc / m_phiHz;
-    m_clockAcc %= m_phiHz;
+    uint64_t cycles = phiCycles * m_clocksPerPhi;
+    m_clockAcc += phiCycles * m_clocksPerPhiRem;
+    if (m_clockAcc >= m_phiHz) {
+        const uint64_t q = m_clockAcc / m_phiHz;
+        cycles += q;
+        m_clockAcc -= q * m_phiHz;
+    }
+    if (!m_active) return;
     bool loopback = (m_control & 0x10) != 0;
+    bool active = false;
     for (int i = 0; i < NUM_UARTS; i++) {
         Uart& u = m_uart[i];
         if (u.endpoint) u.endpoint->poll();
@@ -145,4 +155,7 @@ void BufferedUart::tick(uint64_t phiCycles) {
             u.rxTimer = u.byteClocks();
         }
     }
+    for (const Uart& u : m_uart)
+        active = active || u.endpoint || u.txBusy || !u.txEmpty();
+    m_active = active;
 }

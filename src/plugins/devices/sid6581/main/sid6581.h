@@ -60,8 +60,16 @@ public:
     void setName(const std::string& name) override { m_name = name; }
     void setBaseAddr(uint32_t addr) override       { m_baseAddr = addr; }
     void setSampleRate(int hz)                     { m_sampleRate = hz; }
-    void setClockHz(uint32_t hz) override          { m_clockHz = hz; }
+    void setClockHz(uint32_t hz) override          { flush(); m_clockHz = hz; }
+    /** Tick batching: tick() only collects cycles until `cycles` are due,
+     *  and a register access catches up first (0 = off). Inspection
+     *  (voiceInfo, the scope) may then be that many cycles behind, and the
+     *  output that much later. */
+    void setTickBatch(uint32_t cycles) { flush(); m_batch = cycles; }
+    /** Run the cycles tick batching has collected. */
+    void flush() { if (m_pending) { const uint64_t n = m_pending; m_pending = 0; run(n); } }
     void setFilterVariant(int variant) {           // 0=6581, 1=8580
+        flush();
         m_filterVariant = variant;
         for (auto& v : m_voices) v.wave.setChip(chipModel());
     }
@@ -169,6 +177,7 @@ private:
 
     void    writeVoiceReg(Voice& v, int reg, uint8_t val);
     void    synthesize(uint64_t cycles);
+    void    run(uint64_t cycles);
     CombinedWaveformTable::Chip chipModel() const {
         return m_filterVariant == 0 ? CombinedWaveformTable::Chip::MOS6581
                                     : CombinedWaveformTable::Chip::MOS8580;
@@ -187,6 +196,8 @@ private:
     bool         readReg(uint32_t addr, uint8_t* val, bool peek);
     Voice        m_voices[3];
 
+    uint32_t     m_batch = 0;           // tick batching (setTickBatch)
+    uint64_t     m_pending = 0;         // cycles collected, not yet run
     uint32_t     m_clockHz   = 985248;  // PAL default
     int          m_sampleRate = 44100;
     int          m_filterVariant = 0;   // Chip variant (0=6581, 1=8580)

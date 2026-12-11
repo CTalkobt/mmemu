@@ -46,7 +46,11 @@ public:
     /** Device-clocked (phi, ~1 MHz): runs the scanner's key repeat and debounce timers. */
     void tick(uint64_t phiCycles) override;
     /** The phi clock tick() counts: 984375 Hz in PAL, 1022727 in NTSC. */
-    void setClockHz(uint32_t hz) override { if (hz) { m_phiHz = hz; m_clockAcc = 0; } }
+    void setClockHz(uint32_t hz) override {
+        if (!hz) return;
+        m_phiHz = hz; m_clockAcc = 0;
+        m_clocksPerPhi = CPU_CLOCK_HZ / hz; m_clocksPerPhiRem = CPU_CLOCK_HZ % hz;
+    }
 
     /// Access the colour RAM buffer (32KB, shared with VIC4 for rendering)
     uint8_t* colorRam() { return m_colorRam; }
@@ -116,6 +120,8 @@ private:
     void scanStep();
     uint64_t m_phiHz = 984375;
     uint64_t m_clockAcc = 0;        // phi cycles * CPU_CLOCK_HZ, remainder below m_phiHz
+    uint64_t m_clocksPerPhi = CPU_CLOCK_HZ / 984375;      // CPU_CLOCK_HZ / m_phiHz
+    uint64_t m_clocksPerPhiRem = CPU_CLOCK_HZ % 984375;   // and its remainder
     uint64_t m_stepClocks = 0;      // clocks towards the next scan step
     uint32_t m_scanPos = 0;         // key_num: the key the scanner looks at
     int      m_repeatKey = -1;      // repeat_key

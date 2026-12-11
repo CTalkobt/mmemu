@@ -323,6 +323,9 @@ MachineDescriptor* Mega65MachineFactory::create() {
         cia2->setOption("model", "mega65", err);
     }
     auto* sidPair  = new SidPair();
+    // The SIDs run 64 phi cycles at a time (~65 us; a register access
+    // catches them up first), not a cycle or two every instruction
+    sidPair->setTickBatch(64);
     auto* joy1     = new Joystick();
     auto* joy2     = new Joystick();
 
@@ -336,7 +339,8 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // PAL, 65 of 81 MHz / 5148 in NTSC).
     struct SpeedState { bool warp = true; uint64_t phiAcc = 0; uint64_t phiTotal = 0;
                         uint64_t phiDen = 1; uint64_t clockAcc = 0; uint64_t clocks = 0;
-                        uint64_t clockDen = 1; uint32_t phiHz = 984375; };
+                        uint64_t clockDen = 1; uint32_t phiHz = 984375;
+                        uint64_t cpuCycles = 0; };
     auto speed = std::make_shared<SpeedState>();
     // The RS-232 slot's ACIA, when one is installed
     auto rs232Acia = std::make_shared<Acia6551*>(nullptr);
@@ -877,6 +881,10 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // Three stall sources: DMA halt, badline backlog, and I/O wait states.
     // Speeds by gs4510.vhdl's select bits, in half MHz: 1, 2, 3.5, 40.5 MHz.
     math->setClock([speed]() { return speed->clocks; });
+    // The math unit's cycle counters ($D7F2-$D7F9) count CPU cycles, taken
+    // when read: it needs no tick
+    math->setCycleSource(&speed->cpuCycles);
+    io->setUnticked(math);
     dma->setDivBusyHook([math]() { return math->divBusy(); });
     static const int kHalfRatioBySelect[8] = {
         4,   // 000: 2 MHz
@@ -895,7 +903,10 @@ MachineDescriptor* Mega65MachineFactory::create() {
         if (cpu45->isHypervisor() || bankCtrl->forceFast() || kbd->capsLock()) return 81;
         return kHalfRatioBySelect[vic4->cpuSpeedSelect() & 7];
     };
-    audio->setClock([speed]() { return speed->clocks; });
+    // The audio DMA runs on the 40.5 MHz clock: the scheduler syncs it when
+    // it is due (every instruction while a channel plays), not every tick
+    audio->setClockSource(&speed->clocks);
+    io->setUnticked(audio);
     // The video standard ($D06F bit 7) sets the phi clock and the CIAs' TOD
     // input, the VIC-IV's frame pulse (iomapper.vhdl todclock =>
     // viciv_frame_indicate): 50 Hz in PAL, 60 Hz in NTSC
@@ -936,7 +947,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
         return true;
     };
 
-    desc->schedulerStep = [dma, phiBacklog, speed, halfRatio, cpu45](MachineDescriptor& d) -> int {
+    desc->schedulerStep = [dma, audio, phiBacklog, speed, halfRatio, cpu45](MachineDescriptor& d) -> int {
         // Advance devices by `cycles` CPU cycles: CPU-clocked devices by the
         // cycles, phi-clocked ones by the phi cycles that elapsed at this speed.
         const int real = halfRatio();
@@ -952,14 +963,25 @@ MachineDescriptor* Mega65MachineFactory::create() {
             }
         };
         auto advance = [&](uint64_t cycles, int ratio) {
-            // The 40.5 MHz clocks: cycles * (phi a cycle) * 40.5 MHz / phiHz
+            // The 40.5 MHz clocks: cycles * (phi a cycle) * 40.5 MHz / phiHz,
+            // which at 40.5 MHz is the cycles themselves. The divisions run
+            // only when a whole clock (or phi cycle) is due.
+            speed->cpuCycles += cycles;
             uint64_t num, den;
             phiPerCycle(real, num, den);
             const uint64_t cden = den * speed->phiHz;
             if (cden != speed->clockDen) { speed->clockDen = cden; speed->clockAcc = 0; }
-            speed->clockAcc += cycles * num * 40500000ull;
-            speed->clocks += speed->clockAcc / cden;
-            speed->clockAcc %= cden;
+            if (real == 81) {
+                speed->clocks += cycles;
+            } else {
+                speed->clockAcc += cycles * num * 40500000ull;
+                if (speed->clockAcc >= cden) {
+                    const uint64_t q = speed->clockAcc / cden;
+                    speed->clocks += q;
+                    speed->clockAcc -= q * cden;
+                }
+            }
+            if (speed->clocks >= audio->nextEvent()) audio->sync();
             if (!d.ioRegistry) return;
             if (speed->warp || ratio == 2) {
                 speed->phiTotal += cycles;
@@ -969,12 +991,15 @@ MachineDescriptor* Mega65MachineFactory::create() {
             phiPerCycle(ratio, num, den);
             if (den != speed->phiDen) { speed->phiDen = den; speed->phiAcc = 0; }
             speed->phiAcc += cycles * num;
-            uint64_t phi = speed->phiAcc / den;
-            speed->phiAcc %= den;
+            uint64_t phi = 0;
+            if (speed->phiAcc >= den) {
+                phi = speed->phiAcc / den;
+                speed->phiAcc -= phi * den;
+            }
             speed->phiTotal += phi;
             d.ioRegistry->tickAll(cycles, phi);
         };
-        int ratio = speed->warp ? 2 : halfRatio();
+        const int ratio = speed->warp ? 2 : real;
 
         if (dma->isHaltRequested()) {
             // DMA active: tick devices (processes one DMA byte), CPU stays halted

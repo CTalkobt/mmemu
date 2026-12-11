@@ -59,10 +59,12 @@ void IORegistry::rebuildDeviceClockFlags() {
             m_isDeviceClocked[i] = 1;
     m_ticked.clear();
     m_tickedIsDevice.clear();
+    m_tickedCpu.clear();
     for (size_t i = 0; i < m_handlers.size(); ++i) {
         if (std::find(m_unticked.begin(), m_unticked.end(), m_handlers[i]) != m_unticked.end()) continue;
         m_ticked.push_back(m_handlers[i]);
         m_tickedIsDevice.push_back(m_isDeviceClocked[i]);
+        if (!m_isDeviceClocked[i]) m_tickedCpu.push_back(m_handlers[i]);
     }
 }
 
@@ -129,6 +131,11 @@ void IORegistry::tickAll(uint64_t cycles) {
 }
 
 void IORegistry::tickAll(uint64_t cpuCycles, uint64_t deviceCycles) {
+    // No device cycle (most instructions at 40 MHz): the CPU-clocked only
+    if (!deviceCycles) {
+        for (auto* handler : m_tickedCpu) handler->tick(cpuCycles);
+        return;
+    }
     for (size_t i = 0; i < m_ticked.size(); ++i) {
         if (m_tickedIsDevice[i]) {
             if (deviceCycles) m_ticked[i]->tick(deviceCycles);
@@ -169,6 +176,7 @@ void IORegistry::clear() {
     std::fill(std::begin(m_watchPage), std::end(m_watchPage), 0);
     m_ticked.clear();
     m_tickedIsDevice.clear();
+    m_tickedCpu.clear();
 }
 
 uint32_t IORegistry::lowestHandlerBase() const {

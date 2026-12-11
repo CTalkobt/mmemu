@@ -91,14 +91,21 @@ void Mega65IoStub::typeKey(int keyNum) {
 
 void Mega65IoStub::tick(uint64_t phiCycles) {
     // phi cycles to 40.5 MHz CPU clocks, keeping the remainder
-    m_clockAcc += phiCycles * CPU_CLOCK_HZ;
-    uint64_t clocks = m_clockAcc / m_phiHz;
-    m_clockAcc %= m_phiHz;
+    // (divisions only when a remainder or a whole scan is due)
+    uint64_t clocks = phiCycles * m_clocksPerPhi;
+    m_clockAcc += phiCycles * m_clocksPerPhiRem;
+    if (m_clockAcc >= m_phiHz) {
+        const uint64_t q = m_clockAcc / m_phiHz;
+        clocks += q;
+        m_clockAcc -= q * m_phiHz;
+    }
     m_debounce = clocks >= m_debounce ? 0 : m_debounce - clocks;
 
     // Nothing repeats: skip whole scans (the position still advances)
     if (m_repeatKey < 0) {
-        m_stepClocks = (m_stepClocks + clocks) % (SCAN_STEP_CLOCKS * M65_KEY_COUNT);
+        constexpr uint64_t SCAN = SCAN_STEP_CLOCKS * M65_KEY_COUNT;
+        m_stepClocks += clocks;
+        if (m_stepClocks >= SCAN) m_stepClocks %= SCAN;
         return;
     }
     m_stepClocks += clocks;

@@ -22,6 +22,27 @@ The canonical version is defined in the `VERSION` file at the repository root.
   what a page shows: the CPU port, `$D030`, `$D02F`, MAP, the hypervisor,
   the I/O handlers or the memory layout. While a debugger watches the bus,
   reads take the slow path.
+- A second pass takes the 40.5 MHz cost down by another ~40% (host cycles
+  per emulated second, measured from the READY prompt); the same instructions
+  run in the same order:
+  - **The scheduler** works out the 40.5 MHz and phi clocks with a compare,
+    dividing only when a whole clock is due, and reads the CPU speed once an
+    instruction.
+  - **Device ticks**: an instruction with no phi cycle (most at 40 MHz)
+    ticks only the CPU-clocked devices.
+  - **The audio DMA** is synced by the scheduler when its next event is due:
+    every instruction while a channel plays or a fetch waits, a millisecond
+    at a time while idle. Register accesses catch it up first.
+  - **The math unit's** cycle counters (`$D7F2`-`$D7F9`) are taken from the
+    machine's cycle count when read; it is no longer ticked.
+  - **The SIDs** run 64 phi cycles at a time (`SID6581::setTickBatch`); a
+    register access catches them up first, so OSC3, ENV3 and the output are
+    unchanged.
+  - **The buffered UARTs** skip their tick while no byte is waiting or being
+    sent and no far end is wired; the I/O stub and the UARTs convert phi
+    cycles to 40.5 MHz clocks without a division.
+  - **The CPU** asks for `$D67D`'s interrupt deferral only when an interrupt
+    could be taken.
 
 ### MEGA65: the audio DMA, the 6502 personality, DIVBUSY and NTSC's phi clock, from the VHDL
 
