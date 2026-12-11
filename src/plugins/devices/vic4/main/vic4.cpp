@@ -50,6 +50,7 @@ void VIC4::reset() {
     m_extRegs[0x27] = 31;
     m_legacyTouched = false;
     applyVideoStandard();
+    legacyGeometry();       // as the registers are: 25 rows, 40 columns
 }
 
 void VIC4::applyVideoStandard() {
@@ -96,6 +97,12 @@ void VIC4::interpretLegacyRegisters() {
     // Character set: only the VIC-II bank bits 15-14 follow $DD00
     m_extRegs[0x29] = (m_extRegs[0x29] & 0x3F) | ((m_bankBase >> 8) & 0xC0);
 
+    legacyGeometry();
+}
+
+void VIC4::legacyGeometry() {
+    const bool h640 = (d031() & D031_H640) != 0;
+    const bool v400 = (d031() & D031_V400) != 0;
     // $D04C/$D04D TEXTXPOS (x_chargen_start) = side border + 2 x $D016 X scroll
     // (VIC-II pixels are two physical pixels); H640 subtracts the VIC-III
     // compatibility delta of 2 (bug_compat_vic_iii_d016_delta).
@@ -103,6 +110,65 @@ void VIC4::interpretLegacyRegisters() {
     if (textX < 0) textX = 0;
     m_extRegs[0x0C] = textX & 0xFF;
     m_extRegs[0x0D] = (m_extRegs[0x0D] & 0xF0) | ((textX >> 8) & 0x0F);
+
+    // Rows, top and bottom border, and the text's first line: 25 rows from
+    // the top border's edge, 4 VIC-II lines (8 physical) in from each with
+    // RSEL clear; the text starts 3 lines up, moved by the Y scroll (two
+    // physical lines each)
+    const int top = legacyTop();
+    const bool rsel = (m_regs[0x11] & 0x08) != 0;
+    const int bTop = top + (rsel ? 0 : 8);
+    const int bBot = top + 400 - (rsel ? 0 : 8);
+    const int textY = top - 3 * 2 + 2 * (m_regs[0x11] & 0x07);
+    m_extRegs[0x3B] = v400 ? 50 - 1 : 25 - 1;
+    auto set12 = [&](int lo, int v) {
+        m_extRegs[lo] = v & 0xFF;
+        m_extRegs[lo + 1] = (m_extRegs[lo + 1] & 0xF0) | ((v >> 8) & 0x0F);
+    };
+    set12(0x08, bTop);                       // $D048/$D049 TBDRPOS
+    set12(0x0A, bBot);                       // $D04A/$D04B BBDRPOS
+    set12(0x0E, textY);                      // $D04E/$D04F TEXTYPOS
+}
+
+int VIC4::legacyTop() const {
+    // display_height (623 or 526, less 20) less the 400-line text, halved;
+    // NTSC's VIC-II rasters start at 7
+    const bool ntsc = isPalNtsc();
+    const int single = ((ntsc ? 526 - 20 : 623 - 20) - 400) / 2;
+    return 3 + single - (ntsc ? 7 : 0) * 2;
+}
+
+int VIC4::frameYOf(int physY) const {
+    const int d = physY - legacyTop();
+    return DISPLAY_Y + (d >= 0 ? d / 2 : -((-d + 1) / 2));
+}
+
+VIC4::Geometry VIC4::geometry() const {
+    // border_x_left/right (viciv_update_side_border_dimensions): the side
+    // border, 7 / 9 VIC-II pixels (14 / 18 physical) more with CSEL clear
+    Geometry g;
+    const int side = (int)getSideBorderWidth();
+    const bool csel = (m_regs[0x16] & 0x08) != 0;
+    g.x0 = std::clamp(frameXOf(side + (csel ? 0 : 14)), 0, (int)V4_FRAME_W);
+    g.x1 = std::clamp(frameXOf(PHYS_DISPLAY_W - side - (csel ? 0 : 18)), g.x0, (int)V4_FRAME_W);
+    g.y0 = std::clamp(frameYOf(getTopBorder()), 0, (int)FRAME_H);
+    g.y1 = std::clamp(frameYOf(getBottomBorder()), g.y0, (int)FRAME_H);
+    g.textX = frameXOf(getTextXPos());
+    g.textY = frameYOf(getTextYPos());
+    return g;
+}
+
+VIC4::Span VIC4::borderSpan(int y) const {
+    int x0, x1, y0, y1;
+    if (isLocked()) {
+        displayWindow(x0, x1, y0, y1);
+        x0 *= 2; x1 *= 2;
+    } else {
+        const Geometry g = geometry();
+        x0 = g.x0; x1 = g.x1; y0 = g.y0; y1 = g.y1;
+    }
+    if (y < y0 || y >= y1) return {0, 0};
+    return {(int16_t)x0, (int16_t)x1};
 }
 
 void VIC4::tick(uint64_t cycles) {
@@ -259,9 +325,9 @@ int VIC4::getChrCount() const {
 }
 
 int VIC4::getDispRows() const {
-    // $D07B (offset 0x3B): text rows to display. 0 = default (25).
-    uint8_t v = m_extRegs[0x3B];
-    return (v == 0) ? 25 : v;
+    // $D07B (offset 0x3B): display_row_count, the last row shown (viciv.vhdl
+    // stops the character generator after row display_row_number = it)
+    return (int)m_extRegs[0x3B] + 1;
 }
 
 uint16_t VIC4::getLineStep() const {
@@ -344,9 +410,13 @@ void VIC4::renderFCM(uint32_t* buf) {
     uint32_t borderCol = getPaletteRGBA(m_regs[EXTCOL] & 0xFF, btBank);
     uint32_t bgCol     = getPaletteRGBA(m_regs[BGCOL0] & 0xFF, btBank);
 
-    // Fill border using V4 dimensions
+    // The border, then the background inside it
     for (int i = m_clipY0 * V4_FRAME_W; i < m_clipY1 * V4_FRAME_W; ++i) buf[i] = borderCol;
     clearFgMaskV4();
+    const Geometry geo = geometry();
+    for (int y = std::max(geo.y0, m_clipY0); y < std::min(geo.y1, m_clipY1); ++y)
+        std::fill(buf + (size_t)y * V4_FRAME_W + geo.x0, buf + (size_t)y * V4_FRAME_W + geo.x1, bgCol);
+    auto inWin = [&](int x, int y) { return x >= geo.x0 && x < geo.x1 && y >= geo.y0 && y < geo.y1; };
 
     uint32_t scrBase  = screenBase();
     uint32_t charBase = charBitmapBase();
@@ -370,7 +440,7 @@ void VIC4::renderFCM(uint32_t* buf) {
     if (lineStep == 0) lineStep = cols * bytesPerChar;
 
     for (int row = 0; row < rows; ++row) {
-        if (DISPLAY_Y + row * 8 + 8 <= m_clipY0 || DISPLAY_Y + row * 8 >= m_clipY1) continue;
+        if (geo.textY + row * 8 + 8 <= m_clipY0 || geo.textY + row * 8 >= m_clipY1) continue;
         uint32_t rowBase = scrBase + (uint32_t)row * lineStep;
         for (int col = 0; col < cols; ++col) {
             int cellIdx = row * cols + col;
@@ -405,8 +475,8 @@ void VIC4::renderFCM(uint32_t* buf) {
             // Character data: 64 bytes at charBase + charNum * 64
             uint32_t dataAddr = charBase + (uint32_t)charNum * 64;
 
-            int py = DISPLAY_Y + row * 8;
-            int px = V4_DISPLAY_X + col * cellW;
+            int py = geo.textY + row * 8;
+            int px = geo.textX + col * cellW;
 
             if (isNCM) {
                 // --- Nibble-Colour Mode ---
@@ -437,14 +507,14 @@ void VIC4::renderFCM(uint32_t* buf) {
                         int fx = px + c * 2 * pixScale;
                         for (int s = 0; s < pixScale; ++s) {
                             int fxL = fx + s;
-                            if (fxL >= V4_DISPLAY_X && fxL < V4_DISPLAY_X + V4_DISPLAY_W) {
+                            if (inWin(fxL, fy)) {
                                 buf[fy * V4_FRAME_W + fxL] = colorL;
                                 m_fgMaskV4[fy * V4_FRAME_W + fxL] = hiNib != 0;
                             }
                         }
                         for (int s = 0; s < pixScale; ++s) {
                             int fxR = fx + pixScale + s;
-                            if (fxR >= V4_DISPLAY_X && fxR < V4_DISPLAY_X + V4_DISPLAY_W) {
+                            if (inWin(fxR, fy)) {
                                 buf[fy * V4_FRAME_W + fxR] = colorR;
                                 m_fgMaskV4[fy * V4_FRAME_W + fxR] = loNib != 0;
                             }
@@ -471,7 +541,7 @@ void VIC4::renderFCM(uint32_t* buf) {
                         }
                         int fx = px + c * pixScale;
                         for (int s = 0; s < pixScale; ++s) {
-                            if (fx + s >= V4_DISPLAY_X && fx + s < V4_DISPLAY_X + V4_DISPLAY_W) {
+                            if (inWin(fx + s, fy)) {
                                 buf[fy * V4_FRAME_W + fx + s] = color;
                                 m_fgMaskV4[fy * V4_FRAME_W + fx + s] = pixVal != 0;
                             }
@@ -493,9 +563,13 @@ void VIC4::renderBackground80col(uint32_t* buf) {
     uint32_t borderCol = getPaletteRGBA(m_regs[EXTCOL] & 0xFF, btBank);
     uint32_t bgCol     = getPaletteRGBA(m_regs[BGCOL0] & 0xFF, btBank);
 
-    // Fill border using V4 dimensions
+    // The border, then the background inside it
     for (int i = m_clipY0 * V4_FRAME_W; i < m_clipY1 * V4_FRAME_W; ++i) buf[i] = borderCol;
     clearFgMaskV4();
+    const Geometry geo = geometry();
+    for (int y = std::max(geo.y0, m_clipY0); y < std::min(geo.y1, m_clipY1); ++y)
+        std::fill(buf + (size_t)y * V4_FRAME_W + geo.x0, buf + (size_t)y * V4_FRAME_W + geo.x1, bgCol);
+    auto inWin = [&](int x, int y) { return x >= geo.x0 && x < geo.x1 && y >= geo.y0 && y < geo.y1; };
 
     uint32_t scrBase  = screenBase();
     uint32_t charBase = charBitmapBase();
@@ -522,7 +596,7 @@ void VIC4::renderBackground80col(uint32_t* buf) {
 
     for (int row = 0; row < rows; ++row) {
         uint32_t rowBase = scrBase + (uint32_t)row * lineStep;
-        int py = DISPLAY_Y + row * 8;
+        int py = geo.textY + row * 8;
         if (py >= FRAME_H) break;
         if (py + 8 <= m_clipY0 || py >= m_clipY1) continue;
 
@@ -558,11 +632,11 @@ void VIC4::renderBackground80col(uint32_t* buf) {
 
             uint32_t glyphAddr = charBase + (uint32_t)charNum * 8;
 
-            int px = V4_DISPLAY_X + col * cellW;
+            int px = geo.textX + col * cellW;
 
             for (int r = 0; r < 8; ++r) {
                 int fy = py + r;
-                if (fy < DISPLAY_Y || fy >= DISPLAY_Y + DISPLAY_H || clipRow(fy)) continue;
+                if (fy < geo.y0 || fy >= geo.y1 || clipRow(fy)) continue;
 
                 uint8_t bits = dmaPeek(glyphAddr + r);
                 if (reverse) bits ^= 0xFF;
@@ -572,7 +646,7 @@ void VIC4::renderBackground80col(uint32_t* buf) {
                     uint32_t color = bit ? fgCol : bgCol;
                     int fx = px + b * pixScale;
                     for (int s = 0; s < pixScale; ++s) {
-                        if (fx + s >= V4_DISPLAY_X && fx + s < V4_DISPLAY_X + V4_DISPLAY_W) {
+                        if (fx + s >= geo.x0 && fx + s < geo.x1) {
                             buf[fy * V4_FRAME_W + fx + s] = color;
                             m_fgMaskV4[fy * V4_FRAME_W + fx + s] = (uint8_t)bit;
                         }
@@ -612,7 +686,7 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
     bool spr640 = (d054() & D054_SPRH640) != 0;
     int  xScale = spr640 ? 1 : 2;
     int  xStart = spr640 ? 0 : (int)m_extRegs[0x27] + 1;
-    int  textX  = (int)getTextXPos();
+    const Geometry geo = geometry();       // the border covers sprites
 
     // Sprite pointer base: $D06C-$D06E (24-bit, bottom 7 bits of $D06E)
     uint32_t sprPtrBase = (uint32_t)m_extRegs[0x2C]
@@ -637,7 +711,7 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
         int rawX = m_regs[SP0X + sp * 2] | ((m_regs[MSIGX] & (1 << sp)) ? 0x100 : 0);
         if (spr640 && (sprXSMsbs & (1 << sp))) rawX |= 0x200;
         int rawY = m_regs[SP0Y + sp * 2] | ((sprYMsbs & (1 << sp)) ? 0x100 : 0);
-        int fx0 = V4_DISPLAY_X + xStart + rawX * xScale - textX;
+        int fx0 = frameXOf(xStart + rawX * xScale);
         int fy0 = DISPLAY_Y + (rawY - SPRITE_Y_ORIGIN);
 
         bool xExp   = (m_regs[XXPAND] & (1 << sp)) != 0;
@@ -692,10 +766,10 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
                 }
                 for (int dy = 0; dy < pxH; ++dy) {
                     int py = fy0 + r * pxH + dy;
-                    if (py < DISPLAY_Y || py >= DISPLAY_Y + DISPLAY_H || clipRow(py)) continue;
+                    if (py < geo.y0 || py >= geo.y1 || clipRow(py)) continue;
                     for (int dx = 0; dx < pxW; ++dx) {
                         int px = fx0 + x * pxW + dx;
-                        if (px < V4_DISPLAY_X || px >= V4_DISPLAY_X + V4_DISPLAY_W) continue;
+                        if (px < geo.x0 || px >= geo.x1) continue;
                         col[(size_t)py * V4_FRAME_W + px] = c;
                         owner[(size_t)py * V4_FRAME_W + px] = (int8_t)sp;
                     }
@@ -763,14 +837,17 @@ void VIC4::onLineStart() {
             size_t next = 0;
             uint8_t colour = m_frames[1].border0;
             if (!m_frames[1].borders.empty())
-                paintBorderRows(m_liveFrame.data(), m_frames[1], next, colour, 0, FRAME_H);
+                paintBorderRows(m_liveFrame.data(), m_frames[1], next, colour, 0, FRAME_H, m_liveWin.data());
             std::swap(m_liveFrame, m_shownFrame);
             m_shownValid = true;
             ++m_framesDone;
         }
         if (m_liveFrames > 0 && --m_liveFrames == 0) m_shownValid = false;   // nobody watching
         m_liveFromTop = m_liveFrames > 0;
-        if (m_liveFromTop) m_liveFrame.resize((size_t)V4_FRAME_W * FRAME_H);
+        if (m_liveFromTop) {
+            m_liveFrame.resize((size_t)V4_FRAME_W * FRAME_H);
+            m_liveWin.assign(FRAME_H, Span{0, 0});
+        }
     }
     FrameRegs& f = m_frames[0];
     if (f.fromTop) {
@@ -785,6 +862,7 @@ void VIC4::onLineStart() {
             m_clipY0 = y; m_clipY1 = y + 1;
             renderWithRegisters(m_liveFrame.data());
             m_clipY0 = 0; m_clipY1 = FRAME_H;
+            m_liveWin[y] = borderSpan(y);
         }
     }
 }
@@ -797,19 +875,19 @@ int VIC4::beamFrameX() const {
 }
 
 void VIC4::paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint8_t& colour,
-                           int y0, int y1) {
+                           int y0, int y1, const Span* win) {
     const bool locked = isLocked();
     auto rgba = [&](uint8_t c) { return locked ? palette(c & 0x0F) : getPaletteRGBA(c, getBackPalBank()); };
     for (int y = y0; y < y1; ++y) {
         const int line = y + FIRST_FRAME_LINE;
         while (next < f.borders.size() && f.borders[next].line < line) colour = f.borders[next++].val;
-        const bool all = y < DISPLAY_Y || y >= DISPLAY_Y + DISPLAY_H;
+        const int wx0 = win[y].first, wx1 = win[y].second;
         uint32_t* row = buf + (size_t)y * V4_FRAME_W;
         int x = 0;
         auto paint = [&](int to) {
             const uint32_t c = rgba(colour);
             for (; x < to; ++x)
-                if (all || x < V4_DISPLAY_X || x >= V4_DISPLAY_X + V4_DISPLAY_W) row[x] = c;
+                if (x < wx0 || x >= wx1) row[x] = c;
         };
         while (next < f.borders.size() && f.borders[next].line == line) {
             paint(f.borders[next].x);
@@ -850,6 +928,7 @@ void VIC4::renderRecorded(uint32_t* buffer) {
     };
     size_t next = 0;
     uint8_t colour = f.border0;
+    std::vector<Span> win(FRAME_H);
     for (int y = 0; y < FRAME_H;) {
         const uint16_t s = stateOf(y);
         int y1 = y + 1;
@@ -857,7 +936,8 @@ void VIC4::renderRecorded(uint32_t* buffer) {
         loadRegs(f.states[s]);
         m_clipY0 = y; m_clipY1 = y1;
         renderWithRegisters(buffer);
-        if (!f.borders.empty()) paintBorderRows(buffer, f, next, colour, y, y1);
+        for (int r = y; r < y1; ++r) win[r] = borderSpan(r);
+        if (!f.borders.empty()) paintBorderRows(buffer, f, next, colour, y, y1, win.data());
         y = y1;
     }
     loadRegs(live);

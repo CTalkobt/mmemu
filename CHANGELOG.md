@@ -33,6 +33,17 @@ The canonical version is defined in the `VERSION` file at the repository root.
   CSEL clear narrow the window to 24 rows (4 lines off the top and bottom)
   and 38 columns (7 pixels left, 9 right), over sprites too. Drawn line by
   line, a scroll register written mid-frame splits the screen.
+- The VIC-IV draws its text where its registers say (viciv.vhdl): at
+  TEXTXPOS/TEXTYPOS (`$D04C`-`$D04F`), inside the border that the side
+  border width (`$D05C`) and TBDRPOS/BBDRPOS (`$D048`-`$D04B`) leave, with
+  DISPROWS (`$D07B`) holding the last row's number (rows - 1, as the VHDL's
+  `display_row_count`). The hot registers set them as the VHDL does: 25 rows
+  from physical line 104 (PAL; 42 NTSC), 4 VIC-II lines in for 24 rows, the
+  text 3 lines up moved by the Y scroll, 50 rows in V400. Sprites are placed
+  from the physical pixel and hidden by the border. Not yet: bitplane modes
+  keep the fixed position; the side border's edges are taken from `$D05C`
+  and `$D016` as they are, where the VHDL recomputes them only when those
+  are written.
 
 ### MEGA65: faster at 40.5 MHz
 
