@@ -188,6 +188,23 @@ private:
     void paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint8_t& colour, int y0, int y1);
     std::vector<uint32_t> m_v2Frame;   // the VIC-II personality's FRAME_W frame
 
+    // While something shows the frames (renderFrame was called in the last
+    // LIVE_FRAMES frames), each line is drawn as it starts, from the
+    // registers and memory then: what viciv.vhdl puts in its line buffer.
+    // A whole frame of them is what renderFrame shows; with no new frame
+    // since the last few calls (the machine stopped) it draws the registers
+    // and memory as they are.
+    static constexpr int LIVE_FRAMES = 50;
+    static constexpr int STALE_CALLS = 3;
+    int  m_liveFrames = 0;             // frames left to draw line by line
+    bool m_liveFromTop = false;        // the frame being drawn started at line 0
+    std::vector<uint32_t> m_liveFrame, m_shownFrame;
+    bool m_shownValid = false;
+    uint64_t m_framesDone = 0, m_framesSeen = 0;
+    int  m_staleCalls = 0;
+    /** renderFrame from the registers recorded line by line (or as they are). */
+    void renderRecorded(uint32_t* buffer);
+
     // Extended registers $D048-$D07F (indexed as $D0xx - $D040)
     uint8_t m_extRegs[64];
 

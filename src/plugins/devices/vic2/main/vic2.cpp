@@ -671,14 +671,26 @@ void VIC2::renderBackground(uint32_t* buf) {
         log(SIM_LOG_DEBUG, msg);
     }
 
+    // The display window (RSEL/CSEL), the background where no character is
+    // (what X/Y scrolling uncovers), and the cells moved by the scroll:
+    // YSCROLL 3 puts the first row at raster $33, the window's top
+    int wx0, wx1, wy0, wy1;
+    displayWindow(wx0, wx1, wy0, wy1);
+    for (int y = std::max(wy0, m_clipY0); y < std::min(wy1, m_clipY1); ++y)
+        for (int x = wx0; x < wx1; ++x) buf[y * FRAME_W + x] = bg0;
+    const int xScroll = m_regs[SCR2] & 0x07;
+    const int yScroll = (m_regs[SCR1] & SCR1_YSCROLL) - 3;
+    auto inWindow = [&](int x, int y) { return x >= wx0 && x < wx1 && y >= wy0 && y < wy1 && !clipRow(y); };
+
     for (int row = 0; row < 25; ++row) {
-        if (DISPLAY_Y + row * 8 + 8 <= m_clipY0 || DISPLAY_Y + row * 8 >= m_clipY1) continue;
+        const int rowY = DISPLAY_Y + yScroll + row * 8;
+        if (rowY + 8 <= m_clipY0 || rowY >= m_clipY1) continue;
         for (int col = 0; col < 40; ++col) {
             int cellIdx = row * 40 + col;
             uint8_t code = dmaPeek(scrBase + cellIdx);
 
-            int px = DISPLAY_X + col * 8;
-            int py = DISPLAY_Y + row * 8;
+            int px = DISPLAY_X + xScroll + col * 8;
+            int py = rowY;
 
             if (bmm && !ecm) {
                 // -------------------------------------------------------
@@ -697,10 +709,9 @@ void VIC2::renderBackground(uint32_t* buf) {
                     for (int r = 0; r < 8; ++r) {
                         uint8_t bits = dmaPeek(bitmapOffset + r);
                         int fy = py + r;
-                        if (fy < DISPLAY_Y || fy >= DISPLAY_Y + DISPLAY_H || clipRow(fy)) continue;
                         for (int b = 7; b >= 0; --b) {
                             int fx = px + (7 - b);
-                            if (fx < DISPLAY_X || fx >= DISPLAY_X + DISPLAY_W) continue;
+                            if (!inWindow(fx, fy)) continue;
                             bool on = (bits >> b) & 1;
                             buf[fy * FRAME_W + fx] = on ? fgCol : bgCol;
                             fg[fy * FRAME_W + fx] = on;
@@ -719,15 +730,13 @@ void VIC2::renderBackground(uint32_t* buf) {
                     for (int r = 0; r < 8; ++r) {
                         uint8_t bits = dmaPeek(bitmapOffset + r);
                         int fy = py + r;
-                        if (fy < DISPLAY_Y || fy >= DISPLAY_Y + DISPLAY_H || clipRow(fy)) continue;
                         for (int pair = 0; pair < 4; ++pair) {
                             uint8_t sel = (bits >> (6 - pair * 2)) & 0x03;
                             uint32_t c = mc[sel];
-                            int fx = px + pair * 2;
-                            if (fx >= DISPLAY_X && fx + 1 < DISPLAY_X + DISPLAY_W) {
-                                buf[fy * FRAME_W + fx]     = c;
-                                buf[fy * FRAME_W + fx + 1] = c;
-                                fg[fy * FRAME_W + fx] = fg[fy * FRAME_W + fx + 1] = (sel >= 2);
+                            for (int fx = px + pair * 2; fx < px + pair * 2 + 2; ++fx) {
+                                if (!inWindow(fx, fy)) continue;
+                                buf[fy * FRAME_W + fx] = c;
+                                fg[fy * FRAME_W + fx] = (sel >= 2);
                             }
                         }
                     }
@@ -765,7 +774,7 @@ void VIC2::renderBackground(uint32_t* buf) {
                     }
 
                     int fy = py + r;
-                    if (fy < DISPLAY_Y || fy >= DISPLAY_Y + DISPLAY_H || clipRow(fy)) continue;
+                    if (fy < wy0 || fy >= wy1 || clipRow(fy)) continue;
 
                     if (mcm && (colorNibble & 0x08)) {
                         // Multicolor: 2 bits per pixel → 4 colors, 4×8 resolution
@@ -777,11 +786,10 @@ void VIC2::renderBackground(uint32_t* buf) {
                         };
                         for (int pair = 0; pair < 4; ++pair) {
                             uint8_t sel = (bits >> (6 - pair * 2)) & 0x03;
-                            int fx = px + pair * 2;
-                            if (fx >= DISPLAY_X && fx + 1 < DISPLAY_X + DISPLAY_W) {
-                                buf[fy * FRAME_W + fx]     = mc[sel];
-                                buf[fy * FRAME_W + fx + 1] = mc[sel];
-                                fg[fy * FRAME_W + fx] = fg[fy * FRAME_W + fx + 1] = (sel >= 2);
+                            for (int fx = px + pair * 2; fx < px + pair * 2 + 2; ++fx) {
+                                if (!inWindow(fx, fy)) continue;
+                                buf[fy * FRAME_W + fx] = mc[sel];
+                                fg[fy * FRAME_W + fx] = (sel >= 2);
                             }
                         }
                     } else {
@@ -789,7 +797,7 @@ void VIC2::renderBackground(uint32_t* buf) {
                         uint32_t fgCol = palette(colorNibble);
                         for (int b = 7; b >= 0; --b) {
                             int fx = px + (7 - b);
-                            if (fx < DISPLAY_X || fx >= DISPLAY_X + DISPLAY_W) continue;
+                            if (!inWindow(fx, fy)) continue;
                             bool on = (bits >> b) & 1;
                             buf[fy * FRAME_W + fx] = on ? fgCol : bgPx;
                             fg[fy * FRAME_W + fx] = on;
@@ -807,6 +815,8 @@ void VIC2::renderBackground(uint32_t* buf) {
 
 void VIC2::renderSprites(uint32_t* buf, const uint8_t* fgMask) {
     if (!m_regs[SPENA]) return;
+    int wx0, wx1, wy0, wy1;
+    displayWindow(wx0, wx1, wy0, wy1);   // the border covers sprites
     uint32_t scrBase = screenBase();
     uint32_t mc0 = palette(m_regs[SPMC0] & 0x0F);
     uint32_t mc1 = palette(m_regs[SPMC1] & 0x0F);
@@ -841,13 +851,14 @@ void VIC2::renderSprites(uint32_t* buf, const uint8_t* fgMask) {
         int yScale = yExp ? 2 : 1;
 
         for (int r = 0; r < 21; ++r) {
+            if (fy0 + (r + 1) * yScale <= m_clipY0 || fy0 + r * yScale >= m_clipY1) continue;
             uint32_t rowBits = ((uint32_t)dmaPeek(dataAddr + r * 3) << 16) |
                                ((uint32_t)dmaPeek(dataAddr + r * 3 + 1) << 8) |
                                 (uint32_t)dmaPeek(dataAddr + r * 3 + 2);
             if (!rowBits) continue;
             for (int dy = 0; dy < yScale; ++dy) {
                 int py = fy0 + r * yScale + dy;
-                if (py < DISPLAY_Y || py >= DISPLAY_Y + DISPLAY_H || clipRow(py)) continue;
+                if (py < wy0 || py >= wy1 || clipRow(py)) continue;
                 for (int b = 0; b < 24; ++b) {
                     uint32_t c;
                     if (multi) {
@@ -860,7 +871,7 @@ void VIC2::renderSprites(uint32_t* buf, const uint8_t* fgMask) {
                     }
                     for (int dx = 0; dx < xScale; ++dx) {
                         int px = fx0 + b * xScale + dx;
-                        if (px < DISPLAY_X || px >= DISPLAY_X + DISPLAY_W) continue;
+                        if (px < wx0 || px >= wx1) continue;
                         col[(size_t)py * FRAME_W + px] = c;
                         owner[(size_t)py * FRAME_W + px] = (int8_t)sp;
                     }

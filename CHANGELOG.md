@@ -21,9 +21,18 @@ The canonical version is defined in the `VERSION` file at the repository root.
   the writes; the C64 (VIC-II) personality too.
 - A frame without changes is drawn from the registers as they are, as before,
   so a register poked while the machine is stopped shows at once.
-- Not yet: memory (screen, colour RAM, character data) written during a frame
-  is taken as it is at the end; the VIC-II personality's renderer does not
-  scroll.
+- While something shows the frames (the GUI, a screenshot: `renderFrame` was
+  called in the last 50 frames), each line is drawn as it starts, from the
+  registers and memory then, so screen, colour and character data written
+  during a frame show from the next line too. A headless run draws nothing.
+  With no new frame since the last three calls (the machine stopped), the
+  registers and memory are drawn as they are.
+- The VIC-II renderer (the C64, C128 and the MEGA65's C64 mode) scrolls:
+  `$D011`/`$D016`'s YSCROLL and XSCROLL move the cells (YSCROLL 3 puts the
+  first row at raster `$33`), what they uncover is background, and RSEL /
+  CSEL clear narrow the window to 24 rows (4 lines off the top and bottom)
+  and 38 columns (7 pixels left, 9 right), over sprites too. Drawn line by
+  line, a scroll register written mid-frame splits the screen.
 
 ### MEGA65: faster at 40.5 MHz
 
