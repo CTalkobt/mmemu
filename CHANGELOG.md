@@ -7,6 +7,24 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: the VIC-IV draws line by line, from its line buffer
+
+- viciv.vhdl draws each raster line into a line buffer while the line before
+  is shown, from the registers as they are then: a register written during a
+  line shows from the next line. The border colour (`$D020`) is applied as
+  each pixel goes out, so it changes mid-line. mmsim drew the whole frame from
+  the registers at the end of the frame, so raster splits did not show.
+- The VIC-IV now records the registers each line starts with (an entry only
+  when something that drawing uses changes) and each `$D020` write with the
+  beam's position. A frame whose registers changed during it is drawn in
+  bands of lines, each from its own registers, with the border painted from
+  the writes; the C64 (VIC-II) personality too.
+- A frame without changes is drawn from the registers as they are, as before,
+  so a register poked while the machine is stopped shows at once.
+- Not yet: memory (screen, colour RAM, character data) written during a frame
+  is taken as it is at the end; the VIC-II personality's renderer does not
+  scroll.
+
 ### MEGA65: faster at 40.5 MHz
 
 - The cursor blinked slowly at 40.5 MHz because mmsim ran well below real
