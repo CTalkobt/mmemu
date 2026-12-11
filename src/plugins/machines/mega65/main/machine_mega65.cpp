@@ -482,6 +482,33 @@ MachineDescriptor* Mega65MachineFactory::create() {
         [io](IBus* b, uint32_t a, uint8_t* v) { return io->dispatchPeek(b, a, v); }
     );
 
+    // Fast reads: a page that only the bank controller can claim is either
+    // its ROM, as $00/$01, $D030, MAP and the hypervisor select it, or the RAM
+    // MAP translates it to. Anything that changes those clears the table.
+    mmu->setFastPageResolver([io, bankCtrl, mmu, physBus](int page) -> const uint8_t* {
+        const auto* hs = io->pageHandlers(page);
+        if (!hs) return nullptr;
+        bool bank = false;
+        for (IOHandler* h : *hs) {
+            if (h != bankCtrl) return nullptr;
+            bank = true;
+        }
+        if (bank) {
+            const uint8_t* rom = nullptr;
+            const int r = bankCtrl->pageSource(page, &rom);
+            if (r < 0) return nullptr;
+            if (r == 1) return rom;
+        }
+        return physBus->directPage(mmu->translate((uint32_t)page << 8));
+    });
+    io->setOnChange([mmu]() { mmu->invalidateFastPages(); });
+    bankCtrl->setOnChange([mmu]() { mmu->invalidateFastPages(); });
+    physBus->setLayoutListener([mmu]() { mmu->invalidateFastPages(); });
+    // $D030's ROM bits, and $D02F (the I/O personality locks the VIC-III,
+    // whose $D030 then banks nothing)
+    io->addWriteWatch(0xD030, [mmu]() { mmu->invalidateFastPages(); });
+    io->addWriteWatch(0xD02F, [mmu]() { mmu->invalidateFastPages(); });
+
     // Joystick callbacks
     desc->joystickPorts = 2;
     desc->primaryJoystickPort = 1;     // control port 2
@@ -601,6 +628,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // Load HYPPO Hypervisor ROM (16 KB)
     // -----------------------------------------------------------------------
     auto* cpu45 = static_cast<MOS45GS02*>(cpu);
+    cpu45->setFastReadPages(mmu->fastPages(), physBus);
 
     // Set experimental prefix mode: default (false) = NEG/NEG always consumes as QUAD prefix
     // (current "buggy" behavior for compatibility); experimental (true) = NEG/NEG only consumes

@@ -3,6 +3,7 @@
 #include <string>
 
 #include <vector>
+#include <functional>
 #include <map>
 #include <utility>
 #include <cstdint>
@@ -105,6 +106,15 @@ public:
      */
     void setClaimRanges(IOHandler* handler, std::vector<std::pair<uint16_t, uint16_t>> ranges);
 
+    /** The handlers offered page `page` ($00-$FF), or nullptr when no claims are declared. */
+    const std::vector<IOHandler*>* pageHandlers(int page) const {
+        return m_pages.empty() ? nullptr : &m_pages[page & 0xFF];
+    }
+    /** Called whenever the page lists change (a handler or its claims). */
+    void setOnChange(std::function<void()> fn) { m_onChange = std::move(fn); }
+    /** Call `fn` after any write to `addr` (< $10000) that a handler claims. */
+    void addWriteWatch(uint16_t addr, std::function<void()> fn);
+
     /** A handler whose tick() does nothing: tickAll() skips it. */
     void setUnticked(IOHandler* handler);
 
@@ -120,6 +130,9 @@ private:
     std::vector<IOHandler*> m_handlers;
     std::map<IOHandler*, std::vector<std::pair<uint16_t, uint16_t>>> m_claims;
     std::vector<std::vector<IOHandler*>> m_pages;   // 256 pages, empty if no claims declared
+    std::function<void()> m_onChange;
+    std::vector<std::pair<uint16_t, std::function<void()>>> m_writeWatches;
+    uint8_t m_watchPage[256] = {};
     void rebuildPages();
     const std::vector<IOHandler*>& handlersFor(uint32_t addr) const {
         return (!m_pages.empty() && addr < 0x10000) ? m_pages[addr >> 8] : m_handlers;

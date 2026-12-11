@@ -158,7 +158,7 @@ public:
 
     // Hypervisor support
     bool isHypervisor() const { return m_state.hypervisor; }
-    void setHypervisorMode(bool on) { m_state.hypervisor = on; }
+    void setHypervisorMode(bool on) { m_state.hypervisor = on; invalidateFastPages(); }
     void setHypervisorRom(const uint8_t* data, uint32_t size);
     void enterHypervisor(uint16_t trapAddr);
     void exitHypervisor();
@@ -196,6 +196,11 @@ public:
      *  instruction at `pc` runs as a 6502 (C64 I/O, $D67D bit 5 clear, no
      *  MAP, ...). Never in the hypervisor. */
     void setPersonality6502(std::function<bool(uint16_t pc)> is6502) { m_is6502 = std::move(is6502); }
+    /** Fast reads through the MAP unit's page table (MapMmu::fastPages()),
+     *  unless an observer watches `m_bus` or `physBus`. */
+    void setFastReadPages(const uint8_t* const* pages, IBus* physBus) {
+        m_fastPages = pages; m_fastPhysBus = physBus;
+    }
     bool internalIrqPending() const { return m_internalIrq; }
     void setInterruptDefer(std::function<bool()> deferred) { m_interruptsDeferred = std::move(deferred); }
 
@@ -226,6 +231,9 @@ private:
     HypervisorState m_hyperState;
     IBus*           m_bus;
     IMapController* m_mapMmu = nullptr;
+    const uint8_t* const* m_fastPages = nullptr;
+    IBus*           m_fastPhysBus = nullptr;
+    void invalidateFastPages() { if (m_mapMmu) m_mapMmu->invalidateFastPages(); }
     std::function<void(HypervisorState&)>       m_onHyperEnter;
     std::function<void(const HypervisorState&)> m_onHyperExit;
 

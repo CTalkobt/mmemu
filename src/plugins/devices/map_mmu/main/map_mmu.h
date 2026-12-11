@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <iterator>
 
 #include "libmem/main/ibus.h"
 #include "imap_controller.h"
@@ -100,8 +102,29 @@ public:
      * Enable/disable detailed MAP translation logging for debugging.
      * When enabled, logs all address translations and memory access patterns.
      */
-    void setLogMapTranslations(bool enabled) { m_logTranslations = enabled; }
-    void setLogMemoryAccess(bool enabled) { m_logMemAccess = enabled; }
+    void setLogMapTranslations(bool enabled) { m_logTranslations = enabled; invalidateFastPages(); }
+    void setLogMemoryAccess(bool enabled) { m_logMemAccess = enabled; invalidateFastPages(); }
+
+    /**
+     * Fast reads: a table of 256 page pointers. An entry, when set, holds the
+     * page's 256 bytes exactly as read8() would return them (no I/O, no side
+     * effects), except that $0000/$0001 and the hypervisor's overlay must
+     * still go through read8(), as must any read while an observer watches
+     * this bus or the physical one. Entries are filled lazily by read8() from
+     * the resolver (nullptr: the page stays slow) and cleared by
+     * invalidateFastPages() whenever anything the resolver depends on changes.
+     */
+    void setFastPageResolver(std::function<const uint8_t*(int page)> resolver) {
+        m_fastResolver = std::move(resolver);
+        invalidateFastPages();
+    }
+    const uint8_t* const* fastPages() const { return m_fastPage; }
+    /** The physical address of a 16-bit CPU address under the current MAP. */
+    uint32_t translate(uint32_t vaddr) const;
+    void invalidateFastPages() override {
+        std::fill(std::begin(m_fastPage), std::end(m_fastPage), nullptr);
+        std::fill(std::begin(m_fastResolved), std::end(m_fastResolved), false);
+    }
     bool isLoggingTranslations() const { return m_logTranslations; }
     bool isLoggingMemAccess() const { return m_logMemAccess; }
 
@@ -123,7 +146,10 @@ private:
 
     // Debug logging control
     bool m_logTranslations = false;
+    std::function<const uint8_t*(int)> m_fastResolver;
+    const uint8_t* m_fastPage[256] = {};
+    bool m_fastResolved[256] = {};
+    void resolveFastPage(int page);
     bool m_logMemAccess = false;
 
-    uint32_t translate(uint32_t vaddr) const;
 };

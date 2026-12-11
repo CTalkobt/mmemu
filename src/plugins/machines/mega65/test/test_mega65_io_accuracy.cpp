@@ -14,6 +14,9 @@
 #include "plugins/devices/buffered_uart/main/buffered_uart.h"
 #include "plugins/devices/serial_endpoint/main/serial_endpoint.h"
 #include "cpu45gs02.h"
+#include "plugins/devices/map_mmu/main/map_mmu.h"
+#include "libmem/main/sparse_memory_bus.h"
+#include "libdebug/main/execution_observer.h"
 #include "plugins/devices/map_mmu/main/key_register.h"
 #include "libdevices/main/iaudio_output.h"
 #include <algorithm>
@@ -846,4 +849,123 @@ TEST_CASE(mega65_6502_personality_traps) {
     cpu->step();
     ASSERT(cpu->isHypervisor());
     ASSERT_EQ((int)cpu->pc(), 0x8000 + 0x46 * 4);
+}
+
+// ---------------------------------------------------------------------------
+// Fast reads: the MAP unit's page table must follow every change of banking
+
+namespace {
+/** LDA $addr through the CPU (the fast path), from code at $1000 */
+uint8_t cpuLda(M65& m, uint16_t addr) {
+    m.phys()->write8(0x1000, 0xAD);
+    m.phys()->write8(0x1001, addr & 0xFF);
+    m.phys()->write8(0x1002, addr >> 8);
+    m.cpu()->setPc(0x1000);
+    m.cpu()->step();
+    return (uint8_t)m.cpu()->regRead(0);
+}
+MapMmu* mmuOf(M65& m) { return dynamic_cast<MapMmu*>(m.cpu()->getMapMmu()); }
+/** The CPU's read equals the full (slow) path's, and says whether the page is cached */
+bool fastMatchesSlow(M65& m, uint16_t addr) {
+    const uint8_t fast = cpuLda(m, addr);
+    ASSERT_EQ((int)fast, (int)mmuOf(m)->read8(addr));
+    return mmuOf(m)->fastPages()[addr >> 8] != nullptr;
+}
+struct ReadCounter : ExecutionObserver {
+    int reads = 0;
+    void onMemoryRead(IBus*, uint32_t, uint8_t) override { reads++; }
+};
+} // namespace
+
+TEST_CASE(mega65_fast_reads_follow_the_cpu_port_and_d030) {
+    M65 m;
+    flatSetup(m, {});
+    MapMmu* mmu = mmuOf(m);
+    ASSERT(mmu != nullptr);
+    m.phys()->write8(0xE123, 0x5A);
+    m.phys()->write8(0x4567, 0xA5);
+    m.wr(0x0001, 0x35);                                  // KERNAL out
+    ASSERT_EQ((int)cpuLda(m, 0xE123), 0x5A);
+    ASSERT(fastMatchesSlow(m, 0xE123));                  // RAM, cached
+    ASSERT(fastMatchesSlow(m, 0x4567));
+    ASSERT_EQ((int)cpuLda(m, 0x4567), 0xA5);
+    const uint8_t rom = mmu->read8(0xE123);
+    m.wr(0x0001, 0x37);                                  // KERNAL in
+    const uint8_t rom2 = mmu->read8(0xE123);
+    ASSERT_EQ((int)cpuLda(m, 0xE123), (int)rom2);
+    fastMatchesSlow(m, 0xE123);
+    (void)rom;
+    // $D030 ROME with HIRAM off
+    m.wr(0x0001, 0x35);
+    ASSERT_EQ((int)cpuLda(m, 0xE123), 0x5A);
+    m.wr(0xD030, 0x80);
+    fastMatchesSlow(m, 0xE123);
+    ASSERT_EQ((int)cpuLda(m, 0xE123), (int)mmu->read8(0xE123));
+    m.wr(0xD030, 0x00);
+    ASSERT_EQ((int)cpuLda(m, 0xE123), 0x5A);
+    // A RAM write shows at once (the table points at the RAM itself)
+    m.phys()->write8(0xE123, 0x66);
+    ASSERT_EQ((int)cpuLda(m, 0xE123), 0x66);
+}
+
+TEST_CASE(mega65_fast_reads_follow_map_and_the_hypervisor) {
+    M65 m;
+    flatSetup(m, {});
+    MapMmu* mmu = mmuOf(m);
+    m.wr(0x0001, 0x35);
+    m.phys()->write8(0x6789, 0x11);
+    m.phys()->write8(0x46789, 0x22);
+    ASSERT_EQ((int)cpuLda(m, 0x6789), 0x11);
+    ASSERT(mmu->fastPages()[0x67] != nullptr);
+    MapState ms = mmu->getMapState();
+    ms.enables = 0x08;                                   // block 3 ($6000) -> +$40000
+    ms.offsets[3] = 0x40000;
+    mmu->setMapState(ms);
+    ASSERT_EQ((int)cpuLda(m, 0x6789), 0x22);
+    fastMatchesSlow(m, 0x6789);
+    mmu->clearMapState();
+    ASSERT_EQ((int)cpuLda(m, 0x6789), 0x11);
+    // In the hypervisor the bank controller banks only $E000-$FFFF
+    m.phys()->write8(0xC123, 0x33);
+    m.wr(0xD030, 0x20);                                  // ROMC
+    fastMatchesSlow(m, 0xC123);
+    const uint8_t user = cpuLda(m, 0xC123);
+    m.cpu()->enterHypervisor(0x8000);
+    m.cpu()->setPc(0x1000);
+    ASSERT_EQ((int)cpuLda(m, 0xC123), 0x33);
+    fastMatchesSlow(m, 0xC123);
+    m.cpu()->exitHypervisor();
+    ASSERT_EQ((int)cpuLda(m, 0xC123), (int)user);
+    m.wr(0xD030, 0x00);
+}
+
+// A debugger watching either bus sees every read: no fast path then
+TEST_CASE(mega65_fast_reads_not_while_observed) {
+    M65 m;
+    flatSetup(m, {});
+    m.wr(0x0001, 0x35);
+    cpuLda(m, 0x4567);
+    ReadCounter obs;
+    m.phys()->setObserver(&obs);
+    const int before = obs.reads;
+    cpuLda(m, 0x4567);
+    ASSERT(obs.reads > before);
+    m.phys()->setObserver(nullptr);
+    ReadCounter obs2;
+    mmuOf(m)->setObserver(&obs2);
+    cpuLda(m, 0x4567);
+    ASSERT(obs2.reads > 0);
+    mmuOf(m)->setObserver(nullptr);
+}
+
+// A reset frees the memory's pages: the table must not keep pointers into them
+TEST_CASE(mega65_fast_reads_survive_a_bus_reset) {
+    M65 m;
+    flatSetup(m, {});
+    m.wr(0x0001, 0x35);
+    m.phys()->write8(0x2000000 + 0x10, 0);               // not in RAM: a sparse page
+    cpuLda(m, 0x4567);
+    ASSERT(mmuOf(m)->fastPages()[0x45] != nullptr);
+    static_cast<SparseMemoryBus*>(m.phys())->reset();
+    ASSERT(mmuOf(m)->fastPages()[0x45] == nullptr);
 }

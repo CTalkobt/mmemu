@@ -22,8 +22,14 @@ void IORegistry::setClaimRanges(IOHandler* handler, std::vector<std::pair<uint16
     rebuildPages();
 }
 
+void IORegistry::addWriteWatch(uint16_t addr, std::function<void()> fn) {
+    m_writeWatches.push_back({addr, std::move(fn)});
+    m_watchPage[addr >> 8] = 1;
+}
+
 void IORegistry::rebuildPages() {
     m_pages.clear();
+    if (m_onChange) m_onChange();
     if (m_claims.empty()) return;
     m_pages.assign(256, {});
     for (int page = 0; page < 256; page++) {
@@ -107,6 +113,9 @@ bool IORegistry::dispatchPeek(IBus* bus, uint32_t addr, uint8_t* val) {
 bool IORegistry::dispatchWrite(IBus* bus, uint32_t addr, uint8_t val) {
     for (auto* handler : handlersFor(addr)) {
         if (handler->ioWrite(bus, addr, val)) {
+            if (addr < 0x10000 && m_watchPage[addr >> 8])
+                for (auto& w : m_writeWatches)
+                    if (w.first == addr) w.second();
             return true;
         }
     }
@@ -156,6 +165,8 @@ void IORegistry::clear() {
     m_claims.clear();
     m_pages.clear();
     m_unticked.clear();
+    m_writeWatches.clear();
+    std::fill(std::begin(m_watchPage), std::end(m_watchPage), 0);
     m_ticked.clear();
     m_tickedIsDevice.clear();
 }
