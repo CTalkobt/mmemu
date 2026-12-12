@@ -11,6 +11,8 @@
 #include "plugins/devices/audio_dma/main/audio_dma.h"
 #include "plugins/devices/mega65_audio_mixer/main/audio_mixer.h"
 #include "plugins/devices/mega65_math/main/mega65_math.h"
+#include "plugins/devices/mega65_vdc/main/vdc_sim.h"
+#include "plugins/devices/opl2/main/opl2.h"
 #include "plugins/devices/hyper_serial/main/hyper_serial.h"
 #include "plugins/devices/exit_trap/main/exit_trap.h"
 #include "plugins/devices/keyboard/main/keyboard_matrix_mega65.h"
@@ -381,12 +383,32 @@ MachineDescriptor* Mega65MachineFactory::create() {
     sidPair->setPcmSource([audio](float* buf, int frames) { return audio->pullStereo(buf, frames); });
     // The cross-bar mixer (audio_mixer.vhdl) makes the speaker / HDMI pair
     // from the SIDs and the PCM; $D6F8-$D6FB are the audio DMA's inputs
-    sidPair->setMixer([mixer](float sl, float sr, float l, float r, float* out) {
-        mixer->mixFrame(sl, sr, l, r, out);
+    // The OPL2 (slow_devices.vhdl): its channel_b is the mixer's source 15
+    auto* opl = new Opl2(0xDF40);
+    desc->deleters.push_back([opl]() { delete opl; });
+    opl->setSampleRate(sidPair->nativeSampleRate());
+    physBus->addIoWindow({0x7FEFFFF, 1,
+        [opl](uint32_t a, uint8_t* v) { return opl->slowRead(a, v); },
+        [opl](uint32_t a, uint8_t v) { return opl->slowWrite(a, v); },
+        [opl](uint32_t a, uint8_t* v) { return opl->slowPeek(a, v); }});
+    physBus->addIoWindow({0x7FFDF40, 0x21,
+        [opl](uint32_t a, uint8_t* v) { return opl->slowRead(a, v); },
+        [opl](uint32_t a, uint8_t v) { return opl->slowWrite(a, v); },
+        [opl](uint32_t a, uint8_t* v) { return opl->slowPeek(a, v); }});
+    physBus->addIoWindow({0xFE00000, 0x100,
+        [opl](uint32_t a, uint8_t* v) { return opl->slowRead(a, v); },
+        [opl](uint32_t a, uint8_t v) { return opl->slowWrite(a, v); },
+        [opl](uint32_t a, uint8_t* v) { return opl->slowPeek(a, v); }});
+    sidPair->setMixer([mixer, opl](float sl, float sr, float l, float r, float* out) {
+        float fm = 0.0f;
+        opl->pull(&fm, 1);
+        mixer->mixFrame(sl, sr, l, r, out, fm);
     });
     mixer->setPcmRegs([audio](int reg) { return audio->readPcm(reg); },
                       [audio](int reg, uint8_t v) { audio->writePcm(reg, v); });
-    mixer->setSources([sidPair, audio](int16_t* src) {
+    mixer->setSources([sidPair, audio, opl](int16_t* src) {
+        opl->sync();
+        src[15] = opl->channelB();
         float l, r;
         sidPair->combinedNow(l, r);
         src[0] = (int16_t)std::clamp((long)std::lround(l * 32768.0f), -32768L, 32767L);
@@ -444,6 +466,11 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // Create IORegistry and register handlers
     // -----------------------------------------------------------------------
     auto* io = new IORegistry();
+    // The VDC simulation ($D710 bit 2) takes $D600/$D601 ahead of the rest
+    auto* vdc = new Mega65VdcSim(0xD600);
+    io->registerHandler(vdc);
+    desc->deleters.push_back([vdc]() { delete vdc; });
+    io->registerHandler(opl);
     io->registerHandler(bankCtrl);
     io->registerHandler(keyReg);
     io->registerHandler(dma);
@@ -475,6 +502,8 @@ MachineDescriptor* Mega65MachineFactory::create() {
     using R = std::vector<std::pair<uint16_t, uint16_t>>;
     io->setClaimRanges(bankCtrl,     R{{0x0000, 0x0001}, {0x8000, 0xFFFF}});
     io->setClaimRanges(keyReg,       R{{0xD02F, 0xD02F}});
+    io->setClaimRanges(vdc,          R{{0xD600, 0xD601}});
+    io->setClaimRanges(opl,          R{{0xDF40, 0xDF60}});
     io->setClaimRanges(dma,          R{{0xD700, 0xD70F}});
     io->setClaimRanges(audio,        R{{0xD711, 0xD75F}});
     io->setClaimRanges(mixer,        R{{0xD6F4, 0xD6F5}, {0xD6F8, 0xD6FD}});
@@ -491,7 +520,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     io->setClaimRanges(ioStub,       R{{0xD600, 0xD6FF}, {0xD800, 0xDFFF}});
     io->setClaimRanges(kbd,          R{});
     // Handlers with nothing to do on a tick: not called every instruction
-    for (IOHandler* h : std::initializer_list<IOHandler*>{ bankCtrl, keyReg, serial, exitTrap, sdcard })
+    for (IOHandler* h : std::initializer_list<IOHandler*>{ vdc, opl, bankCtrl, keyReg, serial, exitTrap, sdcard })
         io->setUnticked(h);
     dma->setIoRegistry(io);  // DMA needs I/O dispatch for bank byte bit 7
     desc->ioRegistry = io;
@@ -938,6 +967,16 @@ MachineDescriptor* Mega65MachineFactory::create() {
     dma->setSidSampleHook([sidPair]() { return sidPair->rightSidByte(); });
     dma->setFloppyWrite([fdc](uint64_t at) { fdc->writePulse(at); });
     dma->setAudioBusy([audio]() { return audio->fetchBusy(); });
+    opl->setClockSource(&speed->clocks);
+    opl->reset();
+    // $DExx/$DFxx reach the expansion port outside the Ethernet personality
+    opl->setIoActive([keyReg]() { return keyReg->getCurrentPersonality() != IopersonalityMode::ETHERNET; });
+    vdc->setMemory(physBus);
+    vdc->setActive([math, cpu45, keyReg]() {
+        if (!(math->cpuControl() & 0x04) || cpu45->isHypervisor()) return false;
+        const auto mode = keyReg->getCurrentPersonality();
+        return mode == IopersonalityMode::MEGA65 || mode == IopersonalityMode::ETHERNET;
+    });
     sdcard->setFloppyLines([fdc]() { return fdc->readLines(); }, [fdc](uint8_t v) { fdc->writeLines(v); });
     fdc->setClock([speed]() { return speed->clocks; });
     dma->setFloppyFlux([fdc](uint64_t now, uint64_t& at, uint16_t& gap) { return fdc->nextFlux(now, at, gap); });
@@ -1001,7 +1040,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
         cpu45->setChargeBranches(v & 0x08);
     });
     vic4->setBadlineExtraCycles((Mega65MathDevice::CPU_CONTROL_RESET >> 4) & 3);
-    desc->schedulerStep = [dma, audio, math, phiBacklog, speed, halfRatio, cpu45](MachineDescriptor& d) -> int {
+    desc->schedulerStep = [dma, audio, opl, math, phiBacklog, speed, halfRatio, cpu45](MachineDescriptor& d) -> int {
         // Advance devices by `cycles` CPU cycles: CPU-clocked devices by the
         // cycles, phi-clocked ones by the phi cycles that elapsed at this speed.
         const int real = halfRatio();
@@ -1039,6 +1078,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
                 }
             }
             if (speed->clocks >= audio->nextEvent()) audio->sync();
+            if (speed->clocks >= opl->nextEvent()) opl->sync();
             if (!d.ioRegistry) return;
             if (speed->warp || ratio == 2) {
                 speed->phiTotal += cycles;

@@ -163,3 +163,23 @@ TEST_CASE(key_register_initial_state) {
     // Initial personality should be C64
     ASSERT_EQ(kr.getCurrentPersonality(), IopersonalityMode::C64);
 }
+
+// viciv.vhdl: any write that doesn't complete a knock with the write before
+// it goes back to C64 I/O, so a knock can start on any write; the
+// hypervisor's writes count too
+TEST_CASE(key_register_any_write_resets_to_c64) {
+    KeyRegister key;
+    key.ioWrite(nullptr, 0xD02F, 0x47);
+    key.ioWrite(nullptr, 0xD02F, 0x53);
+    ASSERT(key.getCurrentPersonality() == IopersonalityMode::MEGA65);
+    key.ioWrite(nullptr, 0xD02F, 0x12);                     // one stray write
+    ASSERT(key.getCurrentPersonality() == IopersonalityMode::C64);
+    key.ioWrite(nullptr, 0xD02F, 0x99);
+    key.ioWrite(nullptr, 0xD02F, 0x47);                     // a knock off the "pair" boundary
+    key.ioWrite(nullptr, 0xD02F, 0x53);
+    ASSERT(key.getCurrentPersonality() == IopersonalityMode::MEGA65);
+    key.setHypervisorCheck([]() { return true; });
+    key.ioWrite(nullptr, 0xD02F, 0xA5);
+    key.ioWrite(nullptr, 0xD02F, 0x96);
+    ASSERT(key.getCurrentPersonality() == IopersonalityMode::C65);
+}

@@ -18,9 +18,7 @@ static const KnockSequence KNOCK_SEQUENCES[] = {
 static const int KNOCK_SEQUENCE_COUNT = sizeof(KNOCK_SEQUENCES) / sizeof(KNOCK_SEQUENCES[0]);
 
 KeyRegister::KeyRegister()
-    : m_state(KeyState::WAITING_FIRST)
-    , m_firstByte(0)
-    , m_lastWritten(0)
+    : m_lastWritten(0)
     , m_currentPersonality(IopersonalityMode::C64)
 {
 }
@@ -48,37 +46,17 @@ bool KeyRegister::ioRead(IBus* bus, uint32_t addr, uint8_t* val)
     return true;
 }
 
-bool KeyRegister::ioWrite(IBus* bus, uint32_t addr, uint8_t val)
+bool KeyRegister::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val)
 {
     if (addr != 0xD02F) return false;
+    // viciv.vhdl: every write goes back to C64 I/O, unless it completes a
+    // knock with the write before it (reg_key); reg_key is then this one.
+    // (Nothing exempts the hypervisor.)
+    const uint8_t prev = m_lastWritten;
     m_lastWritten = val;
-
-    // In hypervisor mode, KEY writes are accepted but do not change personality
-    if (m_isHypervisor && m_isHypervisor()) {
-        return true;
-    }
-
-    if (m_state == KeyState::WAITING_FIRST) {
-        // Store first byte and wait for second
-        m_firstByte = val;
-        m_state = KeyState::WAITING_SECOND;
-        return true;
-    }
-
-    // m_state == WAITING_SECOND
-    // Check if (m_firstByte, val) is a valid sequence
-    IopersonalityMode newMode;
-    if (isValidSequence(m_firstByte, val, newMode)) {
-        if (newMode != m_currentPersonality) {
-            m_currentPersonality = newMode;
-            if (m_personalityCallback) {
-                m_personalityCallback(newMode);
-            }
-        }
-    }
-
-    // Reset state regardless of validity
-    m_state = KeyState::WAITING_FIRST;
+    IopersonalityMode mode = IopersonalityMode::C64;
+    isValidSequence(prev, val, mode);
+    setPersonality(mode);
     return true;
 }
 
@@ -91,8 +69,6 @@ void KeyRegister::setPersonality(IopersonalityMode mode)
 
 void KeyRegister::reset()
 {
-    m_state = KeyState::WAITING_FIRST;
-    m_firstByte = 0;
     m_lastWritten = 0;
     m_currentPersonality = IopersonalityMode::C64;
 }

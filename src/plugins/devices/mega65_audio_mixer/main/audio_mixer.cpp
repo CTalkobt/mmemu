@@ -47,12 +47,13 @@ int16_t toSample(float f) {
 }
 }
 
-void Mega65AudioMixer::mixFrame(float sidL, float sidR, float pcmL, float pcmR, float* out) const {
+void Mega65AudioMixer::mixFrame(float sidL, float sidR, float pcmL, float pcmR, float* out, float fm) const {
     int16_t src[SOURCES] = {};
     src[0] = toSample(sidL);               // leftsid_combined(17 downto 2)
     src[1] = toSample(sidR);
     src[8] = toSample(pcmL);
     src[9] = toSample(pcmR);
+    src[15] = toSample(fm);
     int16_t o[2];
     mix(src, o, 2);
     out[0] = o[0] / 32768.0f;

@@ -3,8 +3,9 @@
 
 void IORegistry::registerHandler(IOHandler* handler) {
     m_handlers.push_back(handler);
-    // Sort by base address to establish a predictable priority
-    std::sort(m_handlers.begin(), m_handlers.end(), [](IOHandler* a, IOHandler* b) {
+    // Sort by base address to establish a predictable priority; handlers
+    // at the same base keep the order they were registered in
+    std::stable_sort(m_handlers.begin(), m_handlers.end(), [](IOHandler* a, IOHandler* b) {
         return a->baseAddr() < b->baseAddr();
     });
     rebuildDeviceClockFlags();

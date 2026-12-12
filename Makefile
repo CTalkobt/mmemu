@@ -425,6 +425,9 @@ PLUGIN_F018B_DMA_SRCS = src/plugins/devices/f018b_dma/main/f018b_dma.cpp \
 PLUGIN_AUDIODMA_SRCS = src/plugins/devices/audio_dma/main/audio_dma.cpp \
 	src/plugins/devices/audio_dma/main/plugin_init.cpp
 
+PLUGIN_OPL2_SRCS = src/plugins/devices/opl2/main/opl2.cpp \
+	src/plugins/devices/opl2/main/plugin_init.cpp
+
 PLUGIN_MAP_MMU_SRCS = src/plugins/devices/map_mmu/main/map_mmu.cpp \
 	src/plugins/devices/map_mmu/main/key_register.cpp \
 	src/plugins/devices/map_mmu/main/c64_bank_controller.cpp \
@@ -456,6 +459,7 @@ PLUGIN_MEGA65_SRCS = src/plugins/machines/mega65/main/machine_mega65.cpp \
 	src/plugins/devices/mega65_io/main/mega65_key_tables.cpp \
 	src/plugins/devices/buffered_uart/main/buffered_uart.cpp \
 	src/plugins/devices/mega65_audio_mixer/main/audio_mixer.cpp \
+	src/plugins/devices/mega65_vdc/main/vdc_sim.cpp \
 	src/plugins/machines/mega65/main/plugin_init.cpp
 
 PLUGIN_EXIT_TRAP_SRCS = src/plugins/devices/exit_trap/main/exit_trap.cpp \
@@ -676,7 +680,9 @@ TEST_SRCS = tests/src/test_main.cpp \
 	src/plugins/cbm-hle/test/test_kernal_hle.cpp \
 	src/plugins/devices/f018b_dma/test/test_f018b_dma.cpp \
 	src/plugins/devices/audio_dma/test/test_audio_dma.cpp \
+	src/plugins/devices/opl2/test/test_opl2.cpp \
 	src/plugins/devices/mega65_audio_mixer/test/test_audio_mixer.cpp \
+	src/plugins/devices/mega65_vdc/test/test_vdc_sim.cpp \
 	src/plugins/devices/map_mmu/test/test_map_mmu.cpp \
 	src/plugins/devices/map_mmu/test/test_key_register.cpp \
 	src/plugins/devices/map_mmu/test/test_c64_bank_controller.cpp \
@@ -946,6 +952,7 @@ ALL_PLUGIN_OBJS = src/plugins/6502/main/cpu6502.o \
 	src/plugins/devices/virtual_iec/main/virtual_iec.o \
 	src/plugins/devices/f018b_dma/main/f018b_dma.o \
 	src/plugins/devices/audio_dma/main/audio_dma.o \
+	src/plugins/devices/opl2/main/opl2.o \
 	src/plugins/devices/map_mmu/main/map_mmu.o \
 	src/plugins/devices/map_mmu/main/key_register.o \
 	src/plugins/devices/map_mmu/main/c64_bank_controller.o \
@@ -961,6 +968,7 @@ ALL_PLUGIN_OBJS = src/plugins/6502/main/cpu6502.o \
 	src/plugins/devices/mega65_io/main/mega65_key_tables.o \
 	src/plugins/devices/buffered_uart/main/buffered_uart.o \
 	src/plugins/devices/mega65_audio_mixer/main/audio_mixer.o \
+	src/plugins/devices/mega65_vdc/main/vdc_sim.o \
 	src/plugins/devices/hyper_serial/main/hyper_serial.o \
 	src/plugins/devices/exit_trap/main/exit_trap.o \
 	src/plugins/machines/mega65/main/machine_mega65.o \
@@ -1060,6 +1068,7 @@ PLUGIN_VIRTUALIEC_OBJS = $(PLUGIN_VIRTUALIEC_SRCS:.cpp=.o)
 PLUGIN_DRIVE1541_OBJS = $(PLUGIN_DRIVE1541_SRCS:.cpp=.o)
 PLUGIN_F018B_DMA_OBJS = $(PLUGIN_F018B_DMA_SRCS:.cpp=.o)
 PLUGIN_AUDIODMA_OBJS = $(PLUGIN_AUDIODMA_SRCS:.cpp=.o)
+PLUGIN_OPL2_OBJS = $(PLUGIN_OPL2_SRCS:.cpp=.o)
 PLUGIN_MAP_MMU_OBJS = $(PLUGIN_MAP_MMU_SRCS:.cpp=.o)
 PLUGIN_SID_PAIR_OBJS = $(PLUGIN_SID_PAIR_SRCS:.cpp=.o)
 PLUGIN_MEGA65_OBJS = $(PLUGIN_MEGA65_SRCS:.cpp=.o)
@@ -1149,6 +1158,7 @@ PLUGINS = $(LIBDIR)/mmemu-plugin-6502.so \
 	$(LIBDIR)/mmemu-plugin-drive1541.so \
 	$(LIBDIR)/mmemu-plugin-f018b-dma.so \
 	$(LIBDIR)/mmemu-plugin-audio-dma.so \
+	$(LIBDIR)/mmemu-plugin-opl2.so \
 	$(LIBDIR)/mmemu-plugin-map-mmu.so \
 	$(LIBDIR)/mmemu-plugin-mega65.so \
 	$(LIBDIR)/mmemu-plugin-atari.so \
@@ -1383,10 +1393,13 @@ $(LIBDIR)/mmemu-plugin-f018b-dma.so: $(PLUGIN_F018B_DMA_OBJS) | $(LIBDIR)
 $(LIBDIR)/mmemu-plugin-audio-dma.so: $(PLUGIN_AUDIODMA_OBJS) | $(LIBDIR)
 	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(PLUGIN_LIBS)
 
+$(LIBDIR)/mmemu-plugin-opl2.so: $(PLUGIN_OPL2_OBJS) | $(LIBDIR)
+	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(PLUGIN_LIBS)
+
 $(LIBDIR)/mmemu-plugin-map-mmu.so: $(PLUGIN_MAP_MMU_OBJS) | $(LIBDIR)
 	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(PLUGIN_LIBS)
 
-$(LIBDIR)/mmemu-plugin-mega65.so: $(PLUGIN_MEGA65_OBJS) $(LIBDIR)/mmemu-plugin-45gs02.so $(LIBDIR)/mmemu-plugin-acia6551.so $(LIBDIR)/mmemu-plugin-audio-dma.so $(LIBDIR)/mmemu-plugin-cia6526.so $(LIBDIR)/mmemu-plugin-exit-trap.so $(LIBDIR)/mmemu-plugin-f018b-dma.so $(LIBDIR)/mmemu-plugin-map-mmu.so $(LIBDIR)/mmemu-plugin-mega65-math.so $(LIBDIR)/mmemu-plugin-sid-pair.so $(LIBDIR)/mmemu-plugin-sid6581.so $(LIBDIR)/mmemu-plugin-vic2.so $(LIBDIR)/mmemu-plugin-vic3.so $(LIBDIR)/mmemu-plugin-vic4.so $(LIBDIR)/mmemu-plugin-virtual-iec.so $(LIBDIR)/mmemu-plugin-hyper-serial.so $(LIBDIR)/mmemu-plugin-serial-endpoint.so | $(LIBDIR)
+$(LIBDIR)/mmemu-plugin-mega65.so: $(PLUGIN_MEGA65_OBJS) $(LIBDIR)/mmemu-plugin-45gs02.so $(LIBDIR)/mmemu-plugin-acia6551.so $(LIBDIR)/mmemu-plugin-audio-dma.so $(LIBDIR)/mmemu-plugin-opl2.so $(LIBDIR)/mmemu-plugin-cia6526.so $(LIBDIR)/mmemu-plugin-exit-trap.so $(LIBDIR)/mmemu-plugin-f018b-dma.so $(LIBDIR)/mmemu-plugin-map-mmu.so $(LIBDIR)/mmemu-plugin-mega65-math.so $(LIBDIR)/mmemu-plugin-sid-pair.so $(LIBDIR)/mmemu-plugin-sid6581.so $(LIBDIR)/mmemu-plugin-vic2.so $(LIBDIR)/mmemu-plugin-vic3.so $(LIBDIR)/mmemu-plugin-vic4.so $(LIBDIR)/mmemu-plugin-virtual-iec.so $(LIBDIR)/mmemu-plugin-hyper-serial.so $(LIBDIR)/mmemu-plugin-serial-endpoint.so | $(LIBDIR)
 	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(PLUGIN_LIBS) $(CA45_LIBS)
 
 $(LIBDIR)/mmemu-plugin-atari.so: $(PLUGIN_ATARI_OBJS) $(LIBDIR)/mmemu-plugin-6502.so $(LIBDIR)/mmemu-plugin-antic.so $(LIBDIR)/mmemu-plugin-gtia.so $(LIBDIR)/mmemu-plugin-pia6520.so $(LIBDIR)/mmemu-plugin-pokey.so | $(LIBDIR)

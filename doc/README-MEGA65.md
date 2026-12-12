@@ -86,7 +86,7 @@ Four channels play samples from chip RAM in the background (`gs4510.vhdl`). Thei
 - **`sample_valid`** is set by the first sample and is reset only by a power-off, not by a reset. It is not in the MEGA65 Book, and xemu reads it as 0 (cc45 #971).
 - **IRQ**: when a channel's address reaches its IRQ point, it sets its flag, clears its enable and raises an IRQ. The CPU takes it only if I is clear; with I set the IRQ is lost.
 - **Power-on**: every channel starts at its top address, so `$D720` reads with stop set (`$08`).
-- **Not emulated**: the audio mixer (`$D6F4`/`$D6F5`, NOMIX), so the mix is simply added to the SIDs' output, and the CPU's direct PCM registers (`$D6F8`-`$D6FB`).
+- **Mixing**: the channels' mix and the CPU's direct PCM registers (`$D6F8`-`$D6FB`) are the cross-bar mixer's sources 8/9 (`$D6F4`/`$D6F5`, audio_mixer.vhdl), with the SIDs (0/1) and the OPL2 (15).
 
 ### 4.4 Hypervisor (HYPPO)
 The MEGA65 includes a privileged hypervisor mode implemented in the 45GS02 CPU:
@@ -188,6 +188,43 @@ The `rs232` expansion slot takes a SwiftLink or Turbo232 on the expansion port (
 As on the hardware, `$DE00-$DFFF` are the cartridge's only while nothing else is mapped there:
 - With CRAM2K set (`$D030` bit 0), colour RAM covers `$DC00-$DFFF`. BASIC 65 sets it, so use the SwiftLink in C64 mode (GO64) or clear the bit.
 - With the SD card's sector buffer mapped, the buffer is at `$DE00-$DFFF`.
+
+### 4.10 OPL2 FM synthesiser
+The Verilog OPL2 in mega65-core (`src/verilog/opl2.v`, Greg Taylor's OPL3 FPGA cut down to the OPL2) is ported operator by operator: 18 operators, 9 channels, rhythm mode, its log-sine and exponent ROMs. It runs on the 40.5 MHz clock, a sample every 814 clocks (49754 Hz). Its `channel_b` (fm_right) is the mixer's source 15, whose gain is source 14's coefficient.
+
+| Address | Access (slow_devices.vhdl) |
+|---------|----------------------------|
+| `$7FEFFFF` | bit 0: SFX cartridge emulation (read/write); reads bit 1 the sample clock, bit 2 its 128x clock |
+| `$7FFDF40` (`$DF40`) | register address, with SFX emulation on |
+| `$7FFDF50` (`$DF50`) | data: writes the addressed register |
+| `$7FFDF60` (`$DF60`) | reads the key-on bits of channels 0-7 |
+| `$FE000xx` | direct: a write sets register `xx`. A read gives the key-on bits: channels 0-7 at an even address, channel 8 in bit 0 (bits 7-1 set) at an odd one |
+
+- **Registers** reset to 0, except `$C0`-`$C8`, which reset to 240: both outputs on. Writes there change only bits 3-0.
+- **Latching**: register writes take effect at the next sample, when the chip latches them all.
+- **`$DF40`-`$DF60`** reach the expansion port, and so the OPL2, only when nothing else is mapped there: no CRAM2K, no sector buffer, and not the Ethernet I/O personality.
+- **Vibrato**: the Verilog's vibrato LFO advances every operator slot, 18 times a sample, and so does mmsim's.
+
+### 4.11 VDC simulation
+With `$D710` bit 2 (VDCSEN) set, `$D600`/`$D601` act as the C128 VDC's register port (gs4510.vhdl). The VDC's memory is a 640 x 200 hires bitmap in chip RAM at `$40000`. This needs all of the following:
+- VDCSEN set (it resets to 0);
+- the CPU not in the hypervisor;
+- the MEGA65 or Ethernet I/O personality (`$D02F`). It does not apply in C64 or C65 I/O.
+
+| Access | Effect |
+|--------|--------|
+| write `$D600` | selects a register |
+| read `$D600` | `$80` (always ready) |
+| write reg `$12`/`$13` | update address, high/low |
+| write reg `$20`/`$21` | block-copy source, high/low |
+| write reg `$1F` | stores at the update address, which then increments |
+| write reg `$1E` | copies that many bytes (0 = 256) from the source to the update address |
+| read reg `$1F` | the byte at the **source** address, with no increment |
+| other registers | ignored; read `$FF` |
+
+- **Address mapping**: a VDC address *a* is a byte of an 80-byte-a-line bitmap. It lands at `$40000 + (a/80/8)*640 + (a/80)%8 + (a%80)*8`, the VIC's character-cell order.
+- **Fill**: register `$1E` always copies. The VDC's fill mode (register 24 bit 7) isn't in the VHDL.
+- **Reads**: the VHDL remaps the read address before the read is decoded. Its branch that reads at the update address and increments it never matches.
 
 ## 5. Development Status in mmsim
 
