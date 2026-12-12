@@ -7,6 +7,30 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: floppy write flux, `$D6A0`, and the DMAs' chip-RAM waits
+
+- `$D6A0` (sdcardio.vhdl) drives the floppy drive's lines. The SD card
+  device decodes it and passes it to the F011.
+  - Writes: motor, side, step and its direction, and the write gate, all
+    active low. `$D080` drives the same motor and side lines; the last
+    write wins.
+  - Reads: index, track 0, write protect and read data.
+- Floppy write flux: with the write gate open, each byte of a DMA
+  floppy-write COPY (`$0D`) is a flux transition under the head.
+  - Closing the gate, stepping, or switching the motor or side decodes
+    the track.
+  - Each sector whose data field was written, with good CRCs for this
+    track and side, goes to the disk image.
+  - Intervals are rounded to whole cells, as a drive's data separator
+    would, so odd DMA gaps don't drift.
+  - The written flux stays under the head until the track is left.
+- The audio DMA's fetches wait while the CPU uses chip RAM (gs4510.vhdl
+  `is_pending_dma_access_lower`). The CPU counts its accesses below
+  `$80000`, and a fetch in flight waits that many clocks.
+- A DMA copy or fill byte waits while an audio fetch is in flight
+  (`DMAgicCopyPauseForAudioDMA`). It waits only at 40 MHz, where the fetch
+  can complete, so a job below full speed never stalls.
+
 ### MEGA65: four SIDs, floppy flux, flat-jump quirks, fetch and divider timing, slow interrupts
 
 - Four SIDs (multisid.vhdl, iomapper.vhdl):

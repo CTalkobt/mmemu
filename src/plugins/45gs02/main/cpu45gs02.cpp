@@ -222,9 +222,15 @@ uint8_t MOS45GS02::read8(uint16_t addr) {
     }
     if (m_fastPages && addr > 1 && !m_bus->getObserver() &&
         !(m_fastPhysBus && m_fastPhysBus->getObserver())) {
-        if (const uint8_t* p = m_fastPages[addr >> 8]) return p[addr & 0xFF];
+        if (const uint8_t* p = m_fastPages[addr >> 8]) {
+            if (m_fastChip && m_fastChip[addr >> 8]) ++m_chipAccesses;
+            return p[addr & 0xFF];
+        }
     }
-    return m_bus ? m_bus->read8(translate(addr)) : 0xFF;
+    if (!m_bus) return 0xFF;
+    const uint32_t pa = translate(addr);
+    if (pa < 0x80000) ++m_chipAccesses;
+    return m_bus->read8(pa);
 }
 void MOS45GS02::write8(uint16_t addr, uint8_t val) {
     // Hypervisor mode: $8000-$BFFF writes go to hypervisor RAM
@@ -234,16 +240,21 @@ void MOS45GS02::write8(uint16_t addr, uint8_t val) {
         if (off < m_hyperRomSize) m_hyperRam[off] = val;
         return;
     }
-    if (m_bus) m_bus->write8(translate(addr), val);
+    if (!m_bus) return;
+    const uint32_t pa = translate(addr);
+    if (pa < 0x80000) ++m_chipAccesses;
+    m_bus->write8(pa, val);
 }
 uint8_t MOS45GS02::read8_phys(uint32_t physAddr) {
     // 32-bit physical access bypasses MapMmu overlay (hypervisor RAM, I/O hooks).
     // Route directly to the physical bus when MapMmu is in use.
     IBus* phys = m_mapMmu ? m_mapMmu->getPhysBus() : nullptr;
+    if ((physAddr & 0x0FFFFFFF) < 0x80000) ++m_chipAccesses;
     return (phys ? phys : m_bus) ? (phys ? phys : m_bus)->read8(physAddr & 0x0FFFFFFF) : 0xFF;
 }
 void MOS45GS02::write8_phys(uint32_t physAddr, uint8_t val) {
     IBus* phys = m_mapMmu ? m_mapMmu->getPhysBus() : nullptr;
+    if ((physAddr & 0x0FFFFFFF) < 0x80000) ++m_chipAccesses;
     if (phys) phys->write8(physAddr & 0x0FFFFFFF, val);
     else if (m_bus) m_bus->write8(physAddr & 0x0FFFFFFF, val);
 }

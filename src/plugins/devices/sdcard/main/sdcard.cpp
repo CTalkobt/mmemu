@@ -37,6 +37,10 @@ bool SdCardDevice::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
         return bufferRead(addr, val);
     }
 
+    if (offset == 0x20) {                   // $D6A0: the floppy drive's lines
+        *val = m_floppyLinesRead ? m_floppyLinesRead() : 0xFF;
+        return true;
+    }
     if (offset >= 20) return false;
 
     if (offset == 0x00) {
@@ -65,6 +69,10 @@ bool SdCardDevice::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
         return bufferWrite(addr, val);
     }
 
+    if (offset == 0x20) {                   // $D6A0: the floppy drive's lines
+        if (m_floppyLinesWrite) m_floppyLinesWrite(val);
+        return true;
+    }
     if (offset >= 20) return false;
 
     // Disk image mount flags and start sectors: hypervisor only

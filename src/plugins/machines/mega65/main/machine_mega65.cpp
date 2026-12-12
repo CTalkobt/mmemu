@@ -661,7 +661,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     dma->setCpuBus(mmu);
     dma->setPcHooks([cpu45]() { return (uint16_t)cpu45->pc(); },
                     [cpu45](uint16_t pc) { cpu45->setPc(pc); });
-    cpu45->setFastReadPages(mmu->fastPages(), physBus);
+    cpu45->setFastReadPages(mmu->fastPages(), physBus, mmu->fastPagesChip());
 
     // Set experimental prefix mode: default (false) = NEG/NEG always consumes as QUAD prefix
     // (current "buggy" behavior for compatibility); experimental (true) = NEG/NEG only consumes
@@ -936,6 +936,10 @@ MachineDescriptor* Mega65MachineFactory::create() {
     audio->setClockSource(&speed->clocks);
     dma->setClockSource(&speed->clocks);             // floppy / SID mode waits
     dma->setSidSampleHook([sidPair]() { return sidPair->rightSidByte(); });
+    dma->setFloppyWrite([fdc](uint64_t at) { fdc->writePulse(at); });
+    dma->setAudioBusy([audio]() { return audio->fetchBusy(); });
+    sdcard->setFloppyLines([fdc]() { return fdc->readLines(); }, [fdc](uint8_t v) { fdc->writeLines(v); });
+    fdc->setClock([speed]() { return speed->clocks; });
     dma->setFloppyFlux([fdc](uint64_t now, uint64_t& at, uint16_t& gap) { return fdc->nextFlux(now, at, gap); });
     io->setUnticked(audio);
     // The video standard ($D06F bit 7) sets the phi clock and the CIAs' TOD
@@ -1075,6 +1079,10 @@ MachineDescriptor* Mega65MachineFactory::create() {
                          : real == 7 ? MOS45GS02::Timing::C65 : MOS45GS02::Timing::Fast);
         auto* cpu = d.cpus[0].cpu;
         int cycles = cpu->step();
+        // The CPU's chip-RAM accesses hold off an audio fetch (at 40.5 MHz a
+        // cycle is a clock; below it fetches wait anyway)
+        const uint32_t chip = cpu45->takeChipAccesses();
+        if (real == 81) audio->addCpuBusy(std::min<uint64_t>(chip, (uint64_t)cycles));
         // Interrupts below full speed (gs4510.vhdl InterruptPushPCL): with
         // $D710 bit 1 (SLIEN) they are charged 7 cycles at the CPU's speed,
         // a BRK on top of its own; without it they cost only their states'

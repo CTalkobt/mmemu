@@ -3,6 +3,7 @@
 #include "libdevices/main/device_info.h"
 #include "libdevices/main/disk_file.h"
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -79,6 +80,32 @@ public:
      * False with no flux: no disk, the motor off, an unformatted track.
      */
     bool nextFlux(uint64_t now, uint64_t& at, uint16_t& gap);
+
+    /**
+     * $D6A0 written (sdcardio.vhdl): the drive's lines, active low. Bit 6
+     * motor, 4 step direction (1 out), 3 step (a falling edge steps), 1
+     * write gate, 0 side 1. $D080 drives the motor and side too: the last
+     * write wins. Closing the write gate stores what was written.
+     */
+    void writeLines(uint8_t val);
+    /** $D6A0 read: bit 7 index, 6 track 0, 5 write protect (all active
+     *  low), 4 read data (high between pulses), 3 disk changed (high). */
+    uint8_t readLines();
+    /**
+     * A write pulse (the DMA's floppy-write COPY, f_wdata) at clock `at`.
+     * With the write gate open, the motor on and a writable disk in, it is
+     * a flux transition under the head. When the gate closes the track is
+     * decoded: each sector with good ID and data CRCs for this track and
+     * side goes to the disk. The written flux stays under the head until
+     * the track is left; the image keeps only the sectors.
+     */
+    void writePulse(uint64_t at);
+    /** The machine's 40.5 MHz clock, for $D6A0's index line. */
+    void setClock(std::function<uint64_t()> now) { m_now = std::move(now); }
+    /** MFM decode of a track's transition cells (one turn, FLUX_CELLS):
+     *  each sector found with good CRCs. */
+    struct FluxSector { int track, side, sector; uint32_t at; uint8_t data[512]; };   // at: its data mark's cell
+    static std::vector<FluxSector> decodeFlux(const std::vector<uint32_t>& flux);
     static constexpr uint32_t FLUX_CELLS = 100000, FLUX_CELL_CLOCKS = 81;
 
     static constexpr uint32_t D81_SIZE = 819200;
@@ -122,4 +149,12 @@ private:
     uint64_t m_fluxSource = 0, m_fluxWrites = ~0ull, m_writes = 0;
     int      m_fluxDrive = -1, m_fluxTrack = -1, m_fluxHead = -1;
     void buildFlux(int d, int track, int head);
+    bool ensureFlux();              // the track under the head built; false with none
+    // The drive's lines: motor and side (from $D080 or $D6A0), $D6A0's last write
+    bool     m_motorOn = false;
+    int      m_headSide = 0;
+    uint8_t  m_lines = 0xFF;
+    std::vector<uint64_t> m_written;    // write pulses since the gate opened
+    std::function<uint64_t()> m_now;
+    void commitWrite();
 };

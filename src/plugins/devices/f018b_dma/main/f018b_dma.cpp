@@ -503,6 +503,9 @@ void F018bDmaDevice::tickOneByte() {
         return;
     }
 
+    // A copy or fill byte waits while an audio DMA fetch is in flight
+    if ((m_currentOp == DMA_COPY || m_currentOp == DMA_FILL) && m_audioBusy && m_audioBusy()) return;
+
     uint32_t srcAddr = m_srcBase + (m_srcAccum >> 8);
     uint32_t dstAddr = m_dstBase + (m_dstAccum >> 8);
 
@@ -512,7 +515,13 @@ void F018bDmaDevice::tickOneByte() {
             if (m_floppyMode) {
                 // Write flux: the byte is half the gap to the next pulse, and
                 // nothing goes to the destination
-                if (m_clocks) { m_wait = WAIT_CLOCK; m_waitUntil = clocks() + 2u * byte + 1; }
+                if (m_clocks) {
+                    const uint64_t at = m_floppyChain ? m_waitUntil : clocks();
+                    if (m_floppyWrite) m_floppyWrite(at);
+                    m_wait = WAIT_CLOCK;
+                    m_waitUntil = at + 2u * byte + 1;
+                    m_floppyChain = true;
+                }
                 break;
             }
             // Transparency: skip write if byte matches transparent value
@@ -612,6 +621,7 @@ void F018bDmaDevice::tickOneByte() {
 }
 
 void F018bDmaDevice::finishJob() {
+    m_floppyChain = false;
     {
         // NOTE: Real MEGA65 hardware does NOT generate IRQs from DMAgic completion.
         // The hypervisor handles interrupt scheduling separately.

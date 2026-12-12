@@ -341,6 +341,7 @@ void AudioDmaDevice::advance(uint64_t clocks) {
     // channel enabled.
     if (idle()) {
         m_clk += clocks;
+        m_cpuBusy = 0;
         m_sampleClock -= (double)clocks;
         while (m_sampleClock <= 0) {
             m_sampleClock += m_clocksPerSample;
@@ -354,8 +355,11 @@ void AudioDmaDevice::advance(uint64_t clocks) {
         // the next event: a sample due on some channel, or an output sample
         uint64_t step = clocks;
         for (const auto& c : m_ch) step = std::min(step, clocksToDue(c));
-        const bool fetching = m_fetch.active && !(m_fullSpeed && !m_fullSpeed());
+        const bool canFetch = m_fetch.active && !(m_fullSpeed && !m_fullSpeed());
+        const bool fetching = canFetch && m_cpuBusy == 0;
         if (fetching) step = std::min(step, m_fetch.doneAt > m_clk ? m_fetch.doneAt - m_clk : (uint64_t)1);
+        else if (canFetch) step = std::min(step, m_cpuBusy);   // the CPU's chip-RAM clocks
+        m_cpuBusy -= std::min(step, m_cpuBusy);
         const uint64_t toOut = (uint64_t)std::max(1.0, std::ceil(m_sampleClock));
         step = std::min(step, toOut);
 
@@ -400,6 +404,7 @@ void AudioDmaDevice::sync() {
     m_lastClock = t;
     m_clockSeen = true;
     if (clocks) advance(clocks);
+    m_cpuBusy = 0;                          // (only this window's clocks)
     // Idle, nothing changes but the output's zeros: catch up a millisecond
     // at a time (a register access catches up first)
     m_nextEvent = idle() ? t + (uint64_t)CLOCK_HZ / 1000 : t;
