@@ -82,8 +82,45 @@ public:
     /** $D70F reads the math unit's DIVBUSY in bit 7 (gs4510.vhdl). */
     void setDivBusyHook(std::function<bool()> busy) { m_divBusy = std::move(busy); }
 
+    /** The CPU's 16-bit view (MAP, ROM banks, I/O): where $D706/$D707 jobs
+     *  read their list (gs4510.vhdl dmagic_job_mapped_list). */
+    void setCpuBus(IBus* bus) { m_cpuBus = bus; }
+    /** The CPU's PC, for inline jobs ($D707): the list starts at the PC after
+     *  the write and the CPU continues after the list. */
+    void setPcHooks(std::function<uint16_t()> get, std::function<void(uint16_t)> set) {
+        m_getPc = std::move(get); m_setPc = std::move(set);
+    }
+    /** The 40.5 MHz clock count, for the floppy and SID modes' waits. */
+    void setClockSource(const uint64_t* clocks) { m_clocks = clocks; }
+    /** The right SID's output, top 8 bits of 18 (sid_audio(17 downto 10)),
+     *  for SID mode (option $10). */
+    void setSidSampleHook(std::function<uint8_t()> f) { m_sidSample = std::move(f); }
+    /** One SID sample for the SID mode every 919 clocks (gs4510.vhdl sid_sample_counter). */
+    static constexpr uint64_t SID_SAMPLE_CLOCKS = 919;
+    /** No flux from the drive: the floppy gap counter times out every 4096 clocks. */
+    static constexpr uint64_t FLOPPY_GAP_TIMEOUT = 4096;
+
 private:
     std::function<bool()> m_divBusy;
+    IBus* m_cpuBus = nullptr;
+    std::function<uint16_t()> m_getPc;
+    std::function<void(uint16_t)> m_setPc;
+    const uint64_t* m_clocks = nullptr;
+    std::function<uint8_t()> m_sidSample;
+    bool m_listMapped = false;     // $D706/$D707: list read through the CPU's view
+    bool m_inline = false;         // $D707: PC follows the list
+    // Options $0D-$0F and $10 (reset at the end of a chain)
+    bool m_floppyMode = false, m_floppyIgnoreFF = false, m_sidMode = false;
+    bool m_lastSidToggle = false;
+    enum Wait { WAIT_NONE, WAIT_CLOCK, WAIT_FLOPPY_GAP, WAIT_SID };
+    Wait m_wait = WAIT_NONE;
+    uint64_t m_waitUntil = 0;
+    bool m_finishAfterWait = false;
+    uint64_t clocks() const { return m_clocks ? *m_clocks : 0; }
+    bool sidToggle(uint64_t t) const { return ((t / SID_SAMPLE_CLOCKS) & 1) != 0; }
+    uint8_t listRead(uint32_t addr) const;
+    void finishJob();
+    void beginDma(uint32_t listAddr);
     enum DmaOperation {
         DMA_COPY = 0,
         DMA_MIX  = 1,

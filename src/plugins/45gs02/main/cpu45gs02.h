@@ -242,6 +242,7 @@ private:
     uint32_t        m_hyperRomSize = 0;
 
     Flat32State     m_flat32;
+    uint8_t         m_regAddrHi = 0;   // high byte of the last operand address (the VHDL's reg_addr)
     bool            m_nmiPending = false;
     bool            m_internalIrq = false;
     std::function<bool(uint16_t)> m_is6502;

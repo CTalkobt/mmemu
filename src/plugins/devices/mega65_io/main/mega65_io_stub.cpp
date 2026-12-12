@@ -168,6 +168,8 @@ bool Mega65IoStub::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
         // $D680-$D693: SdCardDevice
         if (addr >= 0xD640 && addr <= 0xD67F) return false;
         if (addr >= 0xD680 && addr <= 0xD693) return false;
+        // $D6F4/$D6F5, $D6F8-$D6FD: the audio mixer
+        if ((addr >= 0xD6F4 && addr <= 0xD6F5) || (addr >= 0xD6F8 && addr <= 0xD6FD)) return false;
 
         // --- Keyboard buffer registers ---
 
@@ -251,6 +253,8 @@ bool Mega65IoStub::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
         // Skip ranges handled by dedicated handlers
         if (addr >= 0xD640 && addr <= 0xD67F) return false;
         if (addr >= 0xD680 && addr <= 0xD693) return false;
+        // $D6F4/$D6F5, $D6F8-$D6FD: the audio mixer
+        if ((addr >= 0xD6F4 && addr <= 0xD6F5) || (addr >= 0xD6F8 && addr <= 0xD6FD)) return false;
 
         // $D60A: bit 7 = 0 empties the queue and keeps it empty until a
         // write with bit 7 = 1 (key_queue_flush is a level in c65uart.vhdl)

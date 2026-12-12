@@ -463,18 +463,23 @@ TEST_CASE(gs02_timing_slow_and_c65) {
     t.cpu.regWrite(1, 0x01);                     // X = 1
     t.pokeProgram(0x0200, {
         0xBD, 0x00, 0x10,       // LDA $1000,X        4
-        0xBD, 0xFF, 0x10,       // LDA $10FF,X        4+1 (page crossed)
-        0x9D, 0xFF, 0x10,       // STA $10FF,X        5 (no penalty on stores)
+        0xBD, 0xFF, 0x10,       // LDA $10FF,X        4 (gs4510.vhdl: no page penalty)
+        0x9D, 0xFF, 0x10,       // STA $10FF,X        5
+        0x42,                   // NEG                0 (Graham's table: a KIL slot)
     });
     ASSERT_EQ(t.cpu.step(), 4);
+    ASSERT_EQ(t.cpu.step(), 4);
     ASSERT_EQ(t.cpu.step(), 5);
-    ASSERT_EQ(t.cpu.step(), 5);
+    ASSERT_EQ(t.cpu.step(), 0);
 
-    // A taken branch to another page: +1, +1 more
+    // A taken branch to another page than the next instruction's: +1, +1
     t.cpu.regWrite(6, 0x02F0);
     t.pokeProgram(0x02F0, { 0xF0, 0x20 });       // BEQ $0312 (memory is 0: Z set)
     ASSERT_EQ(t.cpu.step(), 4);
     ASSERT_EQ(t.cpu.regRead(6), (uint32_t)0x0312);
+    t.cpu.regWrite(6, 0x0300);
+    t.pokeProgram(0x0300, { 0x80, 0x10 });       // BRA $0312: 2 + 1
+    ASSERT_EQ(t.cpu.step(), 3);
 
     t.cpu.setTiming(MOS45GS02::Timing::C65);    // 3.5 MHz: 65CE02 cycles
     t.pokeProgram(0x0312, {
@@ -484,5 +489,12 @@ TEST_CASE(gs02_timing_slow_and_c65) {
     });
     ASSERT_EQ(t.cpu.step(), 12);
     ASSERT_EQ(t.cpu.step(), 1);
+    ASSERT_EQ(t.cpu.step(), 4);
+    // Taken branches cost nothing more at 3.5 MHz; BIT abs is 4 (the VHDL)
+    t.pokeProgram(0x031A, { 0xF0, 0x40, });           // BEQ $035C (A = 0: Z set)
+    t.cpu.regWrite(0, 0);
+    t.cpu.regWrite(7, t.cpu.regRead(7) | 0x02);
+    ASSERT_EQ(t.cpu.step(), 2);
+    t.pokeProgram(0x035C, { 0x2C, 0x00, 0x10 });      // BIT $1000
     ASSERT_EQ(t.cpu.step(), 4);
 }

@@ -146,9 +146,9 @@ mmsim is presumed wrong when it disagrees with a reference. Fix mmsim to match; 
 
 ### Known MEGA65 gaps in mmsim
 
-- The 6502 personality's ARR also writes its result to a leftover address in the VHDL; mmsim doesn't. Its cycle counts are the NMOS 6502's.
+- The 6502 personality's ARR writes to `reg_addr`, whose high byte mmsim takes from the last operand address its address helpers saw (the VHDL's is set by more paths).
 - The flat 32-bit JMP/JSR/RTS follow the VHDL's quirks: code runs from the address + `$4000`, and the indirect far JSRs push nothing.
-- The audio mixer (`$D6F4`/`$D6F5`) and the CPU's direct PCM registers (`$D6F8`-`$D6FB`) are not emulated: the audio DMA's mix is added to the SIDs' output as it is.
+- The audio mixer has no left SIDs (`$D440`/`$D460`), FM, modems or microphones: those sources are silent. Floppy DMA modes see no flux (an empty drive).
 - The audio DMA's fetches complete at once (the VHDL's take a few clocks), and the divider's busy time is counted from the start of each instruction.
 
 ---

@@ -9,6 +9,7 @@
 #include "plugins/devices/map_mmu/main/key_register.h"
 #include "plugins/devices/f018b_dma/main/f018b_dma.h"
 #include "plugins/devices/audio_dma/main/audio_dma.h"
+#include "plugins/devices/mega65_audio_mixer/main/audio_mixer.h"
 #include "plugins/devices/mega65_math/main/mega65_math.h"
 #include "plugins/devices/hyper_serial/main/hyper_serial.h"
 #include "plugins/devices/exit_trap/main/exit_trap.h"
@@ -33,6 +34,7 @@
 #include "util/path_util.h"
 #include "util/logging.h"
 #include <algorithm>
+#include <cmath>
 #include "plugins/devices/acia6551/main/acia6551.h"
 #include <map>
 #include <cstring>
@@ -297,6 +299,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     auto* keyReg   = new KeyRegister();
     auto* dma      = new F018bDmaDevice(0xD700);
     auto* audio    = new AudioDmaDevice(0xD710);
+    auto* mixer    = new Mega65AudioMixer(0xD6F4);
     auto* math     = new Mega65MathDevice(0xD700);
     auto* serial   = new HyperSerialLogger();
     auto* exitTrap = new ExitTrapDevice(0xD6CF);
@@ -374,6 +377,19 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // through the MEGA65's mixer
     audio->setSampleRate(sidPair->nativeSampleRate());
     sidPair->setPcmSource([audio](float* buf, int frames) { return audio->pullStereo(buf, frames); });
+    // The cross-bar mixer (audio_mixer.vhdl) makes the speaker / HDMI pair
+    // from the SIDs and the PCM; $D6F8-$D6FB are the audio DMA's inputs
+    sidPair->setMixer([mixer](float s1, float s2, float l, float r, float* out) {
+        mixer->mixFrame(s1, s2, l, r, out);
+    });
+    mixer->setPcmRegs([audio](int reg) { return audio->readPcm(reg); },
+                      [audio](int reg, uint8_t v) { audio->writePcm(reg, v); });
+    mixer->setSources([sidPair, audio](int16_t* src) {
+        const float s = std::clamp(sidPair->sidOutput(0) + sidPair->sidOutput(1), -1.0f, 1.0f);
+        src[1] = (int16_t)std::clamp((long)std::lround(s * 32768.0f), -32768L, 32767L);
+        src[8] = audio->pcmSelectedLeft();
+        src[9] = audio->pcmSelectedRight();
+    });
     vic4->setDmaBus(physBus);
     // The VIC-IV draws characters from the character WOM at $FF7E000, which
     // HYPPO fills (CHARROM.M65, then the ROM's $2D000). Seed it from the
@@ -428,6 +444,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     io->registerHandler(keyReg);
     io->registerHandler(dma);
     io->registerHandler(audio);
+    io->registerHandler(mixer);
     io->registerHandler(math);
     io->registerHandler(serial);
     io->registerHandler(vic4);
@@ -456,6 +473,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     io->setClaimRanges(keyReg,       R{{0xD02F, 0xD02F}});
     io->setClaimRanges(dma,          R{{0xD700, 0xD70F}});
     io->setClaimRanges(audio,        R{{0xD711, 0xD75F}});
+    io->setClaimRanges(mixer,        R{{0xD6F4, 0xD6F5}, {0xD6F8, 0xD6FD}});
     io->setClaimRanges(math,         R{{0xD700, 0xD7FF}});
     io->setClaimRanges(serial,       R{{0xD6C0, 0xD6CF}});
     io->setClaimRanges(vic4,         R{{0xD000, 0xD3FF}});
@@ -599,6 +617,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     desc->deleters.push_back([keyReg]() { delete keyReg; });
     desc->deleters.push_back([dma]() { delete dma; });
     desc->deleters.push_back([audio]() { delete audio; });
+    desc->deleters.push_back([mixer]() { delete mixer; });
     desc->deleters.push_back([math]() { delete math; });
     desc->deleters.push_back([serial]() { delete serial; });
     desc->deleters.push_back([exitTrap]() { delete exitTrap; });
@@ -633,6 +652,11 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // -----------------------------------------------------------------------
     auto* cpu45 = static_cast<MOS45GS02*>(cpu);
     vic4->setHypervisorQuery([cpu45]() { return cpu45->isHypervisor(); });
+    // $D706/$D707 jobs read their list through the CPU's view; inline jobs
+    // start at the PC and continue the CPU after the list
+    dma->setCpuBus(mmu);
+    dma->setPcHooks([cpu45]() { return (uint16_t)cpu45->pc(); },
+                    [cpu45](uint16_t pc) { cpu45->setPc(pc); });
     cpu45->setFastReadPages(mmu->fastPages(), physBus);
 
     // Set experimental prefix mode: default (false) = NEG/NEG always consumes as QUAD prefix
@@ -907,6 +931,8 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // The audio DMA runs on the 40.5 MHz clock: the scheduler syncs it when
     // it is due (every instruction while a channel plays), not every tick
     audio->setClockSource(&speed->clocks);
+    dma->setClockSource(&speed->clocks);             // floppy / SID mode waits
+    dma->setSidSampleHook([sidPair]() { return sidPair->rightSidByte(); });
     io->setUnticked(audio);
     // The video standard ($D06F bit 7) sets the phi clock and the CIAs' TOD
     // input, the VIC-IV's frame pulse (iomapper.vhdl todclock =>

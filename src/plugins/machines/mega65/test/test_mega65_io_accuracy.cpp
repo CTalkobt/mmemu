@@ -797,6 +797,22 @@ TEST_CASE(mega65_6502_personality_opcodes) {
     ASSERT_EQ((int)cpu->pc(), 0x100C);
 }
 
+// ARR #imm runs ROR's microcode (mcDelayedWrite): A stays, the flags are
+// the operand's ROR, and the result is written to reg_addr, the operand in
+// its low byte and the high byte the last instruction's address left
+TEST_CASE(mega65_6502_personality_arr_writes) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    personalitySetup(m, false, {0xAD, 0x00, 0x25,    // LDA $2500: reg_addr $25xx
+                                0x38,                // SEC
+                                0x6B, 0x31});        // ARR #$31
+    m.phys()->write8(0x2500, 0x77);
+    for (int i = 0; i < 3; i++) cpu->step();
+    ASSERT_EQ((int)cpu->regRead(0), 0x77);            // A untouched
+    ASSERT_EQ((int)m.phys()->read8(0x2531), 0x98);    // $31 ROR with C
+    ASSERT((cpu->regRead(7) & 0x81) == 0x81);         // C from bit 0, N set
+}
+
 // With $D67D bit 5 set (the default), the 4502 runs: $AB is LDZ abs
 TEST_CASE(mega65_6502_personality_needs_f4502_clear) {
     M65 m;
@@ -968,4 +984,21 @@ TEST_CASE(mega65_fast_reads_survive_a_bus_reset) {
     ASSERT(mmuOf(m)->fastPages()[0x45] != nullptr);
     static_cast<SparseMemoryBus*>(m.phys())->reset();
     ASSERT(mmuOf(m)->fastPages()[0x45] == nullptr);
+}
+
+// The audio mixer at $D6F4/$D6F5 and the CPU's PCM at $D6F8-$D6FB, read back
+// through $D6FC/$D6FD (sdcardio.vhdl), ahead of the SD card's registers
+TEST_CASE(mega65_audio_mixer_registers) {
+    M65 m;
+    m.wr(0xD6F4, 0x1F);                             // master left, high byte
+    ASSERT_EQ((int)m.rd(0xD6F4), 0x1F);
+    m.wr(0xD6F5, 0x80);
+    ASSERT_EQ((int)m.rd(0xD6F5), 0x80);
+    m.wr(0xD6F8, 0x34);
+    m.wr(0xD6F9, 0x12);
+    ASSERT_EQ((int)m.rd(0xD6F8), 0x34);
+    m.wr(0xD711, 0x00);                             // AUDEN off: the registers play
+    m.wr(0xD6F4, 8);                                // source 8: PCM left
+    ASSERT_EQ((int)m.rd(0xD6FC), 0x34);
+    ASSERT_EQ((int)m.rd(0xD6FD), 0x12);
 }

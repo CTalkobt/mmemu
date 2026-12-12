@@ -68,6 +68,8 @@ public:
     void setTickBatch(uint32_t cycles) { flush(); m_batch = cycles; }
     /** Run the cycles tick batching has collected. */
     void flush() { if (m_pending) { const uint64_t n = m_pending; m_pending = 0; run(n); } }
+    /** The output now (about -1..1), after the cycles batched so far. */
+    float currentOutput() { flush(); return m_lastOut; }
     void setFilterVariant(int variant) {           // 0=6581, 1=8580
         flush();
         m_filterVariant = variant;
@@ -198,6 +200,7 @@ private:
 
     uint32_t     m_batch = 0;           // tick batching (setTickBatch)
     uint64_t     m_pending = 0;         // cycles collected, not yet run
+    float        m_lastOut = 0.0f;      // the last cycle's output
     uint32_t     m_clockHz   = 985248;  // PAL default
     int          m_sampleRate = 44100;
     int          m_filterVariant = 0;   // Chip variant (0=6581, 1=8580)

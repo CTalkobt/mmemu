@@ -455,6 +455,7 @@ PLUGIN_MEGA65_SRCS = src/plugins/machines/mega65/main/machine_mega65.cpp \
 	src/plugins/devices/mega65_io/main/mega65_io_stub.cpp \
 	src/plugins/devices/mega65_io/main/mega65_key_tables.cpp \
 	src/plugins/devices/buffered_uart/main/buffered_uart.cpp \
+	src/plugins/devices/mega65_audio_mixer/main/audio_mixer.cpp \
 	src/plugins/machines/mega65/main/plugin_init.cpp
 
 PLUGIN_EXIT_TRAP_SRCS = src/plugins/devices/exit_trap/main/exit_trap.cpp \
@@ -675,6 +676,7 @@ TEST_SRCS = tests/src/test_main.cpp \
 	src/plugins/cbm-hle/test/test_kernal_hle.cpp \
 	src/plugins/devices/f018b_dma/test/test_f018b_dma.cpp \
 	src/plugins/devices/audio_dma/test/test_audio_dma.cpp \
+	src/plugins/devices/mega65_audio_mixer/test/test_audio_mixer.cpp \
 	src/plugins/devices/map_mmu/test/test_map_mmu.cpp \
 	src/plugins/devices/map_mmu/test/test_key_register.cpp \
 	src/plugins/devices/map_mmu/test/test_c64_bank_controller.cpp \
@@ -958,6 +960,7 @@ ALL_PLUGIN_OBJS = src/plugins/6502/main/cpu6502.o \
 	src/plugins/devices/mega65_io/main/mega65_io_stub.o \
 	src/plugins/devices/mega65_io/main/mega65_key_tables.o \
 	src/plugins/devices/buffered_uart/main/buffered_uart.o \
+	src/plugins/devices/mega65_audio_mixer/main/audio_mixer.o \
 	src/plugins/devices/hyper_serial/main/hyper_serial.o \
 	src/plugins/devices/exit_trap/main/exit_trap.o \
 	src/plugins/machines/mega65/main/machine_mega65.o \
