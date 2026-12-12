@@ -238,3 +238,32 @@ TEST_CASE(sid_cycle_tick_batching_matches) {
     ASSERT_EQ(na, nb);
     for (int i = 0; i < na; ++i) ASSERT(std::fabs(sa[i] - sb[i]) < 1e-5f);
 }
+
+// An idle envelope's skip(n) is n clocks: the rate LFSR jumped ahead, so the
+// next note's first step (the ADSR delay bug's phase) comes at the same cycle
+TEST_CASE(sid_envelope_skip_matches_clocks) {
+    const uint64_t spans[] = {1, 2, 9, 100, 31250, 32767, 40000, 123457};
+    for (uint8_t rel : {0x00, 0x03, 0x05, 0x08})        // (release $F takes 24 s)
+        for (uint64_t n : spans) {
+            SidEnvelope a, b;
+            for (SidEnvelope* e : {&a, &b}) {
+                e->writeAttackDecay(0x00);
+                e->writeSustainRelease((uint8_t)(0xF0 | rel));
+                e->writeControl(0x01);                         // attack to $FF
+                for (int i = 0; i < 3000; i++) e->clock();
+                e->writeControl(0x00);                         // release to 0
+                for (int i = 0; i < 20000000 && !e->idle(); i++) e->clock();
+            }
+            ASSERT(a.idle() && b.idle());
+            a.skip(n);
+            for (uint64_t i = 0; i < n; i++) b.clock();
+            a.writeAttackDecay(0xA0);                          // a slow attack: its phase shows
+            b.writeAttackDecay(0xA0);
+            a.writeControl(0x01);
+            b.writeControl(0x01);
+            for (int i = 0; i < 40000; i++) {
+                a.clock(); b.clock();
+                ASSERT_EQ((int)a.output(), (int)b.output());
+            }
+        }
+}

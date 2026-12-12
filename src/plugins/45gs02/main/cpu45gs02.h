@@ -158,6 +158,12 @@ public:
 
     // Hypervisor support
     bool isHypervisor() const { return m_state.hypervisor; }
+    /** During step(): the CPU cycle, from the instruction's start, that its
+     *  operand access falls on (taken as the instruction's last cycle, where
+     *  a load or store's access is); 0 outside an instruction. A device that
+     *  times itself in clocks (the divider) adds it to the clock the
+     *  instruction started at. */
+    int accessCycle() const { return m_accessCycle; }
     void setHypervisorMode(bool on) { m_state.hypervisor = on; invalidateFastPages(); }
     void setHypervisorRom(const uint8_t* data, uint32_t size);
     void enterHypervisor(uint16_t trapAddr);
@@ -220,6 +226,13 @@ public:
      *  40.5 MHz. The machine sets it from the speed select. */
     enum class Timing { Slow, C65, Fast };
     void setTiming(Timing t) { m_timing = t; }
+    /** $D710 bit 3 (BRCOST): at 1 and 2 MHz taken branches cost their extra
+     *  cycles (gs4510.vhdl charge_for_branches_taken, reset on). */
+    void setChargeBranches(bool on) { m_chargeBranches = on; }
+    /** What the last step() ran: an instruction, a hardware interrupt (IRQ
+     *  or NMI) or a BRK. The machine charges interrupts by $D710 bit 1. */
+    enum class StepKind { Instruction, Interrupt, Brk };
+    StepKind lastStepKind() const { return m_lastStepKind; }
     Timing timing() const { return m_timing; }
 
     // Access hypervisor RAM (writable copy) for bus overlay
@@ -264,6 +277,9 @@ private:
     spdlog::logger* m_logger = nullptr;
 
     /** The cycles an instruction took at the current timing (see Timing). */
+    int m_accessCycle = 0;
+    bool m_chargeBranches = true;
+    StepKind m_lastStepKind = StepKind::Instruction;
     int instructionCycles(uint8_t op, uint16_t opPc, bool quad, bool ind32,
                           int negNegs, int nops, bool pageCrossed) const;
 

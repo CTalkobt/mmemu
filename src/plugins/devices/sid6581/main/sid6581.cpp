@@ -274,6 +274,76 @@ void SID6581::synthesize(uint64_t cycles) {
     // tunes such as Rob Hubbard's Commando.)
     const float outScale = 1.0f / (VOICE_RANGE * 3.0f * 15.0f);
 
+    // Quiet: every envelope at 0, its gate off and not attacking (no write
+    // comes during a run, so they stay there), the filter drained and the output stage
+    // settled on its constant mix. Then the output is constant: only the
+    // oscillators and envelopes (osc 3 / env 3, the phase and the ADSR
+    // counters a later note starts from) need clocking.
+    bool quiet = true;
+    float vnfQuiet = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        const Voice& v = m_voices[i];
+        // (a gate written takes effect at the envelope's next clock: the
+        // gate bit itself must be clear)
+        if (v.env.output() != 0 || v.env.state() == SidEnvelope::State::ATTACK ||
+            (m_regs[i * 7 + 4] & 0x01)) { quiet = false; break; }
+        if (!(filt & (1 << i)) && !(i == 2 && v3off)) vnfQuiet += voiceDc;
+    }
+    if (quiet) {
+        const float vfQuiet = (modeVol & MV_LP) ? -filtDc : 0.0f;
+        const float mixQuiet = (vnfQuiet + vfQuiet + mixerDc) * vol;
+        const float fEps = VOICE_RANGE * 1e-5f, oEps = 1e-6f / outScale;
+        quiet = std::fabs(m_vbp) < fEps && std::fabs(m_vlp) < fEps && std::fabs(m_vhp) < fEps &&
+                std::fabs(m_extLp - mixQuiet) < oEps && std::fabs(m_extHp - m_extLp) < oEps;
+    }
+    if (quiet) {
+        // The oscillators run a cycle at a time unless all three are idle
+        // (after one real cycle, which settles any output side effects);
+        // idle envelopes jump ahead
+        uint64_t done = 0;
+        bool wavesIdle = false;
+        while (done < cycles) {
+            if (done > 0 && !wavesIdle)
+                wavesIdle = m_voices[0].wave.idle() && m_voices[1].wave.idle() && m_voices[2].wave.idle();
+            if (wavesIdle) break;
+            for (Voice& v : m_voices) v.wave.clock();
+            for (Voice& v : m_voices) (void)v.wave.output();   // (noise writeback, the DAC's state)
+            for (Voice& v : m_voices) v.wave.synchronize();
+            ++done;
+        }
+        for (Voice& v : m_voices) {
+            if (v.env.idle()) v.env.skip(cycles);
+            else for (uint64_t c = 0; c < cycles; ++c) v.env.clock();
+        }
+        // The output is constant: whole samples at a time
+        const uint32_t rate = (uint32_t)m_sampleRate;
+        uint64_t left = cycles;
+        while (left > 0) {
+            const uint64_t k = rate ? std::max<uint64_t>(1, ((uint64_t)m_clockHz - m_sampleFrac + rate - 1) / rate)
+                                    : left + 1;
+            if (k > left) {
+                m_sampleSum += (double)m_lastOut * (double)left;
+                m_sampleCycles += (uint32_t)left;
+                m_sampleFrac += (uint32_t)(left * rate);
+                break;
+            }
+            m_sampleSum += (double)m_lastOut * (double)k;
+            m_sampleCycles += (uint32_t)k;
+            m_sampleFrac = (uint32_t)(m_sampleFrac + k * rate - m_clockHz);
+            left -= k;
+            const float smp = std::max(-1.0f, std::min(1.0f, (float)(m_sampleSum / m_sampleCycles)));
+            m_sampleSum = 0.0;
+            m_sampleCycles = 0;
+            for (int i = 0; i < 3; ++i) m_scope[i][m_scopePos] = 0.0f;   // every envelope is 0
+            m_scope[3][m_scopePos] = smp;
+            m_scopePos = (m_scopePos + 1) & (SCOPE_LEN - 1);
+            if (m_scopeCount < SCOPE_LEN) ++m_scopeCount;
+            ++m_scopeTotal;
+            pushSample(smp);
+        }
+        return;
+    }
+
     for (uint64_t c = 0; c < cycles; ++c) {
         // 1. Oscillators, then envelopes, then the voice outputs, then hard
         //    sync, as reSIDfp clocks them

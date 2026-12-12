@@ -30,7 +30,7 @@ CPU cores: 6502/6510/65C02, 45GS02, 65816, 6801/6803, 6809/HD6309, Z80, 8085, SM
 
 - **`make -j 12 all`** — CLI, GUI, MCP and all plugins (~70 `.so` in `lib/`).
 - **`make cli` / `gui` / `mcp`** — `bin/mmemu-cli`, `bin/mmemu-gui` (wxWidgets, SDL2, ALSA), `bin/mmemu-mcp`.
-- **`make -j 12 test`** — unit tests (**1919**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
+- **`make -j 12 test`** — unit tests (**1999**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
 - **`make test-mega65`** — 45GS02 cross-validation (needs `ca45`). **`make test-mcp`**, **`make test-gdb`**.
 - **`make man`** — man pages from the Markdown docs (`pandoc`; docs are read as GitHub Markdown).
 - **`make clean`**, **`make serve`**.
@@ -147,9 +147,11 @@ mmsim is presumed wrong when it disagrees with a reference. Fix mmsim to match; 
 ### Known MEGA65 gaps in mmsim
 
 - The 6502 personality's ARR writes to `reg_addr`, whose high byte mmsim takes from the last operand address its address helpers saw (the VHDL's is set by more paths).
-- The flat 32-bit JMP/JSR/RTS follow the VHDL's quirks: code runs from the address + `$4000`, and the indirect far JSRs push nothing.
-- The audio mixer has no left SIDs (`$D440`/`$D460`), FM, modems or microphones: those sources are silent. Floppy DMA modes see no flux (an empty drive).
-- The audio DMA's fetches complete at once (the VHDL's take a few clocks), and the divider's busy time is counted from the start of each instruction.
+- The flat 32-bit JMP/JSR/RTS follow the VHDL's quirks: code runs from the address + `$4000`, the indirect far JSRs push nothing, `JSR ($nnnn,X)` takes its low byte from the byte after the instruction, and the far RTS reads past the stack page.
+- The audio mixer has no FM, modems or microphones: those sources are silent.
+- Floppy flux comes from the mounted disk spinning in the drive (the real hardware sees flux only from a physical drive); written flux (`$0D`) is not decoded back into the image.
+- The audio DMA's fetches take 3 clocks but don't wait for the CPU's own chip-RAM reads. The divider's busy time takes a load or store's access as the instruction's last cycle.
+- `$D710` bit 2 (VDCSEN, the VDC simulation) is stored but does nothing.
 
 ---
 
@@ -174,7 +176,7 @@ Run from the repository directory: copies under `~/.local/share/mmsim/machines/`
 
 ## Current State (2026-12-09)
 
-- Build clean; 1919/1919 unit tests, MCP, GDB (8085, SM83) and Game Boy test-ROM suites pass.
+- Build clean; 1999/1999 unit tests, MCP, GDB (8085, SM83) and Game Boy test-ROM suites pass.
 - Recent work: #395 one device per plugin; #391 GUI machine switching, `SampleQueue`; CoCo NitrOS-9 / DriveWire 4 (#356); Model 100 REXCPM, RAMPAC, TPDD2, Disk/Video Interface (#358); Alice 32/90 (#357); TRS-80 DOSes (#372).
 - Open: leftovers #355 (CoCo 1/2, Dragon), #356 (CoCo 3/6309), #358 (Model 100), #372 (TRS-80); new machines #397-#410 (8-bit consoles), #413 (LOBO Max-80).
 - No GitHub release has been published yet.

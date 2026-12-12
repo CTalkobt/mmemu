@@ -35,6 +35,13 @@ public:
     uint32_t output();
     /** Hard sync of the next voice from this one's MSB rising (after output()). */
     void synchronize() const;
+    /** Nothing changes from cycle to cycle: frequency 0, no test bit, no
+     *  shift or fade pending, the MSB not rising. (A clock, output() and
+     *  synchronize() then leave everything as it is.) */
+    bool idle() const {
+        return m_freq == 0 && !m_test && m_shiftPipeline == 0 && m_shiftRegReset == 0 &&
+               !m_msbRising && (m_waveform != 0 || m_floatingTtl == 0);
+    }
 
     void writeFreqLo(uint8_t v) { m_freq = (m_freq & 0xFF00) | v; }
     void writeFreqHi(uint8_t v) { m_freq = (uint32_t)(v << 8) | (m_freq & 0xFF); }
@@ -95,6 +102,14 @@ public:
 
     void reset();
     void clock();
+    /** At 0 and staying there: released, gate off, nothing pending. Then a
+     *  clock only steps the rate counter's LFSR. */
+    bool idle() const {
+        return m_counter == 0 && !m_counterEnabled && m_state == State::RELEASE && !m_gate &&
+               m_statePipeline == 0 && m_envPipeline == 0 && m_expPipeline == 0 && m_newExpPeriod == 0;
+    }
+    /** `n` clocks of an idle envelope, at once (the LFSR jumped ahead). */
+    void skip(uint64_t n);
     uint8_t output() const { return m_counter; }
     /** ENV3: the counter as sampled at the start of the cycle. */
     uint8_t readEnv() const { return m_env3; }

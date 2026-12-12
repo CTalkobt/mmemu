@@ -29,6 +29,7 @@ static uint32_t load32(const uint8_t* src) {
 Mega65MathDevice::Mega65MathDevice(uint32_t base)
     : m_base(base), m_rngState(0xACE1u), m_phiCounter(0), m_frameCounter(0) {
     std::memset(m_regs, 0, sizeof(m_regs));
+    m_regs[0x10] = CPU_CONTROL_RESET;
     advanceRng();
     updateCycleCounters();
 }
@@ -44,6 +45,8 @@ void Mega65MathDevice::reset() {
     m_cycleSeen = m_cycleSrc ? *m_cycleSrc : 0;
     advanceRng();
     updateCycleCounters();
+    m_regs[0x10] = CPU_CONTROL_RESET;
+    if (m_cpuControlHook) m_cpuControlHook(m_regs[0x10]);
 }
 
 void Mega65MathDevice::advanceRng() {
@@ -219,6 +222,11 @@ bool Mega65MathDevice::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
     if (isAudioDma(off)) return false;
     if (off == OFF_RNDREG || off == OFF_RNGSTAT)
         return true; // read-only registers, ignore writes
+    if (off == 0x10) {
+        m_regs[off] = val & 0x3F;
+        if (m_cpuControlHook) m_cpuControlHook(m_regs[off]);
+        return true;
+    }
 
     m_regs[off] = val;
 

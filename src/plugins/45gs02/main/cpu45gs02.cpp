@@ -348,6 +348,7 @@ int MOS45GS02::step() {
         return 1;
     }
     m_state.haltLine = 0;
+    m_lastStepKind = StepKind::Instruction;
 
     // Interrupts, as gs4510.vhdl's check_for_interrupts: between MAP and EOM
     // nothing is latched (and the NMI edge detector waits); in $D67D bit 6's
@@ -379,6 +380,7 @@ int MOS45GS02::step() {
         uint8_t hi = read8(0xFFFB);
         m_state.pc = (uint16_t)lo | ((uint16_t)hi << 8);
         m_state.cycles += 7;
+        m_lastStepKind = StepKind::Interrupt;
         return 7;
     }
 
@@ -397,6 +399,7 @@ int MOS45GS02::step() {
         if (m_logger) m_logger->trace("IRQ taken at PC=${:04X} -> handler=${:04X}", m_state.pc, irqHandler);
         m_state.pc = irqHandler;
         m_state.cycles += 7;
+        m_lastStepKind = StepKind::Interrupt;
         return 7;
     }
 
@@ -428,6 +431,7 @@ int MOS45GS02::step() {
     // The 6502 personality: no prefixes, and its own decode of 106 opcodes
     if (!m_state.hypervisor && m_is6502 && m_is6502(m_state.pc)) {
         const int c = step6502(read8(m_state.pc));
+        m_accessCycle = 0;
         if (c) {
             m_flat32.prime = m_flat32.armed = false;
             m_state.cycles = cyclesAtStart + c;
@@ -505,6 +509,8 @@ int MOS45GS02::step() {
     }
 
     const uint16_t opPc = (uint16_t)(m_state.pc - 1);   // the opcode byte, after any prefix
+    m_accessCycle = instructionCycles(op, opPc, isQuad, is32BitInd, negNegPrefixes, nopPrefixes, false) - 1;
+    struct AccessReset { int& c; ~AccessReset() { c = 0; } } accessReset{m_accessCycle};
 
     // Each mode leaves its address's high byte in m_regAddrHi (the VHDL's
     // reg_addr, which a 6502-personality ARR writes to)
@@ -639,6 +645,7 @@ int MOS45GS02::step() {
             uint8_t hi = read8(0xFFFF);
             m_state.pc = (uint16_t)lo | ((uint16_t)hi << 8);
             m_state.cycles += 7;
+            m_lastStepKind = StepKind::Brk;
             break;
         }
         case 0x02: m_state.p &= ~FLAG_E; break; // CLE
@@ -1533,7 +1540,7 @@ int MOS45GS02::instructionCycles(uint8_t op, uint16_t opPc, bool quad, bool ind3
         else if (b16) { if (pc != (uint16_t)(opPc + 3)) cyc += 1; }
         else if ((op & 0x0F) == 0x0F && pc != (uint16_t)(opPc + 3))   // BBR/BBS taken
             cyc += 1 + crossFrom((uint16_t)(opPc + 2));
-    } else if (m_timing == Timing::Slow) {
+    } else if (m_timing == Timing::Slow && m_chargeBranches) {
         if (b8Taken) cyc += 1 + (((pc ^ (uint16_t)(opPc + 2)) & 0xFF00) ? 1 : 0);
         else if (op == 0x63 || (b16 && pc != (uint16_t)(opPc + 3))) cyc += 1;
     }
@@ -2130,12 +2137,19 @@ int MOS45GS02::flat32Jump(uint8_t op) {
         a32 = ptr | (b2 << 16) | (b3 << 24);
         extra = 4;
     } else {
-        // ($nnnn): four bytes at $nnnn. ($nnnn,X) ($23) scales X by 4:
-        // reg_addr(15 downto 2) <= ($nnnn >> 2) + X
-        if (op == 0x23)
+        // ($nnnn): four bytes at $nnnn (Flat32Dereference0-4).
+        // ($nnnn,X) scales X by 4 (reg_addr(15 downto 2) <= ($nnnn >> 2) + X)
+        // and enters at Flat32Dereference1, skipping the first read: its low
+        // byte is what the bus read last, the byte after the instruction
+        // (Flat32Got2ndArgument's PC fetch), then three bytes at the address
+        if (op == 0x23) {
             ptr = (uint16_t)(((((ptr >> 2) + m_state.x) & 0x3FFF) << 2) | (ptr & 3));
-        a32 = (uint32_t)read8(ptr) | ((uint32_t)read8((uint16_t)(ptr + 1)) << 8) |
-              ((uint32_t)read8((uint16_t)(ptr + 2)) << 16) | ((uint32_t)read8((uint16_t)(ptr + 3)) << 24);
+            a32 = (uint32_t)read8(m_state.pc) | ((uint32_t)read8(ptr) << 8) |
+                  ((uint32_t)read8((uint16_t)(ptr + 1)) << 16) | ((uint32_t)read8((uint16_t)(ptr + 2)) << 24);
+        } else {
+            a32 = (uint32_t)read8(ptr) | ((uint32_t)read8((uint16_t)(ptr + 1)) << 8) |
+                  ((uint32_t)read8((uint16_t)(ptr + 2)) << 16) | ((uint32_t)read8((uint16_t)(ptr + 3)) << 24);
+        }
         extra = 6;
     }
     // Only JSR absolute saves a return address (Flat32Byte4 -> SaveAddress;
@@ -2155,10 +2169,16 @@ int MOS45GS02::flat32Jump(uint8_t op) {
 }
 
 int MOS45GS02::flat32Return() {
-    uint32_t a32 = pull8();
-    a32 |= (uint32_t)pull8() << 8;
-    a32 |= (uint32_t)pull8() << 16;
-    a32 |= (uint32_t)pull8() << 24;
+    // Flat32RTS: the four bytes from SP + 1 as one 16-bit address (no wrap
+    // in the stack page, even with E set); SP adds 4, and SPH carries only
+    // with E clear
+    const uint16_t at = (uint16_t)(m_state.sp + 1);
+    uint32_t a32 = 0;
+    for (int i = 0; i < 4; i++) a32 |= (uint32_t)read8((uint16_t)(at + i)) << (8 * i);
+    const uint8_t spl = (uint8_t)m_state.sp;
+    uint16_t sph = m_state.sp & 0xFF00;
+    if (!(m_state.p & FLAG_E) && spl >= 0xFC) sph = (uint16_t)(sph + 0x100);
+    m_state.sp = (uint16_t)(sph | (uint8_t)(spl + 4));
     flat32Dispatch(a32);
     return 6;
 }
@@ -2383,6 +2403,7 @@ int MOS45GS02::step6502(uint8_t op) {
     // cycle_count_lut: Graham's 6502 table at 1 and 2 MHz), no page crossing
     namespace T = timings45gs02;
     const int cyc = (m_timing == Timing::Slow ? T::SLOW : m_timing == Timing::C65 ? T::C65 : T::FAST)[op];
+    m_accessCycle = cyc - 1;
     auto setNZ = [&](uint8_t v) { updateNZ(v); };
     auto setC  = [&](bool c) { m_state.p = (uint8_t)((m_state.p & ~FLAG_C) | (c ? FLAG_C : 0)); };
     const bool carry = (m_state.p & FLAG_C) != 0;

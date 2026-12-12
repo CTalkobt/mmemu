@@ -14,6 +14,9 @@
 #include "plugins/devices/buffered_uart/main/buffered_uart.h"
 #include "plugins/devices/serial_endpoint/main/serial_endpoint.h"
 #include "cpu45gs02.h"
+#include "timings_45gs02.h"
+#include "plugins/devices/vic4/main/vic4.h"
+#include "plugins/devices/mega65_math/main/mega65_math.h"
 #include "plugins/devices/map_mmu/main/map_mmu.h"
 #include "libmem/main/sparse_memory_bus.h"
 #include "libdebug/main/execution_observer.h"
@@ -482,21 +485,54 @@ TEST_CASE(mega65_flat32_jsr_rts) {
     ASSERT_EQ((int)cpu->pc(), 0x5007);        // $1007 + the VHDL's $4000
 }
 
-// JSR ($nnnn,X) scales X by 4; JMP ($nnnn) reads the 4-byte address there
+// JSR ($nnnn,X) scales X by 4 and enters the dereference a read late
+// (Flat32Dereference1): the address's low byte is the byte after the
+// instruction (the last read), the rest the three bytes at $nnnn + 4X
 TEST_CASE(mega65_flat32_indirect) {
     M65 m;
     MOS45GS02* cpu = m.cpu();
-    flatSetup(m, {0xD8, 0xD8, 0x23, 0x00, 0x30});               // JSR ($3000,X)
+    flatSetup(m, {0xD8, 0xD8, 0x23, 0x00, 0x30, 0x10});         // JSR ($3000,X); $10 after it
     cpu->regWrite(1, 2);                      // X = 2: $3008
-    m.phys()->write8(0x3008, 0x10);
-    m.phys()->write8(0x3009, 0x00);
-    m.phys()->write8(0x300A, 0x06);
-    m.phys()->write8(0x300B, 0x00);           // $00060010
+    m.phys()->write8(0x3008, 0x00);
+    m.phys()->write8(0x3009, 0x06);
+    m.phys()->write8(0x300A, 0x00);           // $00060010
     uint16_t sp0 = (uint16_t)cpu->sp();
     for (int i = 0; i < 3; i++) cpu->step();
     ASSERT_EQ((int)cpu->pc(), 0x4010);
     ASSERT_EQ((int)cpu->sp(), (int)sp0);      // the indirect JSR pushes nothing (as the VHDL)
     ASSERT_EQ((int)cpu->getMapMmu()->getMapState().offsets[3], 0x60000);
+}
+
+// JMP ($nnnn) reads the four bytes at $nnnn
+TEST_CASE(mega65_flat32_jmp_indirect) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    flatSetup(m, {0xD8, 0xD8, 0x6C, 0x00, 0x30});
+    m.phys()->write8(0x3000, 0x20);
+    m.phys()->write8(0x3001, 0x00);
+    m.phys()->write8(0x3002, 0x07);
+    m.phys()->write8(0x3003, 0x00);           // $00070020
+    for (int i = 0; i < 3; i++) cpu->step();
+    ASSERT_EQ((int)cpu->pc(), 0x4020);
+    ASSERT_EQ((int)cpu->getMapMmu()->getMapState().offsets[2], 0x70000);
+}
+
+// A far RTS (Flat32RTS) reads SP + 1 .. SP + 4 as one 16-bit address: with E
+// set it runs past the stack page, and SP wraps in it
+TEST_CASE(mega65_flat32_rts_stack_page) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    flatSetup(m, {0xD8, 0xD8, 0x60});
+    cpu->regWrite(5, 0x01FE);
+    cpu->regWrite(7, cpu->regRead(7) | 0x20); // E: an 8-bit stack
+    m.phys()->write8(0x01FF, 0x30);
+    m.phys()->write8(0x0200, 0x00);
+    m.phys()->write8(0x0201, 0x05);
+    m.phys()->write8(0x0202, 0x00);           // $00050030
+    m.phys()->write8(0x0100, 0xEE);           // (where a page wrap would read)
+    for (int i = 0; i < 3; i++) cpu->step();
+    ASSERT_EQ((int)cpu->pc(), 0x4030);
+    ASSERT_EQ((int)cpu->sp(), 0x0102);
 }
 
 // Bit 31 set: a virtual address, looked up in the page registers
@@ -691,6 +727,85 @@ TEST_CASE(mega65_divbusy_from_a_program) {
     ASSERT_EQ((int)cpu->regRead(1), 0x80);  // X
     ASSERT_EQ((int)cpu->regRead(0), 0x00);  // A
     ASSERT_EQ((int)cpu->regRead(3), 0xAA);  // Z: 2/3 = $0.AAAAAAAB
+}
+
+// The divider's busy time counts from the store's last cycle (the write)
+// to the load's last cycle (the read): 2 + its steps in clocks at 40.5 MHz
+TEST_CASE(mega65_divbusy_from_the_store_cycle) {
+    namespace T = timings45gs02;
+    int steps = 0;
+    Mega65MathDevice::hardwareDivide(2, 3, &steps);
+    const int busy = 2 + steps;
+    int firstDone = -1;
+    for (int nops = 0; nops < 12 && firstDone < 0; nops++) {
+        M65 m;
+        std::vector<uint8_t> code = {0xA9, 0x03, 0x8D, 0x74, 0xD7};      // LDA #3; STA $D774
+        for (int i = 0; i < nops; i++) code.push_back(0xEA);
+        code.insert(code.end(), {0xAD, 0x0F, 0xD7});                      // LDA $D70F
+        MOS45GS02* cpu = m.cpu();
+        if (cpu->isHypervisor()) cpu->exitHypervisor();
+        cpu->getMapMmu()->clearMapState();
+        m.wr(0x0000, 0x2F); m.wr(0x0001, 0x35);
+        for (size_t i = 0; i < code.size(); i++) m.phys()->write8(0x1000 + i, code[i]);
+        cpu->setPc(0x1000);
+        m.wr(0x0000, 0x41);                                               // 40.5 MHz
+        m.wr(0xD770, 2);
+        const uint16_t end = (uint16_t)(0x1000 + code.size());
+        for (int i = 0; i < 100 && cpu->pc() != end; i++) m.d->schedulerStep(*m.d);
+        if (!(cpu->regRead(0) & 0x80)) firstDone = nops;
+    }
+    // write at the STA's last cycle, read at the LDA's: NOPs + the LDA
+    int need = 0;
+    while (need * T::FAST[0xEA] + T::FAST[0xAD] < busy) need++;
+    ASSERT_EQ(firstDone, need);
+}
+
+// $D710 (the CPU's control) resets to $3B and reads 0 in bits 6-7
+TEST_CASE(mega65_cpu_control_reset) {
+    M65 m;
+    ASSERT_EQ((int)m.rd(0xD710), 0x3B);
+    m.wr(0xD710, 0xFF);
+    ASSERT_EQ((int)m.rd(0xD710), 0x3F);
+}
+
+namespace {
+/** Phi cycles (CIA 1 timer A) that 400 steps of IRQs into an RTI take at
+ *  1 MHz, unwarped, with $D710 = `ctl`. */
+int irqPhi(uint8_t ctl) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    m.d->setWarp(false);
+    flatSetup(m, {0xEA});
+    m.phys()->write8(0x2000, 0x40);                 // RTI
+    m.phys()->write8(0xFFFE, 0x00);
+    m.phys()->write8(0xFFFF, 0x20);
+    static_cast<VIC4*>(m.d->ioRegistry->findHandler("VIC-IV"))->setCpuSpeedSelect(4);  // 1 MHz
+    m.wr(0xD710, ctl);
+    m.wr(0xDC0D, 0x7F);                             // no CIA IRQs
+    m.wr(0xDC04, 0xFF); m.wr(0xDC05, 0xFF);
+    m.wr(0xDC0E, 0x11);                             // load, run
+    cpu->regWrite(7, cpu->regRead(7) & ~0x04);      // CLI
+    cpu->setIrqLine(true);
+    int irqs = 0;
+    for (int i = 0; i < 400; i++) {
+        m.d->schedulerStep(*m.d);
+        if (cpu->lastStepKind() == MOS45GS02::StepKind::Interrupt) irqs++;
+    }
+    cpu->setIrqLine(false);
+    ASSERT_EQ(irqs, 200);
+    const int phi = 0xFFFF - (m.rd(0xDC04) | (m.rd(0xDC05) << 8));
+    return phi;
+}
+} // namespace
+
+// Below full speed an interrupt is charged 7 cycles with $D710 bit 1 (SLIEN)
+// set; without it, only its few 40.5 MHz clocks (gs4510.vhdl InterruptPushPCL)
+TEST_CASE(mega65_slow_interrupts) {
+    const int slow = irqPhi(0x3B);
+    const int fast = irqPhi(0x39);
+    // 200 interrupts: 1400 phi cycles more, less the 1400 40.5 MHz clocks
+    // they take without SLIEN (~34 phi)
+    ASSERT(slow - fast >= 1362 && slow - fast <= 1370);
 }
 
 // The audio DMA's IRQ is the CPU's irq_internal: taken when I is clear,

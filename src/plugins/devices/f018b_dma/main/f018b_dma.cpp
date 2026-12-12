@@ -482,9 +482,11 @@ void F018bDmaDevice::tickOneByte() {
         switch (m_wait) {
             case WAIT_CLOCK:
             case WAIT_FLOPPY_GAP:
+            case WAIT_FLOPPY_EDGE:
                 if (now < m_waitUntil) return;
-                // No flux from a drive: floppy_last_gap stays 0
-                if (m_wait == WAIT_FLOPPY_GAP) m_fillByte = 0;
+                // an edge sets floppy_last_gap; the timeout leaves it
+                if (m_wait == WAIT_FLOPPY_EDGE) m_floppyLastGap = m_floppyNextGap;
+                if (m_wait != WAIT_CLOCK) m_fillByte = (uint8_t)(m_floppyLastGap >> 1);
                 break;
             case WAIT_SID:
                 if (sidToggle(now) == m_lastSidToggle) return;
@@ -582,8 +584,23 @@ void F018bDmaDevice::tickOneByte() {
         // (the gap counter times out every 4096 clocks with no flux: its
         // strobe lasts one clock, so the byte just written used it up)
         if (m_floppyMode) {
-            m_wait = WAIT_FLOPPY_GAP;
-            m_waitUntil = (now / FLOPPY_GAP_TIMEOUT + 1) * FLOPPY_GAP_TIMEOUT;
+            // The next edge from the drive ($0E skips gaps of $FF); with no
+            // flux, the gap counter's timeout
+            uint64_t at = now, edge;
+            uint16_t gap;
+            bool flux = false;
+            for (int i = 0; m_flux && i < 1000 && (flux = m_flux(at, edge, gap)); i++) {
+                if (!(m_floppyIgnoreFF && gap == 0xFF)) break;
+                at = edge;
+            }
+            if (flux && !(m_floppyIgnoreFF && gap == 0xFF)) {
+                m_wait = WAIT_FLOPPY_EDGE;
+                m_waitUntil = edge;
+                m_floppyNextGap = gap;
+            } else {
+                m_wait = WAIT_FLOPPY_GAP;
+                m_waitUntil = (now / FLOPPY_GAP_TIMEOUT + 1) * FLOPPY_GAP_TIMEOUT;
+            }
         }
         if (m_sidMode && sidToggle(now) == m_lastSidToggle) m_wait = WAIT_SID;
     }
