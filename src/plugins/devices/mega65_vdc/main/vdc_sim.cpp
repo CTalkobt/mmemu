@@ -21,10 +21,18 @@ void Mega65VdcSim::writeRam(uint16_t vdcAddr, uint8_t v) {
     if (m_mem) m_mem->write8(VDC_RAM + mapAddress(vdcAddr), v);
 }
 
-bool Mega65VdcSim::ioRead(IBus*, uint32_t addr, uint8_t* val) {
+bool Mega65VdcSim::ioPeek(IBus*, uint32_t addr, uint8_t* val) {
     if ((addr & ~1u) != m_base || !active()) return false;
     if (addr == m_base) *val = 0x80;                      // vdc_status
-    else *val = m_reg == 0x1F ? readRam(m_src) : 0xFF;
+    else *val = m_reg == 0x1F ? readRam(m_dst) : 0xFF;
+    return true;
+}
+
+bool Mega65VdcSim::ioRead(IBus* bus, uint32_t addr, uint8_t* val) {
+    if (!ioPeek(bus, addr, val)) return false;
+    // gs4510.vhdl: a reg $1F read takes the shadow byte at the update
+    // address and moves the update address on
+    if (addr != m_base && m_reg == 0x1F) m_dst++;
     return true;
 }
 
