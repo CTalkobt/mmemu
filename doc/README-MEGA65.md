@@ -219,7 +219,7 @@ With `$D710` bit 2 (VDCSEN) set, `$D600`/`$D601` act as the C128 VDC's register 
 | write reg `$20`/`$21` | block-copy source, high/low |
 | write reg `$1F` | stores at the update address, which then increments |
 | write reg `$1E` | copies that many bytes (0 = 256) from the source to the update address |
-| read reg `$1F` | the byte at the **source** address, with no increment |
+| read reg `$1F` | the byte at the update address, which then increments (as on a C128) |
 | other registers | ignored; read `$FF` |
 
 - **Address mapping**: a VDC address *a* is a byte of an 80-byte-a-line bitmap. It lands at `$40000 + (a/80/8)*640 + (a/80)%8 + (a%80)*8`, the VIC's character-cell order.

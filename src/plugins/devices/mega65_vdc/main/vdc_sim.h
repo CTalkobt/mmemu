@@ -47,7 +47,7 @@ public:
 
     void reset() override;
     bool ioRead (IBus* bus, uint32_t addr, uint8_t* val) override;
-    bool ioPeek (IBus* bus, uint32_t addr, uint8_t* val) override { return ioRead(bus, addr, val); }
+    bool ioPeek (IBus* bus, uint32_t addr, uint8_t* val) override;
     bool ioWrite(IBus* bus, uint32_t addr, uint8_t val) override;
     void tick(uint64_t) override {}
     void getDeviceInfo(DeviceInfo& out) const override;

@@ -23,8 +23,8 @@ TEST_CASE(vdc_sim_address_map) {
     ASSERT_EQ((int)Mega65VdcSim::mapAddress(80 * 9 + 3), 640 + 1 + 24);
 }
 
-// $D600 reads "ready"; reg $1F writes at the destination (which moves on)
-// and reads at the source (which does not); others read $FF
+// $D600 reads "ready"; reg $1F writes and reads at the destination (the
+// update address), which moves on either way; others read $FF
 TEST_CASE(vdc_sim_data_port) {
     Vdc t;
     uint8_t s = 0;
@@ -37,10 +37,17 @@ TEST_CASE(vdc_sim_data_port) {
     ASSERT_EQ((int)t.mem.read8(0x40000 + Mega65VdcSim::mapAddress(81)), 0xAA);
     ASSERT_EQ((int)t.mem.read8(0x40000 + Mega65VdcSim::mapAddress(82)), 0xBB);
     ASSERT_EQ((int)t.v.destination(), 83);
-    t.put(0x20, 0x00); t.put(0x21, 0x51);                   // source 81
+    t.put(0x20, 0x00); t.put(0x21, 0x52);                   // source 82: not used by a read
+    t.put(0x12, 0x00); t.put(0x13, 0x51);                   // destination 81
+    uint8_t p = 0;
+    t.sel(0x1F);
+    t.v.ioPeek(nullptr, 0xD601, &p);
+    ASSERT_EQ((int)p, 0xAA);
+    ASSERT_EQ((int)t.v.destination(), 81);                  // a peek doesn't move it
     ASSERT_EQ((int)t.get(0x1F), 0xAA);
-    ASSERT_EQ((int)t.get(0x1F), 0xAA);                      // no increment
-    ASSERT_EQ((int)t.v.source(), 81);
+    ASSERT_EQ((int)t.get(0x1F), 0xBB);                      // the read moved it on
+    ASSERT_EQ((int)t.v.destination(), 83);
+    ASSERT_EQ((int)t.v.source(), 82);
     ASSERT_EQ((int)t.get(0x12), 0xFF);                      // the address doesn't read back
 }
 

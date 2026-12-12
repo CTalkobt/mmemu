@@ -17,7 +17,7 @@ The canonical version is defined in the `VERSION` file at the repository root.
 - VDC simulation (`$D710` bit 2, gs4510.vhdl): the C128 VDC's `$D600`/`$D601` register port.
   - It writes, and block-copies, into a 640 x 200 bitmap at `$40000` in the VIC's cell order.
   - It applies only outside the hypervisor, in the MEGA65 or Ethernet I/O personality.
-  - Register `$1F` reads at the copy source, with no increment, as the VHDL's read path does.
+  - Register `$1F` reads at the update address and moves it on, as the VHDL's read path (and a C128 VDC) does.
 - `$D02F` follows viciv.vhdl: every write returns to C64 I/O unless it completes a knock with the write before it. A knock can therefore start on any write. The hypervisor's writes count too.
 - The I/O registry keeps handlers at the same base address in the order they were registered (stable sort), so a handler can take precedence over the I/O stub at `$D600`.
 
