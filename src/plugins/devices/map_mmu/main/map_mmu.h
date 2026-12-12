@@ -119,6 +119,10 @@ public:
         invalidateFastPages();
     }
     const uint8_t* const* fastPages() const { return m_fastPage; }
+    /** For each fast page: whether it is chip RAM (the first 512 KB, ROM
+     *  included), which the audio DMA's fetches share with the CPU. */
+    const bool* fastPagesChip() const { return m_fastChip; }
+    static constexpr uint32_t CHIP_RAM_END = 0x80000;   // gs4510.vhdl: shadow RAM below $80000
     /** The physical address of a 16-bit CPU address under the current MAP. */
     uint32_t translate(uint32_t vaddr) const;
     void invalidateFastPages() override {
@@ -149,6 +153,7 @@ private:
     std::function<const uint8_t*(int)> m_fastResolver;
     const uint8_t* m_fastPage[256] = {};
     bool m_fastResolved[256] = {};
+    bool m_fastChip[256] = {};
     void resolveFastPage(int page);
     bool m_logMemAccess = false;
 

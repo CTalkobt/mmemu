@@ -1199,3 +1199,23 @@ TEST_CASE(f018b_floppy_write_timing) {
     ASSERT(ticks < 201 + 101 + 10);
     ASSERT_EQ((int)f.sparseBus.read8(0x3400), 0x99);
 }
+
+// A copy byte waits while an audio DMA fetch is in flight
+// (gs4510.vhdl DMAgicCopyPauseForAudioDMA)
+TEST_CASE(f018b_copy_pauses_for_audio_fetch) {
+    F018bFixture f;
+    for (int i = 0; i < 16; ++i) { f.sparseBus.write8(0x0100 + i, (uint8_t)(i + 1)); f.sparseBus.write8(0x3000 + i, 0); }
+    const uint8_t job[] = {0x00, 0x10, 0x00, 0x00, 0x01, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00};
+    for (int i = 0; i < 11; ++i) f.sparseBus.write8(0x2000 + i, job[i]);
+    bool busy = true;
+    f.dma.setAudioBusy([&]() { return busy; });
+    f.dma.ioWrite(&f.sparseBus, 0xD701, 0x20);
+    f.dma.ioWrite(&f.sparseBus, 0xD700, 0x00);
+    for (int i = 0; i < 50; ++i) f.dma.tick(1);
+    ASSERT_EQ((int)f.sparseBus.read8(0x3000), 0);            // held
+    ASSERT(f.dma.isHaltRequested());
+    busy = false;
+    for (int i = 0; i < 50; ++i) f.dma.tick(1);
+    ASSERT_EQ((int)f.sparseBus.read8(0x3000), 1);
+    ASSERT_EQ((int)f.sparseBus.read8(0x300F), 16);
+}

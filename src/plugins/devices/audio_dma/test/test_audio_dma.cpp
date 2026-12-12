@@ -306,3 +306,24 @@ TEST_CASE(audio_dma_fetch_clocks) {
     ASSERT_EQ((int)(uint16_t)f.a.channelValue(1), 0x2200);
     ASSERT_EQ((int)(f.rd(0xD711) & 0x40), 0);
 }
+
+// The CPU's chip-RAM clocks come first: a fetch in flight waits them out
+// (gs4510.vhdl: the shadow RAM serves the CPU; is_pending_dma_access_lower)
+TEST_CASE(audio_dma_fetch_waits_for_cpu) {
+    Fixture f;
+    f.bus.write8(0x1000, 0x11);
+    f.setup(0, 0x1000, 0x1100, 0x100000);
+    f.wr(0xD720, 0x82);
+    f.a.advance(17);                             // the fetch starts
+    f.a.addCpuBusy(4);                           // an instruction's 4 chip-RAM reads
+    f.a.advance(5);
+    ASSERT_EQ((int)(uint16_t)f.a.channelValue(0), 0);
+    ASSERT(f.a.fetchBusy());
+    f.a.advance(2);                              // 4 held + 3 its own
+    ASSERT_EQ((int)(uint16_t)f.a.channelValue(0), 0x1100);
+    ASSERT(!f.a.fetchBusy());
+    // below 40 MHz a fetch is never "busy" for the F018 DMA (it cannot finish)
+    f.fullSpeed = false;
+    f.a.advance(16);
+    ASSERT(!f.a.fetchBusy());
+}

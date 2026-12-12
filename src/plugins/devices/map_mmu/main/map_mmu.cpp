@@ -61,6 +61,7 @@ void MapMmu::resolveFastPage(int page) {
         m_hyperActive && m_hyperActive())
         return;
     m_fastPage[page] = m_fastResolver(page);
+    m_fastChip[page] = m_fastPage[page] && translate(base) < CHIP_RAM_END;
 }
 
 uint8_t MapMmu::read8(uint32_t addr) {

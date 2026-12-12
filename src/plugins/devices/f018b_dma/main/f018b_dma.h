@@ -98,6 +98,13 @@ public:
     /** The floppy read line (F011Fdc::nextFlux): the next falling edge
      *  after `now` and the gap counter's value then; false with no flux. */
     void setFloppyFlux(std::function<bool(uint64_t now, uint64_t& at, uint16_t& gap)> f) { m_flux = std::move(f); }
+    /** The floppy-write COPY's pulses (f_write, low as each byte starts):
+     *  called with each one's clock. Back-to-back bytes are 2 x byte + 1
+     *  clocks apart. */
+    void setFloppyWrite(std::function<void(uint64_t at)> f) { m_floppyWrite = std::move(f); }
+    /** pending_dma_busy: an audio DMA fetch in flight. A copy or fill byte
+     *  waits for it (DMAgicCopyPauseForAudioDMA / FillPauseForAudioDMA). */
+    void setAudioBusy(std::function<bool()> f) { m_audioBusy = std::move(f); }
     /** One SID sample for the SID mode every 919 clocks (gs4510.vhdl sid_sample_counter). */
     static constexpr uint64_t SID_SAMPLE_CLOCKS = 919;
     /** No flux from the drive: the floppy gap counter times out every 4096 clocks. */
@@ -115,6 +122,9 @@ private:
     // Options $0D-$0F and $10 (reset at the end of a chain)
     bool m_floppyMode = false, m_floppyIgnoreFF = false, m_sidMode = false;
     std::function<bool(uint64_t, uint64_t&, uint16_t&)> m_flux;
+    std::function<void(uint64_t)> m_floppyWrite;
+    std::function<bool()> m_audioBusy;
+    bool m_floppyChain = false;     // the last byte was a floppy write: this one follows it
     uint16_t m_floppyLastGap = 0, m_floppyNextGap = 0;   // floppy_last_gap, and at the edge waited for
     bool m_lastSidToggle = false;
     enum Wait { WAIT_NONE, WAIT_CLOCK, WAIT_FLOPPY_GAP, WAIT_FLOPPY_EDGE, WAIT_SID };

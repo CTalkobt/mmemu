@@ -92,6 +92,12 @@ public:
      * when a sector was read but not yet read by the CPU (EQ and DRQ).
      */
     void setFdcStatusQuery(std::function<uint16_t()> fn) { m_fdcStatus = std::move(fn); }
+    /** $D6A0, the floppy drive's lines (sdcardio.vhdl, which is both this
+     *  device and the F011): a write drives them, a read gives the drive's
+     *  status lines. Both are the F011's. */
+    void setFloppyLines(std::function<uint8_t()> read, std::function<void(uint8_t)> write) {
+        m_floppyLinesRead = std::move(read); m_floppyLinesWrite = std::move(write);
+    }
     bool isBufferMapped() const { return m_bufferMapped; }
 
     // Buffer I/O handler for $DE00-$DFFF region
@@ -120,5 +126,7 @@ private:
 
     std::function<bool()>    m_inHypervisor;
     std::function<uint16_t()> m_fdcStatus;
+    std::function<uint8_t()> m_floppyLinesRead;
+    std::function<void(uint8_t)> m_floppyLinesWrite;
     bool inHypervisor() const { return m_inHypervisor ? m_inHypervisor() : true; }
 };

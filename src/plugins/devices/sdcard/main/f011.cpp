@@ -19,6 +19,10 @@ uint8_t* F011Fdc::buffer() const { return m_sd->fdcBuffer(); }
 void F011Fdc::reset() {
     m_control = m_cmd = m_track = m_sector = m_side = 0;
     m_clock = m_step = 0xFF;
+    m_motorOn = false;
+    m_headSide = 0;
+    m_lines = 0xFF;
+    m_written.clear();
     m_curCmd = -1;
     m_ptrCpu = m_ptrFdc = 0;
     m_swapMask = 0;
@@ -243,6 +247,10 @@ bool F011Fdc::ioWrite(IBus*, uint32_t addr, uint8_t val) {
     switch (addr & 0x1F) {
         case 0x00: {
             m_control = val;
+            // the drive's motor and side lines (f_motora, f_side1)
+            if (m_motorOn != ((val & 0x20) != 0) || m_headSide != ((val >> 3) & 1)) commitWrite();
+            m_motorOn = val & 0x20;
+            m_headSide = (val >> 3) & 1;
             if (m_curCmd == -1) m_curCmd = 0x100;
             int drive = val & 7;
             if (drive != m_drive) {
@@ -419,19 +427,23 @@ void F011Fdc::buildFlux(int d, int track, int head) {
     while (cell + 16 <= FLUX_CELLS) putByte(0x4E);   // gap 4b to the index
 }
 
-bool F011Fdc::nextFlux(uint64_t now, uint64_t& at, uint16_t& gap) {
+bool F011Fdc::ensureFlux() {
     const int d = m_drive;
-    if (d > 1 || !(m_control & 0x20)) return false;
+    if (d > 1 || !m_motorOn) return false;
     Drive& v = m_drv[d];
     if (!v.haveDisk || v.headTrack >= 80) return false;
-    const int head = (m_control >> 3) & 1;
+    const int head = m_headSide;
     if (d != m_fluxDrive || v.headTrack != m_fluxTrack || head != m_fluxHead ||
         v.source != m_fluxSource || m_writes != m_fluxWrites) {
         buildFlux(d, v.headTrack, head);
         m_fluxDrive = d; m_fluxTrack = v.headTrack; m_fluxHead = head;
         m_fluxSource = v.source; m_fluxWrites = m_writes;
     }
-    if (m_flux.empty()) return false;
+    return !m_flux.empty();
+}
+
+bool F011Fdc::nextFlux(uint64_t now, uint64_t& at, uint16_t& gap) {
+    if (!ensureFlux()) return false;
     const uint64_t turn = (uint64_t)FLUX_CELLS * FLUX_CELL_CLOCKS;
     const uint64_t pos = now % turn, base = now - pos;
     const uint32_t cellNow = (uint32_t)(pos / FLUX_CELL_CLOCKS);
@@ -447,4 +459,154 @@ bool F011Fdc::nextFlux(uint64_t now, uint64_t& at, uint16_t& gap) {
     const uint64_t g = cells * FLUX_CELL_CLOCKS - 1;
     gap = (uint16_t)(g > 0xFFF ? 0xFFF : g);
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// $D6A0: the drive's lines, and written flux
+// ---------------------------------------------------------------------------
+
+void F011Fdc::writeLines(uint8_t val) {
+    refreshMedia();
+    const uint8_t old = m_lines;
+    m_lines = val;
+    const bool motor = !(val & 0x40), side = !(val & 0x01);
+    const bool stepping = (old & 0x08) && !(val & 0x08);
+    const bool gateClosing = !(old & 0x02) && (val & 0x02);
+    // anything that moves the head off what was written stores it first
+    if (gateClosing || stepping || motor != m_motorOn || (int)side != m_headSide) commitWrite();
+    m_motorOn = motor;
+    m_headSide = side;
+    if (stepping && m_drive < 2) {
+        Drive& v = m_drv[m_drive];
+        if (val & 0x10) { if (v.headTrack) v.headTrack--; }   // out
+        else if (v.headTrack < 84) v.headTrack++;            // in
+        if (v.headTrack) v.statA &= ~SA_TK0; else v.statA |= SA_TK0;
+    }
+    if ((old & 0x02) && !(val & 0x02)) m_written.clear();    // the gate opens
+}
+
+uint8_t F011Fdc::readLines() {
+    refreshMedia();
+    uint8_t r = 0x18;                       // read data and disk changed high
+    if (m_drive > 1) return r | 0xE0;
+    const Drive& v = m_drv[m_drive];
+    // the index: low for the first 2 ms of each turn
+    bool index = false;
+    if (m_motorOn && v.haveDisk && m_now) {
+        const uint64_t turn = (uint64_t)FLUX_CELLS * FLUX_CELL_CLOCKS;
+        index = m_now() % turn < 1000ull * FLUX_CELL_CLOCKS;
+    }
+    if (!index) r |= 0x80;
+    if (v.headTrack) r |= 0x40;
+    if (!(v.haveDisk && !v.canWrite)) r |= 0x20;
+    return r;
+}
+
+void F011Fdc::writePulse(uint64_t at) {
+    if (m_lines & 0x02) return;             // the gate is closed
+    if (m_drive > 1 || !m_motorOn) return;
+    const Drive& v = m_drv[m_drive];
+    if (!v.haveDisk || !v.canWrite || v.headTrack >= 80) return;
+    m_written.push_back(at);
+}
+
+void F011Fdc::commitWrite() {
+    std::vector<uint64_t> w;
+    w.swap(m_written);
+    if (w.size() < 2 || !ensureFlux()) return;
+    const int d = m_drive;
+    Drive& v = m_drv[d];
+    // The pulses as cells, each interval rounded to whole cells (as the
+    // drive's data separator would: odd gaps of 2 x byte + 1 clocks don't
+    // drift); the turn's cells they cover lose their old flux
+    std::vector<uint64_t> cells;
+    cells.push_back((w[0] + FLUX_CELL_CLOCKS / 2) / FLUX_CELL_CLOCKS);
+    for (size_t i = 1; i < w.size(); i++) {
+        const uint64_t k = (w[i] - w[i - 1] + FLUX_CELL_CLOCKS / 2) / FLUX_CELL_CLOCKS;
+        cells.push_back(cells.back() + (k ? k : 1));
+    }
+    const uint64_t first = cells.front(), last = cells.back();
+    const bool wholeTurn = last - first >= FLUX_CELLS;
+    const uint32_t a = (uint32_t)(first % FLUX_CELLS);
+    const uint32_t span = (uint32_t)(last - first);
+    auto written = [&](uint32_t c) { return wholeTurn || (c + FLUX_CELLS - a) % FLUX_CELLS <= span; };
+    std::vector<uint32_t> flux;
+    if (!wholeTurn) {
+        for (uint32_t c : m_flux)
+            if ((c + FLUX_CELLS - a) % FLUX_CELLS > span) flux.push_back(c);
+    }
+    for (uint64_t c : cells)
+        if (last - c < FLUX_CELLS) flux.push_back((uint32_t)(c % FLUX_CELLS));
+    std::sort(flux.begin(), flux.end());
+    flux.erase(std::unique(flux.begin(), flux.end()), flux.end());
+    // The sectors whose data field was written (a sector write keeps the
+    // old ID field), for this track and side, go to the disk
+    const int track = v.headTrack, side = m_headSide;
+    for (const FluxSector& s : decodeFlux(flux)) {
+        if (!written(s.at)) continue;
+        if (s.track != track || s.side != side || s.sector < 1 || s.sector > 10) continue;
+        const uint32_t off = (uint32_t)track * 10240 + (uint32_t)side * 5120 + (uint32_t)(s.sector - 1) * 512;
+        uint8_t old[512];
+        if (readDisk(d, off, old) && std::memcmp(old, s.data, 512) == 0) continue;
+        writeDisk(d, off, s.data);
+    }
+    // what was written stays under the head
+    m_flux.swap(flux);
+    m_fluxWrites = m_writes;
+}
+
+std::vector<F011Fdc::FluxSector> F011Fdc::decodeFlux(const std::vector<uint32_t>& flux) {
+    std::vector<FluxSector> out;
+    if (flux.empty()) return out;
+    // Two turns of cells, so a field across the index decodes
+    std::vector<uint8_t> bits(2 * FLUX_CELLS, 0);
+    for (uint32_t c : flux) { bits[c] = 1; bits[c + FLUX_CELLS] = 1; }
+    const size_t n = bits.size();
+    auto word = [&](size_t p) {
+        uint16_t w = 0;
+        for (int i = 0; i < 16; i++) w = (uint16_t)((w << 1) | bits[p + i]);
+        return w;
+    };
+    auto byteAt = [&](size_t p) {          // the data cells of 16
+        uint8_t b = 0;
+        for (int i = 0; i < 8; i++) b = (uint8_t)((b << 1) | bits[p + 2 * i + 1]);
+        return b;
+    };
+    struct Id { int track, side, sector; size_t at; bool valid = false; } id{};
+    uint32_t window = 0;
+    for (size_t p = 0; p + 16 <= n; p++) {
+        window = (window << 1) | bits[p];
+        if ((window & 0xFFFF) != 0x4489 || p < 47) continue;
+        // three syncs end at p: the mark and its field follow
+        const size_t s0 = p - 47;
+        if (word(s0) != 0x4489 || word(s0 + 16) != 0x4489) continue;
+        size_t q = p + 1;
+        auto next = [&]() { uint8_t b = q + 16 <= n ? byteAt(q) : 0; q += 16; return b; };
+        if (q + 16 * 8 > n) break;
+        uint16_t crc = 0xFFFF;
+        for (int i = 0; i < 3; i++) crc = crc16(crc, 0xA1);
+        const uint8_t mark = next();
+        crc = crc16(crc, mark);
+        if (mark == 0xFE) {
+            uint8_t f[4];
+            for (auto& b : f) { b = next(); crc = crc16(crc, b); }
+            const uint16_t got = (uint16_t)((next() << 8) | next());
+            id.valid = got == crc && f[3] == 2;
+            if (id.valid) { id.track = f[0]; id.side = f[1]; id.sector = f[2]; id.at = q; }
+        } else if (mark == 0xFB && id.valid && q - id.at < 16 * 64 && q + 16 * 514 <= n) {
+            FluxSector s{id.track, id.side, id.sector, (uint32_t)((p + 1) % FLUX_CELLS), {}};
+            for (auto& b : s.data) { b = next(); crc = crc16(crc, b); }
+            const uint16_t got = (uint16_t)((next() << 8) | next());
+            if (got == crc) {
+                // (the second turn repeats the first)
+                auto same = std::find_if(out.begin(), out.end(), [&](const FluxSector& o) { return o.at == s.at; });
+                if (same == out.end()) out.push_back(s);
+            }
+            id.valid = false;
+        }
+        // (scanning goes on cell by cell: $4489 never occurs in MFM data,
+        // and a field read past the end of old flux must not hide the
+        // syncs of what was written after it)
+    }
+    return out;
 }

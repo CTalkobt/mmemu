@@ -379,3 +379,127 @@ TEST_CASE(f011_flux_dma_reads_gaps) {
     ASSERT(clocks > 777 + 63 * 162 && clocks < 777 + 63 * 324 + 400);
     unlink(path.c_str());
 }
+
+namespace {
+/** The DMA gap bytes ($0D: a pulse as each byte starts, 2 x byte + 1 clocks
+ *  to the next) that write one sector's ID and data fields in MFM. */
+std::vector<uint8_t> sectorWriteGaps(int track, int side, int sector, const uint8_t* data) {
+    std::vector<uint8_t> cells;
+    bool prev = false;
+    auto put = [&](bool f) { cells.push_back(f); };
+    auto putByte = [&](uint8_t b) {
+        for (int i = 7; i >= 0; i--) { const bool d = (b >> i) & 1; put(!prev && !d); put(d); prev = d; }
+    };
+    auto putSync = [&]() { for (int i = 15; i >= 0; i--) put((0x4489 >> i) & 1); prev = true; };
+    auto crc16 = [](uint16_t crc, uint8_t b) {
+        crc ^= (uint16_t)(b << 8);
+        for (int i = 0; i < 8; i++) crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+        return crc;
+    };
+    auto field = [&](std::vector<uint8_t> body) {
+        for (int i = 0; i < 12; i++) putByte(0x00);
+        uint16_t crc = 0xFFFF;
+        for (int i = 0; i < 3; i++) { putSync(); crc = crc16(crc, 0xA1); }
+        for (uint8_t b : body) { putByte(b); crc = crc16(crc, b); }
+        putByte((uint8_t)(crc >> 8)); putByte((uint8_t)crc);
+    };
+    field({0xFE, (uint8_t)track, (uint8_t)side, (uint8_t)sector, 2});
+    for (int i = 0; i < 22; i++) putByte(0x4E);
+    std::vector<uint8_t> body{0xFB};
+    body.insert(body.end(), data, data + 512);
+    field(body);
+    for (int i = 0; i < 4; i++) putByte(0x4E);
+    std::vector<uint8_t> gaps;
+    int last = -1;
+    for (int i = 0; i < (int)cells.size(); i++) {
+        if (!cells[i]) continue;
+        if (last >= 0) gaps.push_back((uint8_t)(((i - last) * 81 - 1) / 2));   // 80, 120, 161
+        last = i;
+    }
+    gaps.push_back(80);
+    return gaps;
+}
+
+/** Run a $0D floppy-write COPY of `gaps` through `dma` (from $10000). */
+void dmaWriteFlux(F018bDmaDevice& dma, SparseMemoryBus& bus, uint64_t& clocks, const std::vector<uint8_t>& gaps) {
+    for (size_t i = 0; i < gaps.size(); i++) bus.write8(0x10000 + (uint32_t)i, gaps[i]);
+    const uint16_t n = (uint16_t)gaps.size();
+    uint32_t a = 0x1000;
+    for (uint8_t b : {(uint8_t)0x0D, (uint8_t)0x00, (uint8_t)0x00, (uint8_t)(n & 0xFF), (uint8_t)(n >> 8),
+                      (uint8_t)0x00, (uint8_t)0x00, (uint8_t)0x01, (uint8_t)0x00, (uint8_t)0x00, (uint8_t)0x02,
+                      (uint8_t)0x00, (uint8_t)0x00, (uint8_t)0x00})
+        bus.write8(a++, b);                                // $0D; COPY n bytes $10000 -> $20000
+    dma.ioWrite(nullptr, 0xD703, 0x01);
+    dma.ioWrite(nullptr, 0xD701, 0x10);
+    dma.ioWrite(nullptr, 0xD702, 0x00);
+    dma.ioWrite(nullptr, 0xD705, 0x00);
+    const uint64_t limit = clocks + 2000000;
+    while (dma.isHaltRequested() && clocks < limit) { dma.tick(1); ++clocks; }
+}
+} // namespace
+
+// $D6A0 (sdcardio.vhdl, through the SD card device): a falling edge on bit 3
+// steps the head, bit 4 the direction (1 out); a read shows track 0 (bit 6,
+// low there), write protect (bit 5, low when protected), the index (bit 7)
+TEST_CASE(f011_d6a0_lines) {
+    std::string path = makeD81("lines");
+    F011Fdc fdc(nullptr);
+    SdCardDevice sd(0xD680);
+    sd.setFloppyLines([&]() { return fdc.readLines(); }, [&](uint8_t v) { fdc.writeLines(v); });
+    auto rd = [&]() { uint8_t v = 0; sd.ioRead(nullptr, 0xD6A0, &v); return v; };
+    auto wl = [&](uint8_t v) { sd.ioWrite(nullptr, 0xD6A0, v); };
+    ASSERT_EQ((int)(rd() & 0x40), 0);                       // track 0
+    ASSERT(fdc.mountDisk(8, path));
+    ASSERT_EQ((int)(rd() & 0x20), 0x20);                    // writable
+    wl(0xEF); wl(0xE7); wl(0xEF);                           // in
+    wl(0xE7); wl(0xEF);                                     // in: track 2
+    ASSERT_EQ((int)(rd() & 0x40), 0x40);
+    int track = 0, sector = 0; bool led = false;
+    fdc.getDiskStatus(8, track, sector, led);
+    ASSERT_EQ(track, 2);
+    wl(0xFF); wl(0xF7); wl(0xFF); wl(0xF7); wl(0xFF);       // out twice
+    ASSERT_EQ((int)(rd() & 0x40), 0);
+    // the index: low for 2 ms of each 200 ms turn, with the motor on
+    uint64_t now = 0;
+    fdc.setClock([&]() { return now; });
+    wl(0xBF);                                               // motor on
+    ASSERT_EQ((int)(rd() & 0x80), 0);
+    now = 1000 * 81;
+    ASSERT_EQ((int)(rd() & 0x80), 0x80);
+    unlink(path.c_str());
+}
+
+// A floppy-write DMA ($0D) with the write gate open ($D6A0 bit 1 low) puts
+// flux under the head; closing the gate decodes it, and the sector whose
+// data field was written goes to the disk. With the gate closed nothing does.
+TEST_CASE(f011_flux_dma_writes_sector) {
+    std::string path = makeD81("fluxwr");
+    F011Fdc fdc(nullptr);
+    ASSERT(fdc.mountDisk(8, path));
+    SparseMemoryBus bus("dma", 28);
+    F018bDmaDevice dma;
+    dma.setDmaBus(&bus);
+    uint64_t clocks = 123457;
+    dma.setClockSource(&clocks);
+    dma.setFloppyWrite([&](uint64_t at) { fdc.writePulse(at); });
+    fdc.writeLines(0xAE);                                   // motor, side 1, stepping in
+    for (int i = 0; i < 5; i++) { fdc.writeLines(0xA6); fdc.writeLines(0xAE); }   // track 5
+    uint8_t data[512];
+    for (int i = 0; i < 512; i++) data[i] = (uint8_t)(i * 7 + 3);
+    const auto gaps = sectorWriteGaps(5, 1, 3, data);
+    const size_t off = 5 * 10240 + 5120 + 2 * 512;
+
+    dmaWriteFlux(dma, bus, clocks, gaps);                   // gate closed: nothing
+    fdc.writeLines(0xAE);
+    ASSERT_EQ((int)readFile(path, off, 1)[0], 5);           // the old tag
+
+    fdc.writeLines(0xAC);                                   // open the gate
+    dmaWriteFlux(dma, bus, clocks, gaps);
+    ASSERT(!dma.isHaltRequested());
+    fdc.writeLines(0xAE);                                   // close it
+    auto got = readFile(path, off, 512);
+    ASSERT(std::memcmp(got.data(), data, 512) == 0);
+    ASSERT_EQ((int)readFile(path, off + 512, 1)[0], 5);     // sector 4 as it was
+    ASSERT_EQ((int)readFile(path, off + 512 + 2, 1)[0], 4);
+    unlink(path.c_str());
+}

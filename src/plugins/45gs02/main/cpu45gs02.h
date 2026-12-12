@@ -204,9 +204,13 @@ public:
     void setPersonality6502(std::function<bool(uint16_t pc)> is6502) { m_is6502 = std::move(is6502); }
     /** Fast reads through the MAP unit's page table (MapMmu::fastPages()),
      *  unless an observer watches `m_bus` or `physBus`. */
-    void setFastReadPages(const uint8_t* const* pages, IBus* physBus) {
-        m_fastPages = pages; m_fastPhysBus = physBus;
+    void setFastReadPages(const uint8_t* const* pages, IBus* physBus, const bool* chip = nullptr) {
+        m_fastPages = pages; m_fastPhysBus = physBus; m_fastChip = chip;
     }
+    /** The CPU's chip-RAM accesses (physical < $80000) since the last call:
+     *  each takes the shadow RAM's port for a clock, and an audio DMA fetch
+     *  waits (gs4510.vhdl is_pending_dma_access_lower). */
+    uint32_t takeChipAccesses() { const uint32_t n = m_chipAccesses; m_chipAccesses = 0; return n; }
     bool internalIrqPending() const { return m_internalIrq; }
     void setInterruptDefer(std::function<bool()> deferred) { m_interruptsDeferred = std::move(deferred); }
 
@@ -245,6 +249,8 @@ private:
     IBus*           m_bus;
     IMapController* m_mapMmu = nullptr;
     const uint8_t* const* m_fastPages = nullptr;
+    const bool* m_fastChip = nullptr;
+    uint32_t m_chipAccesses = 0;
     IBus*           m_fastPhysBus = nullptr;
     void invalidateFastPages() { if (m_mapMmu) m_mapMmu->invalidateFastPages(); }
     std::function<void(HypervisorState&)>       m_onHyperEnter;

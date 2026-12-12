@@ -124,6 +124,17 @@ private:
      *  the clock after. (The VHDL waits longer while the CPU itself reads
      *  chip RAM: not modelled.) */
     static constexpr uint64_t FETCH_CLOCKS = 3;
+public:
+    /** The CPU used chip RAM for `n` of the clocks about to be advanced
+     *  (gs4510.vhdl: the shadow RAM serves the CPU first; a fetch completes
+     *  only after two clocks it had the port). A fetch in flight waits that
+     *  long; it is taken as the start of the next advance and dropped after. */
+    void addCpuBusy(uint64_t n) { m_cpuBusy += n; }
+    /** pending_dma_busy, for the F018 DMA, which pauses a copy or fill while
+     *  a fetch is in flight (DMAgicCopyPauseForAudioDMA): only while it can
+     *  complete (at 40 MHz), so a job below full speed never stalls. */
+    bool fetchBusy() const { return m_fetch.active && !(m_fullSpeed && !m_fullSpeed()); }
+private:
 
     void     dueSample(int ch);
     void     schedule();
@@ -148,6 +159,7 @@ private:
     uint64_t    m_nextEvent = 0;
     uint64_t    m_lastClock = 0;
     uint64_t    m_clk = 0;          // the clocks advance() has run
+    uint64_t    m_cpuBusy = 0;      // clocks the CPU holds chip RAM, from the next advance's start
     bool        m_clockSeen = false;
 
     Channel m_ch[4];
