@@ -96,6 +96,7 @@ bool F018bDmaDevice::ioWrite(IBus* bus, uint32_t addr, uint8_t val) {
     // $D700: ADDRLSBTRIG — write triggers C65-compatible DMA execution, clears ADDRMB.7-3
     if (offset == 0x00) {
         m_enhancedMode = false;
+        m_listMapped = m_inline = false;
         m_regs[0x04] &= 0x07;
         m_regs[0x05] = val; // update ETRIG's value to match
         startDma();
@@ -104,47 +105,29 @@ bool F018bDmaDevice::ioWrite(IBus* bus, uint32_t addr, uint8_t val) {
     // $D705: ETRIG — write triggers Enhanced DMA (flat 28-bit address)
     else if (offset == 0x05) {
         m_enhancedMode = true;
+        m_listMapped = m_inline = false;
         m_regs[0x00] = val; // update ADDRLSBTRIG's value to match
         startDma();
     }
 
-    // $D706: ETRIGMAPD — write triggers Enhanced DMA with MAP'd 16-bit address translation
+    // $D706: ETRIGMAPD — Enhanced DMA with the list read through the CPU's
+    // memory map (each byte, as gs4510.vhdl's resolve_address does)
     else if (offset == 0x06) {
         m_enhancedMode = true;
-        m_regs[0x00] = val; // update ADDRLSBTRIG's value to match
-        // Translate MAP'd 16-bit address to flat 28-bit using m_mapController
-        if (m_mapController) {
-            uint16_t vaddr = (m_regs[0x01] << 8) | val;
-            uint32_t physAddr = m_mapController->resolvePhysical(vaddr);
-            // Store the translated address in the upper registers for startDma()
-            // We need to bypass the normal register-based assembly
-            m_dmaListAddr = physAddr & 0x0FFFFFFF;
-            m_enhancedMode = true;
-
-            // Skip register-based assembly and go straight to fetching the first job
-            if (!fetchAndBeginNextJob()) {
-                m_dmaActive = false;
-                return true;
-            }
-            m_dmaActive = true;
-
-            // Reset inherited options for a new DMA trigger
-            m_transparency = 0x100; // disabled by default
-            m_transparencyVal = 0;
-            m_inheritSrcMB = 0; m_inheritSrcMBset = false;
-            m_inheritDstMB = 0; m_inheritDstMBset = false;
-            memset(&m_srcLine, 0, sizeof(m_srcLine));
-            memset(&m_dstLine, 0, sizeof(m_dstLine));
-            // Reset spiral mode
-            m_spiralMode.enabled = false;
-            m_spiralMode.phase = 0;
-            m_spiralMode.bytesInPhase = 1;
-            m_spiralMode.bytesPhaseStep = 0;
-
-            return true;
-        }
-        // Fallback: treat like ETRIG if no MAP controller available
+        m_listMapped = m_cpuBus != nullptr || m_mapController != nullptr;
+        m_inline = false;
+        m_regs[0x00] = m_regs[0x05] = val;
         startDma();
+    }
+
+    // $D707: ETRIGINLINE — Enhanced DMA, the list inline at the PC (after
+    // this write), read through the CPU's map; the CPU continues after it
+    else if (offset == 0x07) {
+        if (m_getPc && m_cpuBus) {
+            m_enhancedMode = true;
+            m_listMapped = m_inline = true;
+            beginDma((m_dmaListAddr & 0x0FFF0000) | m_getPc());
+        }
     }
 
     return true;
@@ -168,8 +151,14 @@ void F018bDmaDevice::startDma() {
     uint32_t addr_bank = m_regs[0x02] & 0x7F; // exclude I/O flag
     uint32_t addr_upper = m_regs[0x04] >> 3; // drop lower 3 bits since they overlap
 
-    m_dmaListAddr = (addr_low) | (addr_mid << 8) | (addr_bank << 16) | (addr_upper << 23);
-    m_dmaListAddr &= 0x0FFFFFFF;
+    beginDma((addr_low) | (addr_mid << 8) | (addr_bank << 16) | (addr_upper << 23));
+}
+
+void F018bDmaDevice::beginDma(uint32_t listAddr) {
+    if (!m_bus) return;
+    m_dmaListAddr = listAddr & 0x0FFFFFFF;
+    m_wait = WAIT_NONE;
+    m_finishAfterWait = false;
 
     // Reset inherited options for a new DMA trigger
     m_transparency = 0x100; // disabled by default
@@ -187,6 +176,8 @@ void F018bDmaDevice::startDma() {
     // Read and begin the first job
     if (!fetchAndBeginNextJob()) {
         m_dmaActive = false;
+        if (m_inline && m_setPc) m_setPc((uint16_t)m_dmaListAddr);
+        m_inline = false;
         return;
     }
 
@@ -218,21 +209,21 @@ bool F018bDmaDevice::fetchAndBeginNextJob() {
     if (job.srcMBset) { m_inheritSrcMB = job.srcMB; m_inheritSrcMBset = true; }
     if (job.dstMBset) { m_inheritDstMB = job.dstMB; m_inheritDstMBset = true; }
 
-    job.commandLsb = m_bus->read8(addr + 0);
+    job.commandLsb = listRead(addr + 0);
 
-    uint8_t count_lo = m_bus->read8(addr + 1);
-    uint8_t count_hi = m_bus->read8(addr + 2);
+    uint8_t count_lo = listRead(addr + 1);
+    uint8_t count_hi = listRead(addr + 2);
     job.count = count_lo | (count_hi << 8);
 
-    uint8_t src_lo = m_bus->read8(addr + 3);
-    uint8_t src_mid = m_bus->read8(addr + 4);
-    uint8_t src_bankflags = m_bus->read8(addr + 5);
+    uint8_t src_lo = listRead(addr + 3);
+    uint8_t src_mid = listRead(addr + 4);
+    uint8_t src_bankflags = listRead(addr + 5);
     job.srcAddr = src_lo | (src_mid << 8) | ((src_bankflags & 0x0F) << 16);
     job.srcFlags = (src_bankflags >> 4) & 0x0F;
 
-    uint8_t dst_lo = m_bus->read8(addr + 6);
-    uint8_t dst_mid = m_bus->read8(addr + 7);
-    uint8_t dst_bankflags = m_bus->read8(addr + 8);
+    uint8_t dst_lo = listRead(addr + 6);
+    uint8_t dst_mid = listRead(addr + 7);
+    uint8_t dst_bankflags = listRead(addr + 8);
     job.dstAddr = dst_lo | (dst_mid << 8) | ((dst_bankflags & 0x0F) << 16);
     job.dstFlags = (dst_bankflags >> 4) & 0x0F;
 
@@ -241,14 +232,14 @@ bool F018bDmaDevice::fetchAndBeginNextJob() {
     uint32_t jobSize = f018b ? 12 : 11;
 
     if (f018b) {
-        job.commandMsb = m_bus->read8(addr + 9);
-        uint8_t mod_lo = m_bus->read8(addr + 10);
-        uint8_t mod_hi = m_bus->read8(addr + 11);
+        job.commandMsb = listRead(addr + 9);
+        uint8_t mod_lo = listRead(addr + 10);
+        uint8_t mod_hi = listRead(addr + 11);
         job.modulo = mod_lo | (mod_hi << 8);
     } else {
         job.commandMsb = 0x00;
-        uint8_t mod_lo = m_bus->read8(addr + 9);
-        uint8_t mod_hi = m_bus->read8(addr + 10);
+        uint8_t mod_lo = listRead(addr + 9);
+        uint8_t mod_hi = listRead(addr + 10);
         job.modulo = mod_lo | (mod_hi << 8);
     }
 
@@ -475,7 +466,36 @@ void F018bDmaDevice::stepAddress(uint32_t& accum, uint32_t base,
     }
 }
 
+uint8_t F018bDmaDevice::listRead(uint32_t addr) const {
+    if (m_listMapped) {
+        if (m_cpuBus) return m_cpuBus->read8(addr & 0xFFFF);
+        if (m_mapController) return m_bus->read8(m_mapController->resolvePhysical(addr & 0xFFFF));
+    }
+    return m_bus->read8(addr);
+}
+
 void F018bDmaDevice::tickOneByte() {
+    // The floppy and SID modes' pauses (gs4510.vhdl DMAgicCopyFloppyWrite,
+    // DMAgicFillPauseForFloppyWait, DMAgicFillPauseForSIDWait)
+    if (m_wait != WAIT_NONE) {
+        const uint64_t now = clocks();
+        switch (m_wait) {
+            case WAIT_CLOCK:
+            case WAIT_FLOPPY_GAP:
+                if (now < m_waitUntil) return;
+                // No flux from a drive: floppy_last_gap stays 0
+                if (m_wait == WAIT_FLOPPY_GAP) m_fillByte = 0;
+                break;
+            case WAIT_SID:
+                if (sidToggle(now) == m_lastSidToggle) return;
+                m_lastSidToggle = sidToggle(now);
+                m_fillByte = m_sidSample ? m_sidSample() : 0;
+                break;
+            default: break;
+        }
+        m_wait = WAIT_NONE;
+        if (m_finishAfterWait) { m_finishAfterWait = false; finishJob(); return; }
+    }
     if (!m_bus || m_bytesRemaining == 0) {
         m_dmaActive = false;
         return;
@@ -487,6 +507,12 @@ void F018bDmaDevice::tickOneByte() {
     switch (m_currentOp) {
         case DMA_COPY: {
             uint8_t byte = dmaRead(srcAddr, m_srcIo);
+            if (m_floppyMode) {
+                // Write flux: the byte is half the gap to the next pulse, and
+                // nothing goes to the destination
+                if (m_clocks) { m_wait = WAIT_CLOCK; m_waitUntil = clocks() + 2u * byte + 1; }
+                break;
+            }
             // Transparency: skip write if byte matches transparent value
             if ((unsigned)byte != m_transparency)
                 dmaWrite(dstAddr, byte, m_dstIo);
@@ -550,7 +576,26 @@ void F018bDmaDevice::tickOneByte() {
 
     if (m_bytesRemaining > 0) m_bytesRemaining--;
 
+    // Between FILL bytes the floppy and SID modes wait for the next gap or sample
+    if (m_bytesRemaining > 0 && m_currentOp == DMA_FILL && m_clocks) {
+        const uint64_t now = clocks();
+        // (the gap counter times out every 4096 clocks with no flux: its
+        // strobe lasts one clock, so the byte just written used it up)
+        if (m_floppyMode) {
+            m_wait = WAIT_FLOPPY_GAP;
+            m_waitUntil = (now / FLOPPY_GAP_TIMEOUT + 1) * FLOPPY_GAP_TIMEOUT;
+        }
+        if (m_sidMode && sidToggle(now) == m_lastSidToggle) m_wait = WAIT_SID;
+    }
+
     if (m_bytesRemaining == 0) {
+        if (m_wait == WAIT_CLOCK) { m_finishAfterWait = true; return; }
+        finishJob();
+    }
+}
+
+void F018bDmaDevice::finishJob() {
+    {
         // NOTE: Real MEGA65 hardware does NOT generate IRQs from DMAgic completion.
         // The hypervisor handles interrupt scheduling separately.
         // If an external agent needs to know DMA is done, they check isHaltRequested().
@@ -564,7 +609,11 @@ void F018bDmaDevice::tickOneByte() {
             // Last job in chain: reset enhanced options (dmagic_reset_options)
             m_inheritSrcMB = 0; m_inheritSrcMBset = false;
             m_inheritDstMB = 0; m_inheritDstMBset = false;
+            m_floppyMode = m_floppyIgnoreFF = m_sidMode = false;
             m_dmaActive = false;
+            // An inline job: the CPU continues after the list
+            if (m_inline && m_setPc) m_setPc((uint16_t)m_dmaListAddr);
+            m_inline = false;
         }
     }
 }
@@ -579,14 +628,14 @@ void F018bDmaDevice::parseJobOptions(uint32_t& addr, DmaJob& job) {
     // Parse enhanced DMA options. Limit to 128 to prevent infinite loop
     // if memory has no $00 terminator.
     for (int optCount = 0; optCount < 128; ++optCount) {
-        uint8_t option = m_bus->read8(addr);
+        uint8_t option = listRead(addr);
         addr++;
 
         if (option == 0x00) break;
 
         if (option & 0x80) {
             // Options $80-$FF: parameterized (consume one argument byte)
-            uint8_t arg = m_bus->read8(addr);
+            uint8_t arg = listRead(addr);
             addr++;
 
             switch (option) {
@@ -627,18 +676,13 @@ void F018bDmaDevice::parseJobOptions(uint32_t& addr, DmaJob& job) {
                 case 0x0A: job.useF018A = true; break;    // Use F018A revision
                 case 0x0B: job.useF018A = false; break;   // Use F018B revision
 
-                // Unimplemented modes (recognized but not yet functional)
-                case 0x0D:  // Floppy mode LSB
-                case 0x0E:  // Floppy mode MSB
-                case 0x0F:  // Floppy mode high
-                    // TODO: Implement floppy disk controller mode
-                    // Transfers raw flux data to/from floppy drive
-                    break;
-
-                case 0x10:  // SID mode
-                    // TODO: Implement SID sample playback mode
-                    // Allows direct SID register access for sample playback
-                    break;
+                // Floppy raw flux (gs4510.vhdl): $0D write (with COPY), $0E
+                // read ignoring long gaps, $0F read (with FILL)
+                case 0x0D: m_floppyMode = true; break;
+                case 0x0E: m_floppyMode = true; m_floppyIgnoreFF = true; break;
+                case 0x0F: m_floppyMode = true; m_floppyIgnoreFF = false; break;
+                // SID mode: a FILL records the right SID's samples
+                case 0x10: m_sidMode = true; break;
 
                 case 0x53:  // Spiral mode
                     m_spiralMode.enabled = true;

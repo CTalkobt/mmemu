@@ -308,6 +308,7 @@ void SID6581::synthesize(uint64_t cycles) {
         m_extLp += extLpK * (mix - m_extLp);
         m_extHp += extHpK * (m_extLp - m_extHp);
         float out = (m_extLp - m_extHp) * outScale;
+        m_lastOut = out;
 
         // 5. Resample: average the cycles of each output sample
         m_sampleSum += out;

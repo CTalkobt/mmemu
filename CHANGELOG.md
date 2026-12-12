@@ -7,6 +7,44 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: DMA job options, the audio mixer, the CPU's PCM and 1-3.5 MHz timing, from the VHDL
+
+- The DMA (gs4510.vhdl) now has its floppy and SID job options:
+  - `$0D`: a floppy-write COPY holds the DMA for 2 × byte + 1 clocks per
+    byte and writes nothing to the destination.
+  - `$0E`/`$0F`: a floppy-read FILL. mmsim has no flux, as with an empty
+    drive, so each byte after the first waits for the gap counter's
+    4096-clock timeout and is 0.
+  - `$10`: a SID-mode FILL. Each byte after the first waits for the next
+    SID sample (every 919 clocks) and takes the right SID's top 8 bits.
+- The DMA's options are reset at the end of a chain.
+- `$D706` (ETRIGMAPD) reads the list through the CPU's view of memory.
+- `$D707` (ETRIGINLINE) runs the job that follows the write in the code;
+  the CPU continues after the list.
+- The audio cross-bar mixer (audio_mixer.vhdl):
+  - `$D6F4` selects a coefficient byte and `$D6F5` reads or writes it.
+  - `$D6FC`/`$D6FD` read back a source or an output.
+  - The speaker / HDMI pair is mixed from the SIDs and the PCM, each by its
+    coefficient (|v| × (c + 1) >> 16), saturating, then the master volume.
+  - mmsim's two SIDs (`$D400`/`$D420`) are the right SIDs: with HYPPO's
+    stereo setting they play at $4040 left and $BEBE right, as the old
+    fixed pan did.
+- The CPU's 16-bit PCM registers (`$D6F8`-`$D6FB`) play through the mixer
+  while `$D711` bit 7 is clear (audio_complex.vhdl `pcm_selected`).
+- CPU timing at 1, 2 and 3.5 MHz follows gs4510.vhdl's `cycle_count_lut`:
+  - At 1 and 2 MHz every opcode costs Graham's 6502 table, in either
+    personality. The 4502-only opcodes, KIL slots there, cost 0.
+  - There is no page-crossing penalty on indexed reads.
+  - A taken 8-bit branch, BRA too, costs 1 more, plus 1 if the target's
+    page differs from the next instruction's. A taken 16-bit branch costs
+    1 more, and BBR/BBS nothing more.
+  - At 3.5 MHz taken branches cost nothing more, and BIT, JSR and ROL abs
+    take the VHDL's counts.
+- The 6502 personality's illegal opcodes take their table entries.
+- The 6502 personality's ARR writes its result to `reg_addr`, as ROR's
+  microcode does: the operand is the low byte, and the high byte is left
+  from the last instruction's address.
+
 ### MEGA65: the VIC-IV draws line by line, from its line buffer
 
 - viciv.vhdl draws each raster line into a line buffer while the line before

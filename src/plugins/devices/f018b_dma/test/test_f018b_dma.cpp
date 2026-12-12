@@ -1053,3 +1053,149 @@ TEST_CASE(f018b_mapped_dma_with_enabled_blocks) {
 }
 
 
+
+// ============================================================================
+// $D706 / $D707 through the CPU's view; floppy and SID modes (gs4510.vhdl)
+// ============================================================================
+
+namespace {
+// A CPU view that is the physical bus with $8000-$BFFF moved to $18000
+struct ShiftedView : public FlatMemoryBus {
+    IBus* phys;
+    explicit ShiftedView(IBus* p) : FlatMemoryBus("view", 16), phys(p) {}
+    uint32_t map(uint32_t a) const { a &= 0xFFFF; return (a >= 0x8000 && a < 0xC000) ? a + 0x10000 : a; }
+    uint8_t read8(uint32_t a) override { return phys->read8(map(a)); }
+    void write8(uint32_t a, uint8_t v) override { phys->write8(map(a), v); }
+};
+// An enhanced FILL job: options, then fill `count` bytes of `value` at `dst`
+int putFillJob(IBus& bus, uint32_t at, std::initializer_list<uint8_t> opts, uint16_t count,
+               uint8_t value, uint32_t dst) {
+    uint32_t a = at;
+    for (uint8_t o : opts) bus.write8(a++, o);
+    bus.write8(a++, 0x00);                               // end of options
+    const uint8_t job[12] = {0x03, (uint8_t)count, (uint8_t)(count >> 8), value, 0, 0,
+                             (uint8_t)dst, (uint8_t)(dst >> 8), (uint8_t)((dst >> 16) & 0x0F), 0, 0, 0};
+    for (uint8_t b : job) bus.write8(a++, b);
+    return (int)(a - at);
+}
+}
+
+// $D706: the list is read through the CPU's map, byte by byte
+TEST_CASE(f018b_etrigmapd_reads_list_through_cpu_view) {
+    F018bFixture f;
+    ShiftedView view(&f.sparseBus);
+    f.dma.setCpuBus(&view);
+    f.dma.ioWrite(&f.flatBus, 0xD703, 0x01);             // F018B lists
+    putFillJob(f.sparseBus, 0x18000, {}, 4, 0x5A, 0x3000);   // seen by the CPU at $8000
+    putFillJob(f.sparseBus, 0x08000, {}, 4, 0xEE, 0x3000);   // what a flat read would find
+    f.dma.ioWrite(&f.flatBus, 0xD701, 0x80);
+    f.dma.ioWrite(&f.flatBus, 0xD702, 0x00);
+    f.dma.ioWrite(&f.flatBus, 0xD706, 0x00);
+    for (int i = 0; i < 20 && f.dma.isHaltRequested(); ++i) f.dma.tick(1);
+    ASSERT_EQ((int)f.sparseBus.read8(0x3000), 0x5A);
+    ASSERT_EQ((int)f.sparseBus.read8(0x3003), 0x5A);
+}
+
+// $D707: the list starts at the PC and the CPU continues after it
+TEST_CASE(f018b_inline_job_at_pc) {
+    F018bFixture f;
+    ShiftedView view(&f.sparseBus);
+    uint16_t pc = 0x8003;                                // after STA $D707 at $8000
+    f.dma.setCpuBus(&view);
+    f.dma.setPcHooks([&]() { return pc; }, [&](uint16_t v) { pc = v; });
+    f.dma.ioWrite(&f.flatBus, 0xD703, 0x01);
+    const int len = putFillJob(f.sparseBus, 0x18003, {}, 2, 0x77, 0x3100);
+    f.dma.ioWrite(&f.flatBus, 0xD707, 0x00);
+    ASSERT(f.dma.isHaltRequested());
+    for (int i = 0; i < 20 && f.dma.isHaltRequested(); ++i) f.dma.tick(1);
+    ASSERT_EQ((int)f.sparseBus.read8(0x3100), 0x77);
+    ASSERT_EQ((int)f.sparseBus.read8(0x3101), 0x77);
+    ASSERT_EQ((int)pc, 0x8003 + len);
+}
+
+// Option $10: a FILL records the SID: after the first byte (the job's
+// value), each waits for the next sample (the toggle every 919 clocks) and
+// takes it
+TEST_CASE(f018b_sid_mode_records_samples) {
+    F018bFixture f;
+    uint64_t clocks = 100;                               // toggle 0, as the last seen
+    uint8_t sample = 0x10;
+    f.dma.setClockSource(&clocks);
+    f.dma.setSidSampleHook([&]() { return sample++; });
+    f.dma.ioWrite(&f.flatBus, 0xD703, 0x01);
+    putFillJob(f.sparseBus, 0x1000, {0x10}, 3, 0xAB, 0x3200);
+    f.dma.ioWrite(&f.flatBus, 0xD701, 0x10);
+    f.dma.ioWrite(&f.flatBus, 0xD702, 0x00);
+    f.dma.ioWrite(&f.flatBus, 0xD705, 0x00);
+    uint64_t second = 0;
+    while (f.dma.isHaltRequested() && clocks < 5000) {
+        f.dma.tick(1);
+        ++clocks;
+        if (!second && f.sparseBus.read8(0x3201) == 0x10) second = clocks;
+    }
+    ASSERT(!f.dma.isHaltRequested());
+    ASSERT_EQ((int)f.sparseBus.read8(0x3200), 0xAB);
+    ASSERT_EQ((int)f.sparseBus.read8(0x3201), 0x10);     // sample at the toggle at 919
+    ASSERT_EQ((int)f.sparseBus.read8(0x3202), 0x11);     // and at the next, 1838
+    ASSERT(second >= 919 && second < 930);
+    ASSERT(clocks >= 1838 && clocks < 1850);
+}
+
+// A sample toggle already pending: the VHDL takes no wait (and the fill
+// value stays) until the toggle comes back to the last one seen
+TEST_CASE(f018b_sid_mode_pending_toggle) {
+    F018bFixture f;
+    uint64_t clocks = 1000;                              // toggle 1, last seen 0
+    f.dma.setClockSource(&clocks);
+    f.dma.setSidSampleHook([&]() { return (uint8_t)0x42; });
+    f.dma.ioWrite(&f.flatBus, 0xD703, 0x01);
+    putFillJob(f.sparseBus, 0x1000, {0x10}, 3, 0xAB, 0x3200);
+    f.dma.ioWrite(&f.flatBus, 0xD701, 0x10);
+    f.dma.ioWrite(&f.flatBus, 0xD702, 0x00);
+    f.dma.ioWrite(&f.flatBus, 0xD705, 0x00);
+    for (int i = 0; i < 3; ++i) { f.dma.tick(1); ++clocks; }
+    ASSERT(!f.dma.isHaltRequested());
+    ASSERT_EQ((int)f.sparseBus.read8(0x3202), 0xAB);
+}
+
+// Floppy read ($0F, with FILL): with no drive there is no flux, so each byte
+// after the first waits for the gap counter's 4096-clock timeout and is 0
+TEST_CASE(f018b_floppy_read_without_flux) {
+    F018bFixture f;
+    uint64_t clocks = 10;
+    f.dma.setClockSource(&clocks);
+    f.dma.ioWrite(&f.flatBus, 0xD703, 0x01);
+    putFillJob(f.sparseBus, 0x1000, {0x0F}, 3, 0xCD, 0x3300);
+    f.dma.ioWrite(&f.flatBus, 0xD701, 0x10);
+    f.dma.ioWrite(&f.flatBus, 0xD702, 0x00);
+    f.dma.ioWrite(&f.flatBus, 0xD705, 0x00);
+    while (f.dma.isHaltRequested() && clocks < 20000) { f.dma.tick(1); ++clocks; }
+    ASSERT_EQ((int)f.sparseBus.read8(0x3300), 0xCD);
+    ASSERT_EQ((int)f.sparseBus.read8(0x3301), 0x00);
+    ASSERT_EQ((int)f.sparseBus.read8(0x3302), 0x00);
+    ASSERT(clocks >= 2 * 4096);
+}
+
+// Floppy write ($0D, with COPY): each byte holds the DMA for 2 x byte + 1
+// clocks and nothing reaches the destination
+TEST_CASE(f018b_floppy_write_timing) {
+    F018bFixture f;
+    uint64_t clocks = 0;
+    f.dma.setClockSource(&clocks);
+    f.dma.ioWrite(&f.flatBus, 0xD703, 0x01);
+    f.sparseBus.write8(0x2000, 100);
+    f.sparseBus.write8(0x2001, 50);
+    f.sparseBus.write8(0x3400, 0x99);
+    uint32_t a = 0x1000;
+    for (uint8_t b : {0x0D, 0x00, 0x00, 0x02, 0x00, 0x00, 0x20, 0x00, 0x00, 0x34, 0x00, 0x00, 0x00})
+        f.sparseBus.write8(a++, b);                      // $0D; COPY 2 bytes $2000 -> $3400
+    f.dma.ioWrite(&f.flatBus, 0xD701, 0x10);
+    f.dma.ioWrite(&f.flatBus, 0xD702, 0x00);
+    f.dma.ioWrite(&f.flatBus, 0xD705, 0x00);
+    int ticks = 0;
+    while (f.dma.isHaltRequested() && ticks < 1000) { f.dma.tick(1); ++clocks; ++ticks; }
+    ASSERT(!f.dma.isHaltRequested());
+    ASSERT(ticks >= 201 + 101);
+    ASSERT(ticks < 201 + 101 + 10);
+    ASSERT_EQ((int)f.sparseBus.read8(0x3400), 0x99);
+}

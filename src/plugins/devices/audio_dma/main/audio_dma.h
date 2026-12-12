@@ -35,8 +35,8 @@
  * the top address the channel restarts at the base address (repeat) or
  * stops. Samples are fetched only while the CPU runs at 40 MHz.
  *
- * The mix is sampled at the output rate into a stereo queue, which the SID
- * pair adds to its own output (pullStereo).
+ * The mix (or with AUDEN clear, the CPU's $D6F8-$D6FB) is sampled at the
+ * output rate into a stereo queue, the mixer's PCM inputs (pullStereo).
  */
 class AudioDmaDevice : public IOHandler {
 public:
@@ -85,6 +85,14 @@ public:
     /** The mix now (cpu_pcm_left / right, after the swap). */
     int16_t left() const;
     int16_t right() const;
+    /** $D6F8-$D6FB (sdcardio.vhdl pcm_left / pcm_right, 16-bit little
+     *  endian, left then right): the output while $D711 bit 7 is clear
+     *  (audio_complex.vhdl pcm_selected). reg is 0-3. */
+    uint8_t readPcm(int reg) const { return (uint8_t)((reg < 2 ? m_pcmL : m_pcmR) >> ((reg & 1) * 8)); }
+    void writePcm(int reg, uint8_t val);
+    /** The mixer's PCM inputs now (pcm_selected_left / right). */
+    int16_t pcmSelectedLeft()  const { return m_enable ? left()  : m_pcmL; }
+    int16_t pcmSelectedRight() const { return m_enable ? right() : m_pcmR; }
     /** A channel's sample now (audio_dma_current_value). */
     int16_t channelValue(int ch) const { return m_ch[ch].value; }
     /** Advance the channels by `clocks` 40.5 MHz cycles. */
@@ -139,6 +147,7 @@ private:
     Channel m_ch[4];
     Fetch   m_fetch;
     bool    m_enable = false;            // $D711 bit 7
+    int16_t m_pcmL = 0, m_pcmR = 0;      // $D6F8-$D6FB
     bool    m_disableWrites = true;      // bit 5 (power-on 1)
     bool    m_noMix = false;             // bit 4
     bool    m_pwm = false;               // bit 3

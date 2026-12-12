@@ -411,7 +411,7 @@ int MOS45GS02::step() {
     bool isQuad = false;
     bool is32BitInd = false;
     int negNegPrefixes = 0, nopPrefixes = 0;
-    bool pageCrossed = false;   // an indexed address crossed a page (1/2 MHz penalty)
+    bool pageCrossed = false;   // an indexed address crossed a page (not charged: gs4510.vhdl)
 
     // Reset PC to startPc if observer fails
     if (m_observer) {
@@ -506,23 +506,27 @@ int MOS45GS02::step() {
 
     const uint16_t opPc = (uint16_t)(m_state.pc - 1);   // the opcode byte, after any prefix
 
-    auto getAbs = [&]() { uint16_t l=read8(m_state.pc++); uint16_t h=read8(m_state.pc++); m_state.cycles+=2; return (uint16_t)((h<<8)|l); };
-    auto getZp  = [&]() { uint8_t z=read8(m_state.pc++); m_state.cycles++; return (uint16_t)((m_state.b << 8) | z); };
+    // Each mode leaves its address's high byte in m_regAddrHi (the VHDL's
+    // reg_addr, which a 6502-personality ARR writes to)
+    auto getAbs = [&]() { uint16_t l=read8(m_state.pc++); uint16_t h=read8(m_state.pc++); m_state.cycles+=2; m_regAddrHi = (uint8_t)h; return (uint16_t)((h<<8)|l); };
+    auto getZp  = [&]() { uint8_t z=read8(m_state.pc++); m_state.cycles++; m_regAddrHi = m_state.b; return (uint16_t)((m_state.b << 8) | z); };
     auto indexed = [&](uint16_t base, uint8_t i) {
         uint16_t ea = (uint16_t)(base + i);
         if ((ea ^ base) & 0xFF00) pageCrossed = true;
+        m_regAddrHi = (uint8_t)(ea >> 8);
         return (uint32_t)base + i;
     };
     auto getAbsX = [&]() { return indexed(getAbs(), m_state.x); };
     auto getAbsY = [&]() { return indexed(getAbs(), m_state.y); };
-    auto getZpX  = [&]() { uint8_t z=read8(m_state.pc++); m_state.cycles++; return (uint16_t)((m_state.b << 8) | (uint8_t)(z + m_state.x)); };
-    auto getZpY  = [&]() { uint8_t z=read8(m_state.pc++); m_state.cycles++; return (uint16_t)((m_state.b << 8) | (uint8_t)(z + m_state.y)); };
+    auto getZpX  = [&]() { uint8_t z=read8(m_state.pc++); m_state.cycles++; m_regAddrHi = m_state.b; return (uint16_t)((m_state.b << 8) | (uint8_t)(z + m_state.x)); };
+    auto getZpY  = [&]() { uint8_t z=read8(m_state.pc++); m_state.cycles++; m_regAddrHi = m_state.b; return (uint16_t)((m_state.b << 8) | (uint8_t)(z + m_state.y)); };
 
     auto getIndX = [&]() {
         uint8_t z = read8(m_state.pc++);
         uint16_t ptrAddr = (uint16_t)((m_state.b << 8) | (uint8_t)(z + m_state.x));
         uint16_t ptr = (uint16_t)read8(ptrAddr) | ((uint16_t)read8(ptrAddr + 1) << 8);
         m_state.cycles += 4;
+        m_regAddrHi = (uint8_t)(ptr >> 8);
         return ptr;
     };
 
@@ -1509,43 +1513,31 @@ int MOS45GS02::instructionCycles(uint8_t op, uint16_t opPc, bool quad, bool ind3
     else                                     cyc = tbl[op];
     cyc += negNegs * 2 * tbl[0x42] + nops * tbl[0xEA];
 
-    // Branches (xemu _BRA/_BRA16): a taken 8-bit branch costs 1 more (2 at
-    // 40 MHz), and 1 more again if the target is on another page than the
-    // offset byte; BBR/BBS 1 more when taken; 16-bit ones 1 more when taken.
+    // Taken branches. At 40.5 MHz (xemu _BRA/_BRA16, measured): an 8-bit
+    // one costs 2 more, and 1 more if the target is on another page than
+    // the offset byte; BBR/BBS 1 more (+ the page); 16-bit ones 1 more. At
+    // 1 and 2 MHz (gs4510.vhdl, charge_for_branches_taken): an 8-bit one,
+    // BRA included, 1 more, and 1 more if the target's page differs from
+    // the next instruction's; a 16-bit one (BSR included) 1 more; BBR/BBS
+    // nothing. At 3.5 MHz nothing: the 65CE02 never charges for them.
     const uint8_t p = m_state.p;
     const uint16_t pc = m_state.pc;
-    const int branch8 = m_timing == Timing::Fast ? 2 : 1;
-    auto crossFrom = [&](uint16_t offsetByte) { return ((pc ^ offsetByte) & 0xFF00) ? 1 : 0; };
-    switch (op) {
-        case 0x10: case 0x30: case 0x50: case 0x70: case 0x90: case 0xB0: case 0xD0: case 0xF0: {
-            static const uint8_t flag[4] = { FLAG_N, FLAG_V, FLAG_C, FLAG_Z };
-            bool set = (p & flag[op >> 6]) != 0;
-            if (set == ((op & 0x20) != 0)) cyc += branch8 + crossFrom((uint16_t)(opPc + 1));
-            break;
-        }
-        case 0x80: cyc += crossFrom((uint16_t)(opPc + 1)); break;   // BRA: always taken, in the table
-        case 0x13: case 0x33: case 0x53: case 0x73: case 0x93: case 0xB3: case 0xD3: case 0xF3:
-            if (pc != (uint16_t)(opPc + 3)) cyc += 1;
-            break;
-        default:
-            if ((op & 0x0F) == 0x0F && pc != (uint16_t)(opPc + 3))      // BBR/BBS taken
-                cyc += 1 + crossFrom((uint16_t)(opPc + 2));
-            break;
+    static const uint8_t flag[4] = { FLAG_N, FLAG_V, FLAG_C, FLAG_Z };
+    const bool b8 = (op & 0x1F) == 0x10;
+    const bool b8Taken = op == 0x80 || (b8 && ((p & flag[op >> 6]) != 0) == ((op & 0x20) != 0));
+    const bool b16 = (op & 0x1F) == 0x13;
+    if (m_timing == Timing::Fast) {
+        auto crossFrom = [&](uint16_t offsetByte) { return ((pc ^ offsetByte) & 0xFF00) ? 1 : 0; };
+        if (op == 0x80) cyc += crossFrom((uint16_t)(opPc + 1));   // always taken, in the table
+        else if (b8Taken) cyc += 2 + crossFrom((uint16_t)(opPc + 1));
+        else if (b16) { if (pc != (uint16_t)(opPc + 3)) cyc += 1; }
+        else if ((op & 0x0F) == 0x0F && pc != (uint16_t)(opPc + 3))   // BBR/BBS taken
+            cyc += 1 + crossFrom((uint16_t)(opPc + 2));
+    } else if (m_timing == Timing::Slow) {
+        if (b8Taken) cyc += 1 + (((pc ^ (uint16_t)(opPc + 2)) & 0xFF00) ? 1 : 0);
+        else if (op == 0x63 || (b16 && pc != (uint16_t)(opPc + 3))) cyc += 1;
     }
-
-    // At 1/2 MHz the 6502's penalty for an indexed read that crosses a page
-    // (MEGA65 book, "Instruction Timing": page penalties only below full speed)
-    if (m_timing == Timing::Slow && pageCrossed) {
-        switch (op) {
-            case 0x11: case 0x19: case 0x1D: case 0x31: case 0x39: case 0x3C: case 0x3D:
-            case 0x51: case 0x59: case 0x5D: case 0x71: case 0x79: case 0x7D:
-            case 0xB1: case 0xB9: case 0xBB: case 0xBC: case 0xBD: case 0xBE:
-            case 0xD1: case 0xD9: case 0xDD: case 0xF1: case 0xF9: case 0xFD:
-                cyc += 1;
-                break;
-            default: break;
-        }
-    }
+    (void)pageCrossed;   // the VHDL charges no indexed page crossing
     return cyc;
 }
 
@@ -2384,11 +2376,13 @@ int MOS45GS02::step6502(uint8_t op) {
             break;
         }
     }
+    if (mode != M_IMPL && mode != M_IMM) m_regAddrHi = (uint8_t)(ea >> 8);
+    (void)cross;
 
-    // NMOS cycle counts by mode: reads (+1 on a page crossing), RMW, stores
-    static const int READ[]  = {2, 2, 3, 4, 4, 4, 4, 4, 6, 5};
-    static const int RMW[]   = {2, 2, 5, 6, 6, 6, 7, 7, 8, 8};
-    static const int STORE[] = {2, 2, 3, 4, 4, 4, 5, 5, 6, 6};
+    // Cycles: the opcode's entry in the speed's table (gs4510.vhdl's
+    // cycle_count_lut: Graham's 6502 table at 1 and 2 MHz), no page crossing
+    namespace T = timings45gs02;
+    const int cyc = (m_timing == Timing::Slow ? T::SLOW : m_timing == Timing::C65 ? T::C65 : T::FAST)[op];
     auto setNZ = [&](uint8_t v) { updateNZ(v); };
     auto setC  = [&](bool c) { m_state.p = (uint8_t)((m_state.p & ~FLAG_C) | (c ? FLAG_C : 0)); };
     const bool carry = (m_state.p & FLAG_C) != 0;
@@ -2396,7 +2390,7 @@ int MOS45GS02::step6502(uint8_t op) {
     switch (kind) {
         case K_NOP:
             // No memory read: a non-load instruction skips LoadTarget
-            return READ[mode] + (cross ? 1 : 0);
+            return cyc;
 
         // The RMW ones: is_rmw gates the accumulator half off, so only the
         // shift / increment / decrement happens, with its flags
@@ -2413,19 +2407,19 @@ int MOS45GS02::step6502(uint8_t op) {
             }
             setNZ(r);
             write8(ea, r);
-            return RMW[mode];
+            return cyc;
         }
 
         // SAX: mcStoreA then mcStoreX, and the last one wins: it stores X
         case K_SAX:
             write8(ea, m_state.x);
-            return STORE[mode];
+            return cyc;
 
         case K_LAX: {
             const uint8_t v = mode == M_IMM ? imm : read8(ea);
             m_state.a = m_state.x = v;
             setNZ(v);
-            return READ[mode] + (cross ? 1 : 0);
+            return cyc;
         }
 
         // LAS has no is_load, so the byte it takes is the one read next: the
@@ -2434,7 +2428,7 @@ int MOS45GS02::step6502(uint8_t op) {
             const uint8_t v = read8(m_state.pc);
             m_state.a = v;
             setNZ(v);
-            return READ[mode] + (cross ? 1 : 0);
+            return cyc;
         }
 
         // ANC: AND, then ROL's flags over it (on the operand)
@@ -2443,32 +2437,34 @@ int MOS45GS02::step6502(uint8_t op) {
             const uint8_t r = (uint8_t)((imm << 1) | (carry ? 1 : 0));
             setNZ(r);
             setC(imm & 0x80);
-            return 2;
+            return cyc;
         }
         // ALR: AND, then LSR's flags (on the operand)
         case K_ALR: {
             m_state.a &= imm;
             setNZ((uint8_t)(imm >> 1));
             setC(imm & 1);
-            return 2;
+            return cyc;
         }
-        // ARR: ROR of the operand for its flags; A is untouched. (The VHDL
-        // also writes the result to reg_addr, whose high byte is left over
-        // from an earlier instruction: not emulated.)
+        // ARR: ROR of the operand; A is untouched. Its microcode is ROR's
+        // (mcDelayedWrite), so the result goes to reg_addr: the operand in
+        // the low byte, the high byte left by an earlier instruction
         case K_ARR: {
-            setNZ((uint8_t)((imm >> 1) | (carry ? 0x80 : 0)));
+            const uint8_t r = (uint8_t)((imm >> 1) | (carry ? 0x80 : 0));
+            setNZ(r);
             setC(imm & 1);
-            return 2;
+            write8((uint16_t)((m_regAddrHi << 8) | imm), r);
+            return cyc;
         }
         // AXS: only its AND
         case K_AXS:
             m_state.a &= imm;
             setNZ(m_state.a);
-            return 2;
+            return cyc;
         case K_SBC:
             doSbc8(imm);
-            return 2;
+            return cyc;
         default:
-            return 2;
+            return cyc;
     }
 }

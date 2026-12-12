@@ -152,6 +152,13 @@ bool AudioDmaDevice::ioWrite(IBus* bus, uint32_t addr, uint8_t val) {
     return claimed;
 }
 
+void AudioDmaDevice::writePcm(int reg, uint8_t val) {
+    if (m_clockSrc) sync();                 // the old value up to now
+    int16_t& v = reg < 2 ? m_pcmL : m_pcmR;
+    const int sh = (reg & 1) * 8;
+    v = (int16_t)(((uint16_t)v & ~(0xFF << sh)) | (val << sh));
+}
+
 bool AudioDmaDevice::writeReg(IBus* bus, uint32_t off, uint8_t val) {
     if (!m_bus) m_bus = bus;
     settle();
@@ -337,8 +344,8 @@ void AudioDmaDevice::advance(uint64_t clocks) {
         while (m_sampleClock <= 0) {
             m_sampleClock += m_clocksPerSample;
             const size_t cap = (size_t)m_sampleRate * 2 * 2;
-            m_out.push(0.0f, cap);
-            m_out.push(0.0f, cap);
+            m_out.push(m_enable ? 0.0f : m_pcmL / 32768.0f, cap);
+            m_out.push(m_enable ? 0.0f : m_pcmR / 32768.0f, cap);
         }
         return;
     }
@@ -371,7 +378,7 @@ void AudioDmaDevice::advance(uint64_t clocks) {
         m_sampleClock -= (double)step;
         if (m_sampleClock <= 0) {
             m_sampleClock += m_clocksPerSample;
-            float l = 0, r = 0;
+            float l = m_pcmL / 32768.0f, r = m_pcmR / 32768.0f;
             if (m_enable) { l = left() / 32768.0f; r = right() / 32768.0f; }
             const size_t cap = (size_t)m_sampleRate * 2 * 2;   // 2 s of stereo
             m_out.push(l, cap);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include "libdevices/main/io_handler.h"
 #include "libdevices/main/iaudio_output.h"
 #include "libdevices/main/iaudio_inspect.h"
@@ -34,9 +35,21 @@ public:
     void setPan(float sid1Right, float sid2Right);
     /** Both SIDs' tick batching (SID6581::setTickBatch). */
     void setTickBatch(uint32_t cycles) { m_sid1.setTickBatch(cycles); m_sid2.setTickBatch(cycles); }
+    /** The first SID's ($D400, the MEGA65's right SID) output as the top 8
+     *  bits of an 18-bit sample (gs4510.vhdl sid_audio(17 downto 10)). */
+    /** SID n's (0: $D400, 1: $D420) output now, -1..1. */
+    float sidOutput(int n) { return n ? m_sid2.currentOutput() : m_sid1.currentOutput(); }
+    uint8_t rightSidByte() {
+        const float v = m_sid1.currentOutput() * 128.0f;
+        return (uint8_t)(int8_t)(v >= 127.0f ? 127 : v <= -128.0f ? -128 : (int)std::lround(v));
+    }
     /** Stereo frames (L, R, -1..1) to add to the output: pull(buffer, frames)
      *  returns how many it gave. */
     void setPcmSource(std::function<int(float*, int)> pull) { m_pcm = std::move(pull); }
+    /** A mixer in place of the pan weights: mix(sid1, sid2, pcmL, pcmR,
+     *  out) gives out[0] / out[1] (L, R) from one frame of each source. */
+    using Mixer = std::function<void(float, float, float, float, float*)>;
+    void setMixer(Mixer mix) { m_mix = std::move(mix); }
 
     // IOHandler
     const char* name()     const override { return m_name.c_str(); }
@@ -76,6 +89,7 @@ private:
 
     SID6581 m_sid1;
     SID6581 m_sid2;
+    Mixer m_mix;
     std::function<int(float*, int)> m_pcm;
 
     // Pan weights: sid1Left + sid1Right = 1.0, sid2Left + sid2Right = 1.0
