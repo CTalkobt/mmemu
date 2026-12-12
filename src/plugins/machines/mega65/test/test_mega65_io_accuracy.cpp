@@ -17,6 +17,7 @@
 #include "timings_45gs02.h"
 #include "plugins/devices/vic4/main/vic4.h"
 #include "plugins/devices/mega65_math/main/mega65_math.h"
+#include "plugins/devices/opl2/main/opl2.h"
 #include "plugins/devices/map_mmu/main/map_mmu.h"
 #include "libmem/main/sparse_memory_bus.h"
 #include "libdebug/main/execution_observer.h"
@@ -806,6 +807,70 @@ TEST_CASE(mega65_slow_interrupts) {
     // 200 interrupts: 1400 phi cycles more, less the 1400 40.5 MHz clocks
     // they take without SLIEN (~34 phi)
     ASSERT(slow - fast >= 1362 && slow - fast <= 1370);
+}
+
+// The VDC simulation answers at $D600 only with $D710 bit 2 set, in the
+// MEGA65 (or Ethernet) I/O personality, outside the hypervisor
+TEST_CASE(mega65_vdc_sim_conditions) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    if (cpu->isHypervisor()) cpu->exitHypervisor();
+    m.wr(0xD02F, 0x47); m.wr(0xD02F, 0x53);         // MEGA65 I/O
+    auto vdcReady = [&]() {
+        m.wr(0xD600, 0x12);
+        m.wr(0xD601, 0x77);                         // a VDC register or not
+        return m.rd(0xD600) == 0x80;                // (the I/O RAM behind would read $12)
+    };
+    m.wr(0xD710, 0x3B);                             // VDCSEN off
+    ASSERT(!vdcReady());
+    m.wr(0xD710, 0x3F);                             // on
+    ASSERT(vdcReady());
+    // write a byte through the port: it lands at $40000 + map(0)
+    m.wr(0xD600, 0x12); m.wr(0xD601, 0x00);
+    m.wr(0xD600, 0x13); m.wr(0xD601, 0x00);
+    m.wr(0xD600, 0x1F); m.wr(0xD601, 0x5A);
+    ASSERT_EQ((int)m.phys()->read8(0x40000), 0x5A);
+    m.wr(0xD02F, 0x00);                             // C64 I/O: gone
+    m.wr(0xD600, 0x12); m.wr(0xD601, 0x00);
+    m.wr(0xD600, 0x13); m.wr(0xD601, 0x00);
+    m.wr(0xD600, 0x1F); m.wr(0xD601, 0x11);
+    ASSERT_EQ((int)m.phys()->read8(0x40000), 0x5A);
+    m.wr(0xD02F, 0x47); m.wr(0xD02F, 0x53);
+    cpu->enterHypervisor(0x8000);                   // the hypervisor: gone
+    m.wr(0xD600, 0x1F); m.wr(0xD601, 0x22);
+    ASSERT_EQ((int)m.phys()->read8(0x40000), 0x5A);
+}
+
+// The OPL2 (slow_devices.vhdl): $7FEFFFF enables the SFX registers at
+// $DF40/$DF50; $FE000xx reaches it directly; its channel_b is mixer
+// source 15
+TEST_CASE(mega65_opl2_access_and_mix) {
+    M65 m;
+    auto* opl = dynamic_cast<Opl2*>(m.d->ioRegistry->findHandler("OPL2"));
+    ASSERT(opl != nullptr);
+    m.wr(0xDF40, 0x20);                             // SFX off: not the OPL's
+    ASSERT(!opl->sfxEmulation());
+    m.phys()->write8(0x7FEFFFF, 1);
+    ASSERT_EQ(m.phys()->read8(0x7FEFFFF) & 1, 1);
+    const uint8_t voice[][2] = {
+        {0x20, 0x01}, {0x40, 0x3F}, {0x23, 0x21}, {0x43, 0x00},
+        {0x63, 0xF0}, {0x83, 0x0F}, {0xA0, 0x44}, {0xB0, 0x32}};
+    for (auto& r : voice) { m.wr(0xDF40, r[0]); m.wr(0xDF50, r[1]); }
+    ASSERT_EQ((int)opl->reg(0xB0), 0x32);
+    m.phys()->write8(0xFE000B8, 0x20);              // channel 8 directly
+    ASSERT_EQ((int)opl->reg(0xB8), 0x20);
+    for (int i = 0; i < 20000; i++) m.d->schedulerStep(*m.d);
+    ASSERT_EQ((int)m.rd(0xDF60), 0x01);
+    ASSERT_EQ((int)m.phys()->read8(0xFE00001), 0xFF);
+    // the mixer's read-back of source 15 follows channel_b
+    m.wr(0xD6F4, 15);
+    bool sounding = false;
+    for (int i = 0; i < 200 && !sounding; i++) {
+        for (int k = 0; k < 50; k++) m.d->schedulerStep(*m.d);
+        const int16_t v = (int16_t)(m.rd(0xD6FC) | (m.rd(0xD6FD) << 8));
+        sounding = v != 0 && v == opl->channelB();
+    }
+    ASSERT(sounding);
 }
 
 // The audio DMA's IRQ is the CPU's irq_internal: taken when I is clear,

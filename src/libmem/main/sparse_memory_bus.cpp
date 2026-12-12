@@ -43,8 +43,22 @@ uint8_t* SparseMemoryBus::allocatePage(uint32_t pageAddr) {
     return page;
 }
 
+void SparseMemoryBus::addIoWindow(IoWindow w) {
+    if (m_io.empty() || w.base < m_ioLo) m_ioLo = w.base;
+    if (m_io.empty() || w.base + w.size - 1 > m_ioHi) m_ioHi = w.base + w.size - 1;
+    m_io.push_back(std::move(w));
+    layoutChanged();
+}
+
 uint8_t SparseMemoryBus::read8(uint32_t addr) {
     addr &= m_addrMask;
+    if (const IoWindow* w = ioWindow(addr)) {
+        uint8_t v = 0;
+        if (w->read && w->read(addr, &v)) {
+            if (m_observer) m_observer->onMemoryRead(this, addr, v);
+            return v;
+        }
+    }
 
     if (m_observer) {
         uint8_t val = peek8(addr);
@@ -65,6 +79,10 @@ uint8_t SparseMemoryBus::read8Raw(uint32_t addr) {
 
 uint8_t SparseMemoryBus::peek8(uint32_t addr) {
     addr &= m_addrMask;
+    if (const IoWindow* w = ioWindow(addr)) {
+        uint8_t v = 0;
+        if (w->peek && w->peek(addr, &v)) return v;
+    }
     return peek8Raw(addr);
 }
 
@@ -89,6 +107,8 @@ uint8_t SparseMemoryBus::peek8Raw(uint32_t addr) {
 
 void SparseMemoryBus::write8(uint32_t addr, uint8_t val) {
     addr &= m_addrMask;
+    if (const IoWindow* w = ioWindow(addr))
+        if (w->write && w->write(addr, val)) return;
     if (addr >= m_wpLo && addr <= m_wpHi && m_wpActive && m_wpActive()) return;
     uint8_t before = peek8Raw(addr);
 
@@ -186,6 +206,7 @@ void SparseMemoryBus::addRegion(uint32_t base, uint32_t size, const uint8_t* dat
 
 const uint8_t* SparseMemoryBus::directPage(uint32_t addr) const {
     const uint32_t lo = (addr & m_addrMask) & ~0xFFu, hi = lo + 0xFF;
+    if (hi >= m_ioLo && lo <= m_ioHi) return nullptr;    // (a device there)
     // the first region that overlaps the page serves its bytes only if it
     // holds all of them (regions take priority, in order, byte by byte)
     for (const auto& r : m_regions) {

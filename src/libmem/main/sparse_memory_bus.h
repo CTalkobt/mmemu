@@ -74,6 +74,19 @@ public:
         m_wpLo = lo; m_wpHi = hi; m_wpActive = std::move(active);
     }
 
+    /**
+     * A device at [base, base + size): reads, writes and peeks there go to
+     * the callbacks first, and to memory when they return false (the
+     * MEGA65's slow devices, e.g. the OPL2 at $FE000xx).
+     */
+    struct IoWindow {
+        uint32_t base, size;
+        std::function<bool(uint32_t, uint8_t*)> read;
+        std::function<bool(uint32_t, uint8_t)>  write;
+        std::function<bool(uint32_t, uint8_t*)> peek;
+    };
+    void addIoWindow(IoWindow w);
+
 private:
     std::string m_name;
     BusConfig   m_config;
@@ -83,6 +96,14 @@ private:
     void layoutChanged() { if (m_layoutListener) m_layoutListener(); }
 
     uint32_t    m_wpLo = 1, m_wpHi = 0;  // write-protected range (empty)
+    std::vector<IoWindow> m_io;
+    uint32_t    m_ioLo = 1, m_ioHi = 0;  // the span of the I/O windows (empty)
+    const IoWindow* ioWindow(uint32_t addr) const {
+        if (addr < m_ioLo || addr > m_ioHi) return nullptr;
+        for (const auto& w : m_io)
+            if (addr - w.base < w.size) return &w;
+        return nullptr;
+    }
     std::function<bool()> m_wpActive;
 
     std::unordered_map<uint32_t, uint8_t*> m_pages;  // pageAddr -> page data

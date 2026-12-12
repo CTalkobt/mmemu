@@ -7,6 +7,20 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: OPL2 FM, the VDC simulation, `$D02F` knocks
+
+- OPL2 FM synthesiser: a new `opl2` device plugin, ported from mega65-core's Verilog (`opl2.v` and its operator modules). It plays through the cross-bar mixer as source 15.
+  - 18 operators, 9 channels, rhythm mode, and the log-sine and exponent ROMs taken from the Verilog's tables.
+  - The operator pipeline is modelled at the clock each of its registers changes, a sample every 814 clocks at 40.5 MHz.
+  - Access as slow_devices.vhdl decodes it: `$7FEFFFF` (SFX emulation, the sample clocks), `$DF40`/`$DF50`/`$DF60` (with SFX emulation on) and `$FE000xx` (direct).
+- `SparseMemoryBus::addIoWindow`: devices at 28-bit physical addresses, used for the OPL2's slow-device addresses.
+- VDC simulation (`$D710` bit 2, gs4510.vhdl): the C128 VDC's `$D600`/`$D601` register port.
+  - It writes, and block-copies, into a 640 x 200 bitmap at `$40000` in the VIC's cell order.
+  - It applies only outside the hypervisor, in the MEGA65 or Ethernet I/O personality.
+  - Register `$1F` reads at the copy source, with no increment, as the VHDL's read path does.
+- `$D02F` follows viciv.vhdl: every write returns to C64 I/O unless it completes a knock with the write before it. A knock can therefore start on any write. The hypervisor's writes count too.
+- The I/O registry keeps handlers at the same base address in the order they were registered (stable sort), so a handler can take precedence over the I/O stub at `$D600`.
+
 ### MEGA65: floppy write flux, `$D6A0`, and the DMAs' chip-RAM waits
 
 - `$D6A0` (sdcardio.vhdl) drives the floppy drive's lines. The SD card

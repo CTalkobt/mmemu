@@ -37,7 +37,7 @@ public:
         m_personalityCallback = cb;
     }
 
-    // Hypervisor guard: KEY writes are ignored while in hypervisor mode
+    // (Kept for callers; viciv.vhdl lets the hypervisor's KEY writes through)
     void setHypervisorCheck(std::function<bool()> fn) { m_isHypervisor = fn; }
 
     IopersonalityMode getCurrentPersonality() const { return m_currentPersonality; }
@@ -46,10 +46,7 @@ public:
     void setPersonality(IopersonalityMode mode);
 
 private:
-    enum class KeyState { WAITING_FIRST, WAITING_SECOND };
 
-    KeyState m_state;
-    uint8_t m_firstByte;
     uint8_t m_lastWritten;
     IopersonalityMode m_currentPersonality;
     std::function<void(IopersonalityMode)> m_personalityCallback;
