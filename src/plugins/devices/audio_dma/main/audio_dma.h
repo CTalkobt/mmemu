@@ -118,7 +118,12 @@ private:
         uint8_t  irqOffset = 0;
     };
     // The background fetch in flight (pending_dma_target)
-    struct Fetch { bool active = false; int ch = 0; bool msb = false; uint32_t addr = 0; };
+    struct Fetch { bool active = false; int ch = 0; bool msb = false; uint32_t addr = 0; uint64_t doneAt = 0; };
+    /** A fetch's clocks (gs4510.vhdl): pending_dma_busy, target and address
+     *  set; the address on the shadow RAM; the byte taken. The next starts
+     *  the clock after. (The VHDL waits longer while the CPU itself reads
+     *  chip RAM: not modelled.) */
+    static constexpr uint64_t FETCH_CLOCKS = 3;
 
     void     dueSample(int ch);
     void     schedule();
@@ -142,6 +147,7 @@ private:
     const uint64_t* m_clockSrc = nullptr;
     uint64_t    m_nextEvent = 0;
     uint64_t    m_lastClock = 0;
+    uint64_t    m_clk = 0;          // the clocks advance() has run
     bool        m_clockSeen = false;
 
     Channel m_ch[4];

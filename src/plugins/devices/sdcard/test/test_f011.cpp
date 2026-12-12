@@ -249,3 +249,133 @@ TEST_CASE(bank_ctrl_port_hidden_when_block0_mapped) {
     ASSERT(!bc.ioWrite(nullptr, 0x0001, 0x00));
     ASSERT(bc.ioRead(nullptr, 0x0002, &v) == false);
 }
+
+namespace {
+// Decode one turn of the drive's flux: the cells between edges, then MFM
+// bytes after each $A1 sync run; returns the sectors' (header, data) found
+struct FluxSector { uint8_t track, side, sector; std::vector<uint8_t> data; bool crcOk; };
+std::vector<FluxSector> decodeTurn(F011Fdc& f, uint64_t start) {
+    std::vector<uint8_t> cells;
+    uint64_t now = start, at;
+    uint16_t gap;
+    while (now < start + (uint64_t)F011Fdc::FLUX_CELLS * F011Fdc::FLUX_CELL_CLOCKS) {
+        if (!f.nextFlux(now, at, gap)) break;
+        const int n = (gap + 1) / (int)F011Fdc::FLUX_CELL_CLOCKS;
+        for (int i = 1; i < n; i++) cells.push_back(0);
+        cells.push_back(1);
+        now = at;
+    }
+    auto crc16 = [](uint16_t crc, uint8_t b) {
+        crc ^= (uint16_t)(b << 8);
+        for (int i = 0; i < 8; i++) crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+        return crc;
+    };
+    std::vector<FluxSector> out;
+    auto byteAt = [&](size_t p) { uint8_t b = 0; for (int i = 0; i < 8; i++) b = (uint8_t)(b << 1 | cells[p + 2 * i + 1]); return b; };
+    size_t p = 0;
+    FluxSector cur{};
+    bool haveHeader = false;
+    while (p + 16 * 3 + 16 * 520 < cells.size() || (p + 64 < cells.size())) {
+        uint16_t w = 0;
+        for (int i = 0; i < 16; i++) w = (uint16_t)(w << 1 | cells[p + i]);
+        if (w != 0x4489) { ++p; continue; }
+        while (p + 16 <= cells.size()) {         // past the run of syncs
+            uint16_t x = 0;
+            for (int i = 0; i < 16; i++) x = (uint16_t)(x << 1 | cells[p + i]);
+            if (x != 0x4489) break;
+            p += 16;
+        }
+        if (p + 16 * 520 > cells.size()) break;
+        uint16_t crc = 0xFFFF;
+        for (int i = 0; i < 3; i++) crc = crc16(crc, 0xA1);
+        const uint8_t mark = byteAt(p);
+        if (mark == 0xFE) {
+            uint8_t h[6];
+            for (int i = 0; i < 6; i++) h[i] = byteAt(p + 16 * (1 + i));
+            crc = crc16(crc, 0xFE);
+            for (int i = 0; i < 4; i++) crc = crc16(crc, h[i]);
+            cur = FluxSector{h[0], h[1], h[2], {}, crc == (uint16_t)(h[4] << 8 | h[5])};
+            haveHeader = true;
+            p += 16 * 7;
+        } else if (mark == 0xFB && haveHeader) {
+            crc = crc16(crc, 0xFB);
+            for (int i = 0; i < 512; i++) { cur.data.push_back(byteAt(p + 16 * (1 + i))); crc = crc16(crc, cur.data.back()); }
+            const uint16_t c = (uint16_t)(byteAt(p + 16 * 513) << 8 | byteAt(p + 16 * 514));
+            cur.crcOk = cur.crcOk && crc == c;
+            out.push_back(cur);
+            haveHeader = false;
+            p += 16 * 515;
+        } else {
+            ++p;
+        }
+    }
+    return out;
+}
+}
+
+// The drive's read line: with the motor on, the track under the head turns
+// as MFM (C65 / 1581: 10 sectors of 512 bytes, CRCs), every edge 2, 3 or 4
+// cells (81 clocks) after the last
+TEST_CASE(f011_flux_track_decodes) {
+    std::string path = makeD81("flux");
+    F011Fdc fdc(nullptr);
+    ASSERT(fdc.mountDisk(8, path));
+    uint64_t at;
+    uint16_t gap;
+    ASSERT(!fdc.nextFlux(0, at, gap));                     // motor off: no flux
+    wr(fdc, 0xD080, 0x28);                                 // motor, side (head) 1, drive 0
+    for (int i = 0; i < 5; i++) wr(fdc, 0xD081, 0x18);     // step in to track 5
+    ASSERT(fdc.nextFlux(12345, at, gap));
+    ASSERT(at > 12345);
+    ASSERT(gap == 161 || gap == 242 || gap == 323);
+    auto secs = decodeTurn(fdc, 1000);
+    ASSERT_EQ((int)secs.size(), 10);
+    for (const auto& s : secs) {
+        ASSERT(s.crcOk);
+        ASSERT_EQ((int)s.track, 5);
+        ASSERT_EQ((int)s.side, 1);
+        ASSERT_EQ((int)s.data[0], 5);                       // the image's own tag
+        ASSERT_EQ((int)s.data[1], 1);
+        ASSERT_EQ((int)s.data[2], (int)s.sector);
+        ASSERT_EQ((int)s.data[511], 0xA5);
+    }
+    wr(fdc, 0xD080, 0x00);                                 // motor off
+    ASSERT(!fdc.nextFlux(0, at, gap));
+    unlink(path.c_str());
+}
+
+#include "plugins/devices/f018b_dma/main/f018b_dma.h"
+
+// A floppy-read DMA ($0F, FILL) from the drive: after the first byte each
+// takes the next edge's gap / 2 (floppy_last_gap(8 downto 1)): 80, 121 or 161
+TEST_CASE(f011_flux_dma_reads_gaps) {
+    std::string path = makeD81("fluxdma");
+    F011Fdc fdc(nullptr);
+    ASSERT(fdc.mountDisk(8, path));
+    wr(fdc, 0xD080, 0x20);                                 // motor on, head 0
+    SparseMemoryBus bus("dma", 28);
+    F018bDmaDevice dma;
+    dma.setDmaBus(&bus);
+    uint64_t clocks = 777;
+    dma.setClockSource(&clocks);
+    dma.setFloppyFlux([&](uint64_t now, uint64_t& at, uint16_t& gap) { return fdc.nextFlux(now, at, gap); });
+    uint32_t a = 0x1000;
+    for (uint8_t b : {0x0F, 0x00, 0x03, 0x40, 0x00, 0x77, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00})
+        bus.write8(a++, b);                                // $0F; FILL 64 bytes of $77 at $4000
+    dma.ioWrite(nullptr, 0xD703, 0x01);
+    dma.ioWrite(nullptr, 0xD701, 0x10);
+    dma.ioWrite(nullptr, 0xD702, 0x00);
+    dma.ioWrite(nullptr, 0xD705, 0x00);
+    while (dma.isHaltRequested() && clocks < 100000) { dma.tick(1); ++clocks; }
+    ASSERT(!dma.isHaltRequested());
+    ASSERT_EQ((int)bus.read8(0x4000), 0x77);
+    int counts[3] = {};
+    for (int i = 1; i < 64; i++) {
+        const int v = bus.read8(0x4000 + i);
+        ASSERT(v == 80 || v == 121 || v == 161);
+        counts[v == 80 ? 0 : v == 121 ? 1 : 2]++;
+    }
+    ASSERT(counts[0] > 0);                                 // gap 4a's $4E: 2, 3 and 4 cells
+    ASSERT(clocks > 777 + 63 * 162 && clocks < 777 + 63 * 324 + 400);
+    unlink(path.c_str());
+}

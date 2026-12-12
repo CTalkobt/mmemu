@@ -308,6 +308,51 @@ void SidEnvelope::clock() {
     }
 }
 
+namespace {
+// The rate counter's 15-bit LFSR runs through all 32767 non-zero states:
+// each state's position in that sequence, and the state at each position
+struct LfsrTable {
+    uint16_t pos[0x8000];
+    uint16_t state[32767];
+    LfsrTable() {
+        uint16_t l = 0x7FFF;
+        for (int i = 0; i < 32767; i++) {
+            pos[l] = (uint16_t)i;
+            state[i] = l;
+            const unsigned feedback = ((l << 14) ^ (l << 13)) & 0x4000;
+            l = (uint16_t)((l >> 1) | feedback);
+        }
+        pos[0] = 0;
+    }
+};
+const LfsrTable& lfsrTable() { static const LfsrTable t; return t; }
+} // namespace
+
+void SidEnvelope::skip(uint64_t n) {
+    const LfsrTable& t = lfsrTable();
+    m_env3 = 0;
+    while (n > 0) {
+        if (m_resetLfsr) {                       // clock(): the reset, then a step
+            m_resetLfsr = false;
+            m_lfsr = 0x7FFF;
+            if (m_lfsr != m_rate) {
+                const unsigned feedback = ((m_lfsr << 14) ^ (m_lfsr << 13)) & 0x4000;
+                m_lfsr = (uint16_t)((m_lfsr >> 1) | feedback);
+            } else {
+                m_resetLfsr = true;
+            }
+            --n;
+            continue;
+        }
+        if (m_lfsr == m_rate) { m_resetLfsr = true; --n; continue; }
+        // steps until the LFSR reaches the rate
+        const uint64_t d = ((uint64_t)t.pos[m_rate] + 32767 - t.pos[m_lfsr]) % 32767;
+        const uint64_t k = n < d ? n : d;
+        m_lfsr = t.state[(t.pos[m_lfsr] + k) % 32767];
+        n -= k;
+    }
+}
+
 // The state switches go through a pipeline (die analysis): attack enables the
 // decay rate for a cycle first; release from attack takes a cycle longer.
 void SidEnvelope::stateChange() {

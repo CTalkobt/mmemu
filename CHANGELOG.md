@@ -7,6 +7,52 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: four SIDs, floppy flux, flat-jump quirks, fetch and divider timing, slow interrupts
+
+- Four SIDs (multisid.vhdl, iomapper.vhdl):
+  - `$D400` (right), `$D420` (back), `$D440` (left) and `$D460` (front),
+    repeated at `$D480`-`$D4FF`. In C64 I/O, `$D500`-`$D5FF` repeat them
+    with the halves swapped.
+  - `$D63C` bits 0-3 choose each SID's 6581/8580 filter.
+  - With bit 4 set, each SID's pans are at +`$1D` (left) and +`$1E`
+    (right). They reset to full right for `$D400`/`$D420` and full left
+    for `$D440`/`$D460`.
+  - The mixer's left and right SID sources are the sum of all four, each
+    by its pan.
+- A silent SID costs almost nothing: while every voice is released and
+  silent and the filter has settled, the SID skips its oscillators and its
+  envelopes' LFSRs jump ahead exactly. Four SIDs now run faster than two
+  did before.
+- Floppy flux: the disk in the F011's drive (a host D81 or the SD card's
+  image) spins under the head while the motor is on (`$D080` bit 5).
+  - The track is laid out in MFM as a 1581 formats it: gaps, sync marks,
+    ID and data fields with their CRCs. One turn is 100000 cells of 81
+    clocks (300 rpm at 40.5 MHz).
+  - The DMA's floppy-read FILL (`$0E`/`$0F`) waits for each flux edge and
+    writes the gap counter's top 8 bits. A real MEGA65 sees flux only from
+    a physical drive: this is mmsim's choice.
+  - Written flux (`$0D`) still goes nowhere.
+- Flat 32-bit jumps (gs4510.vhdl Flat32 states):
+  - `JSR ($nnnn,X)` enters the dereference a read late. The address's low
+    byte is the byte after the instruction, and the other three bytes come
+    from `$nnnn` + 4X.
+  - The far RTS reads its four bytes from SP + 1 as one 16-bit address,
+    running past the stack page with E set. SP wraps in the page, and SPH
+    carries only with E clear.
+- An audio DMA fetch takes 3 clocks (pending_dma_busy, the address, the
+  byte), one channel after another. `$D711` bit 6 shows one in flight.
+- The divider's busy time counts from the store's last cycle, where the
+  write is, not from the start of the instruction. The CPU tells the
+  divider which cycle of the instruction it is on.
+- `$D710` (the CPU's control) resets to `$3B` and reads 0 in bits 6-7:
+  - bit 0 (BADLEN): badlines stall the CPU;
+  - bits 4-5 (BADEXTRA): a badline costs 40 + this many cycles, 43 at
+    reset (mmsim charged 40);
+  - bit 3 (BRCOST): taken branches cost extra at 1 and 2 MHz;
+  - bit 1 (SLIEN): below full speed an IRQ or NMI is charged 7 cycles,
+    and a BRK 7 more than its own. Without it an interrupt takes only its
+    few 40.5 MHz clocks.
+
 ### MEGA65: DMA job options, the audio mixer, the CPU's PCM and 1-3.5 MHz timing, from the VHDL
 
 - The DMA (gs4510.vhdl) now has its floppy and SID job options:

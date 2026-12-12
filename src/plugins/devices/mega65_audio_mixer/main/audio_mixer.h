@@ -57,9 +57,9 @@ public:
 
     /** Mix SOURCES samples into OUTPUTS (all of them, or the first `count`). */
     void mix(const int16_t* src, int16_t* out, int count = OUTPUTS) const;
-    /** One frame for the SID pair: SIDs (-1..1) at $D400 / $D420, the PCM
-     *  L/R; out[0] / out[1] are outputs 0 and 1. */
-    void mixFrame(float sid1, float sid2, float pcmL, float pcmR, float* out) const;
+    /** One frame: the left and right SID sums (sources 0 and 1, -1..1) and
+     *  the PCM L/R; out[0] / out[1] are outputs 0 and 1. */
+    void mixFrame(float sidL, float sidR, float pcmL, float pcmR, float* out) const;
 
     /** multiply_by_volume_coefficient. */
     static int16_t scale(int16_t v, uint16_t coef);

@@ -55,6 +55,14 @@ public:
     /** The machine's count of CPU cycles: the cycle counters follow it when
      *  read, and the device needs no tick. */
     void setCycleSource(const uint64_t* cycles) { m_cycleSrc = cycles; m_cycleSeen = cycles ? *cycles : 0; }
+    /** $D710, the CPU's control (gs4510.vhdl): bit 0 BADLEN (badlines stall
+     *  the CPU), 1 SLIEN (7-cycle interrupts below full speed), 2 VDCSEN,
+     *  3 BRCOST (taken branches cost at 1/2 MHz), 4-5 BADEXTRA (a badline is
+     *  40 + this). Reset $3B; reads 0 in bits 6-7. */
+    static constexpr uint8_t CPU_CONTROL_RESET = 0x3B;
+    uint8_t cpuControl() const { return m_regs[0x10]; }
+    /** Called with $D710's value on each write and at reset. */
+    void setCpuControlHook(std::function<void(uint8_t)> fn) { m_cpuControlHook = std::move(fn); }
     /** $D70F bit 7: a divide is in progress. */
     bool divBusy();
 
@@ -82,6 +90,7 @@ private:
     uint32_t m_phiCounter;      // Total PHI cycles ($D7F2-$D7F5)
     uint32_t m_frameCounter;    // Frame cycle counter ($D7F6-$D7F9)
     std::function<uint64_t()> m_now;
+    std::function<void(uint8_t)> m_cpuControlHook;
     const uint64_t* m_cycleSrc = nullptr;
     uint64_t m_cycleSeen = 0;   // *m_cycleSrc as the counters last took it
     bool     m_divRunning = false;

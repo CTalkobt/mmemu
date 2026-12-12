@@ -89,11 +89,11 @@ TEST_CASE(m65mix_pcm_registers_and_readback) {
     ASSERT(buf[1] < -0.49f && buf[1] > -0.51f);
 }
 
-// The SID pair's frame: the two SIDs are the right SIDs (source 1)
+// A frame: the right SID sum is source 1
 TEST_CASE(m65mix_frame_routes_sids_right) {
     Mega65AudioMixer m;
     float out[2];
-    m.mixFrame(0.5f, 0.0f, 0.0f, 0.0f, out);
+    m.mixFrame(0.0f, 0.5f, 0.0f, 0.0f, out);
     ASSERT(out[1] > out[0] * 2.9f && out[1] < out[0] * 3.0f);   // $BEBE vs $4040
     ASSERT(out[1] > 0.37f && out[1] < 0.375f);
 }

@@ -148,6 +148,54 @@ TEST_CASE(sid_pair_inspect_two_chips) {
     ASSERT(!insp->voiceInfo(2, 0, vi));
 }
 
+// The MEGA65's four SIDs (iomapper.vhdl): $D400 $D420 $D440 $D460, repeated
+// at $D480-$D4FF and, in C64 I/O, at $D500-$D5FF in the order 3, 4, 1, 2
+TEST_CASE(sid_quad_decode) {
+    SidPair p;
+    p.setQuad(true);
+    bool c64 = true;
+    p.setC64Io([&]() { return c64; });
+    IAudioInspect* insp = &p;
+    ASSERT(insp->chipCount() == 4);
+    IAudioInspect::VoiceInfo vi;
+    p.ioWrite(nullptr, 0xD440 + SID6581::V1_FREQ_LO, 0x11);          // SID3
+    p.ioWrite(nullptr, 0xD4E0 + SID6581::V1_FREQ_LO, 0x22);          // repeat of SID4
+    p.ioWrite(nullptr, 0xD540 + SID6581::V1_FREQ_LO, 0x33);          // $D5xx: SID1
+    ASSERT(insp->voiceInfo(2, 0, vi) && vi.freq == 0x11);
+    ASSERT(insp->voiceInfo(3, 0, vi) && vi.freq == 0x22);
+    ASSERT(insp->voiceInfo(0, 0, vi) && vi.freq == 0x33);
+    p.ioWrite(nullptr, 0xD500 + SID6581::V1_FREQ_LO, 0x44);          // $D5xx: SID3
+    ASSERT(insp->voiceInfo(2, 0, vi) && vi.freq == 0x44);
+    c64 = false;                                                     // not in C65 / MEGA65 I/O
+    ASSERT(!p.ioWrite(nullptr, 0xD500 + SID6581::V1_FREQ_LO, 0x55));
+}
+
+// $D63C bit 4 maps the pan registers (+$1D left, +$1E right); they reset to
+// $00/$FF for the right SIDs and $FF/$00 for the left ones
+TEST_CASE(sid_quad_pans) {
+    SidPair p;
+    p.setQuad(true);
+    uint8_t v = 0;
+    ASSERT(p.panLeft(0) == 0x00 && p.panRight(0) == 0xFF);
+    ASSERT(p.panLeft(2) == 0xFF && p.panRight(2) == 0x00);
+    p.ioWrite(nullptr, 0xD41D, 0x80);                                // not mapped yet
+    ASSERT(p.panLeft(0) == 0x00);
+    p.ioWrite(nullptr, 0xD63C, 0x10);
+    p.ioRead(nullptr, 0xD63C, &v);
+    ASSERT(v == 0x10);
+    p.ioWrite(nullptr, 0xD41D, 0x80);
+    p.ioWrite(nullptr, 0xD47E, 0x40);                                // SID4 right
+    ASSERT(p.panLeft(0) == 0x80 && p.panRight(3) == 0x40);
+    p.ioRead(nullptr, 0xD41D, &v);
+    ASSERT(v == 0x80);
+    p.reset();
+    ASSERT(p.panLeft(0) == 0x00 && p.panRight(3) == 0x00);
+    // multiply_by_volume_coefficient: x (pan + 1) / 256, 0 for pan 0
+    ASSERT(SidPair::panScale(0.5f, 0xFF) == 0.5f);
+    ASSERT(SidPair::panScale(0.5f, 0x7F) == 0.25f);
+    ASSERT(SidPair::panScale(0.5f, 0x00) == 0.0f);
+}
+
 // --- Scope helpers (libdebug/main/audio_scope) ---
 
 TEST_CASE(scope_note_name) {

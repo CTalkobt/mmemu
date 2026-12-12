@@ -328,6 +328,8 @@ MachineDescriptor* Mega65MachineFactory::create() {
     auto* sidPair  = new SidPair();
     // The SIDs run 64 phi cycles at a time (~65 us; a register access
     // catches them up first), not a cycle or two every instruction
+    sidPair->setQuad(true);           // the four SIDs, $D400-$D47F
+    sidPair->setC64Io([keyReg]() { return keyReg->getCurrentPersonality() == IopersonalityMode::C64; });
     sidPair->setTickBatch(64);
     auto* joy1     = new Joystick();
     auto* joy2     = new Joystick();
@@ -379,14 +381,16 @@ MachineDescriptor* Mega65MachineFactory::create() {
     sidPair->setPcmSource([audio](float* buf, int frames) { return audio->pullStereo(buf, frames); });
     // The cross-bar mixer (audio_mixer.vhdl) makes the speaker / HDMI pair
     // from the SIDs and the PCM; $D6F8-$D6FB are the audio DMA's inputs
-    sidPair->setMixer([mixer](float s1, float s2, float l, float r, float* out) {
-        mixer->mixFrame(s1, s2, l, r, out);
+    sidPair->setMixer([mixer](float sl, float sr, float l, float r, float* out) {
+        mixer->mixFrame(sl, sr, l, r, out);
     });
     mixer->setPcmRegs([audio](int reg) { return audio->readPcm(reg); },
                       [audio](int reg, uint8_t v) { audio->writePcm(reg, v); });
     mixer->setSources([sidPair, audio](int16_t* src) {
-        const float s = std::clamp(sidPair->sidOutput(0) + sidPair->sidOutput(1), -1.0f, 1.0f);
-        src[1] = (int16_t)std::clamp((long)std::lround(s * 32768.0f), -32768L, 32767L);
+        float l, r;
+        sidPair->combinedNow(l, r);
+        src[0] = (int16_t)std::clamp((long)std::lround(l * 32768.0f), -32768L, 32767L);
+        src[1] = (int16_t)std::clamp((long)std::lround(r * 32768.0f), -32768L, 32767L);
         src[8] = audio->pcmSelectedLeft();
         src[9] = audio->pcmSelectedRight();
     });
@@ -477,7 +481,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     io->setClaimRanges(math,         R{{0xD700, 0xD7FF}});
     io->setClaimRanges(serial,       R{{0xD6C0, 0xD6CF}});
     io->setClaimRanges(vic4,         R{{0xD000, 0xD3FF}});
-    io->setClaimRanges(sidPair,      R{{0xD400, 0xD43F}});
+    io->setClaimRanges(sidPair,      R{{0xD400, 0xD5FF}, {0xD63C, 0xD63C}});
     io->setClaimRanges(cia1,         R{{0xDC00, 0xDC0F}});
     io->setClaimRanges(cia2,         R{{0xDD00, 0xDD0F}});
     io->setClaimRanges(exitTrap,     R{{0xD6CF, 0xD6CF}});
@@ -905,7 +909,6 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // Scheduler: tick I/O devices after each CPU step (needed for cycle-by-cycle DMA).
     // Three stall sources: DMA halt, badline backlog, and I/O wait states.
     // Speeds by gs4510.vhdl's select bits, in half MHz: 1, 2, 3.5, 40.5 MHz.
-    math->setClock([speed]() { return speed->clocks; });
     // The math unit's cycle counters ($D7F2-$D7F9) count CPU cycles, taken
     // when read: it needs no tick
     math->setCycleSource(&speed->cpuCycles);
@@ -933,6 +936,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     audio->setClockSource(&speed->clocks);
     dma->setClockSource(&speed->clocks);             // floppy / SID mode waits
     dma->setSidSampleHook([sidPair]() { return sidPair->rightSidByte(); });
+    dma->setFloppyFlux([fdc](uint64_t now, uint64_t& at, uint16_t& gap) { return fdc->nextFlux(now, at, gap); });
     io->setUnticked(audio);
     // The video standard ($D06F bit 7) sets the phi clock and the CIAs' TOD
     // input, the VIC-IV's frame pulse (iomapper.vhdl todclock =>
@@ -949,6 +953,17 @@ MachineDescriptor* Mega65MachineFactory::create() {
     vic4->applyVideoStandard();
     // gs4510.vhdl: the background fetches run only with the CPU at 40 MHz
     audio->setFullSpeed([halfRatio]() { return halfRatio() == 81; });
+    // The divider counts 40.5 MHz clocks from its write, which comes at the
+    // storing instruction's last cycle: the clock the instruction started at
+    // plus its cycles so far (a CPU cycle is 1, ~11.6, ~20.6 or ~41 clocks
+    // at 40.5, 3.5, 2 and 1 MHz)
+    math->setClock([speed, cpu45, halfRatio]() {
+        const int at = cpu45->accessCycle();
+        if (!at) return speed->clocks;
+        const int r = halfRatio();
+        const uint64_t perCycle = r == 81 ? 1 : (uint64_t)(40500000.0 * (r == 7 ? 2.0 / 7 : r == 4 ? 0.5 : 1.0) / speed->phiHz + 0.5);
+        return speed->clocks + (uint64_t)at * perCycle;
+    });
     audio->setIrq([cpu45]() { cpu45->raiseInternalIrq(); });
     // (the F011's tick only checks whether an image is due to be written back)
     for (IOHandler* h : std::initializer_list<IOHandler*>{ vic4, sidPair, cia1, cia2, kbd, ioStub, bufferedUart, fdc })
@@ -974,7 +989,15 @@ MachineDescriptor* Mega65MachineFactory::create() {
         return true;
     };
 
-    desc->schedulerStep = [dma, audio, phiBacklog, speed, halfRatio, cpu45](MachineDescriptor& d) -> int {
+    // $D710: BADLEN and BADEXTRA set the badline stall, BRCOST the 1/2 MHz
+    // branch charge; SLIEN is looked at as each interrupt is taken
+    math->setCpuControlHook([vic4, cpu45, phiBacklog](uint8_t v) {
+        vic4->setStallBacklog((v & 0x01) ? phiBacklog.get() : nullptr);
+        vic4->setBadlineExtraCycles((v >> 4) & 3);
+        cpu45->setChargeBranches(v & 0x08);
+    });
+    vic4->setBadlineExtraCycles((Mega65MathDevice::CPU_CONTROL_RESET >> 4) & 3);
+    desc->schedulerStep = [dma, audio, math, phiBacklog, speed, halfRatio, cpu45](MachineDescriptor& d) -> int {
         // Advance devices by `cycles` CPU cycles: CPU-clocked devices by the
         // cycles, phi-clocked ones by the phi cycles that elapsed at this speed.
         const int real = halfRatio();
@@ -989,16 +1012,19 @@ MachineDescriptor* Mega65MachineFactory::create() {
                 default: num = speed->phiHz; den = 40500000; break;
             }
         };
-        auto advance = [&](uint64_t cycles, int ratio) {
+        // (clk: the speed the cycles ran at, when not the CPU's: 81 for an
+        // interrupt that runs at 40.5 MHz)
+        auto advance = [&](uint64_t cycles, int ratio, int clk = 0) {
+            const int rc = clk ? clk : real;
             // The 40.5 MHz clocks: cycles * (phi a cycle) * 40.5 MHz / phiHz,
             // which at 40.5 MHz is the cycles themselves. The divisions run
             // only when a whole clock (or phi cycle) is due.
             speed->cpuCycles += cycles;
             uint64_t num, den;
-            phiPerCycle(real, num, den);
+            phiPerCycle(rc, num, den);
             const uint64_t cden = den * speed->phiHz;
             if (cden != speed->clockDen) { speed->clockDen = cden; speed->clockAcc = 0; }
-            if (real == 81) {
+            if (rc == 81) {
                 speed->clocks += cycles;
             } else {
                 speed->clockAcc += cycles * num * 40500000ull;
@@ -1049,6 +1075,19 @@ MachineDescriptor* Mega65MachineFactory::create() {
                          : real == 7 ? MOS45GS02::Timing::C65 : MOS45GS02::Timing::Fast);
         auto* cpu = d.cpus[0].cpu;
         int cycles = cpu->step();
+        // Interrupts below full speed (gs4510.vhdl InterruptPushPCL): with
+        // $D710 bit 1 (SLIEN) they are charged 7 cycles at the CPU's speed,
+        // a BRK on top of its own; without it they cost only their states'
+        // 40.5 MHz clocks
+        if (real != 81) {
+            const bool slien = math->cpuControl() & 0x02;
+            const auto kind = cpu45->lastStepKind();
+            if (kind == MOS45GS02::StepKind::Interrupt && !slien) {
+                advance((uint64_t)cycles, speed->warp ? ratio : 81, 81);
+                return cycles;
+            }
+            if (kind == MOS45GS02::StepKind::Brk && slien) cycles += 7;
+        }
         advance((uint64_t)cycles, ratio);
         return cycles;
     };

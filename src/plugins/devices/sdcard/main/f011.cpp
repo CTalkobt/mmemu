@@ -90,6 +90,7 @@ bool F011Fdc::readDisk(int d, uint32_t off, uint8_t* buf) {
 
 bool F011Fdc::writeDisk(int d, uint32_t off, const uint8_t* buf) {
     Drive& v = m_drv[d];
+    ++m_writes;                         // the flux track is made again
     if (v.attached) {
         if (off + 512 > v.image.size()) return false;
         std::copy(buf, buf + 512, v.image.begin() + off);
@@ -359,4 +360,91 @@ void F011Fdc::getDeviceInfo(DeviceInfo& out) const {
         out.state.push_back({"Drive " + std::to_string(d), src + (x.haveDisk && !x.canWrite ? " (read-only)" : "")});
     }
     out.state.push_back({"Buffer pointers", "CPU " + std::to_string(m_ptrCpu) + ", FDC " + std::to_string(m_ptrFdc)});
+}
+
+// ---------------------------------------------------------------------------
+// Flux for the DMA's floppy modes
+// ---------------------------------------------------------------------------
+
+namespace {
+uint16_t crc16(uint16_t crc, uint8_t b) {
+    crc ^= (uint16_t)(b << 8);
+    for (int i = 0; i < 8; i++) crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+    return crc;
+}
+}
+
+void F011Fdc::buildFlux(int d, int track, int head) {
+    m_flux.clear();
+    uint32_t cell = 0;
+    bool prevData = false;
+    auto put = [&](bool flux) { if (flux) m_flux.push_back(cell); ++cell; };
+    auto putByte = [&](uint8_t b) {
+        for (int i = 7; i >= 0; i--) {
+            const bool data = (b >> i) & 1;
+            put(!prevData && !data);       // the clock cell
+            put(data);
+            prevData = data;
+        }
+    };
+    auto putSync = [&]() {                 // $A1 with a missing clock: $4489
+        for (int i = 15; i >= 0; i--) put((0x4489 >> i) & 1);
+        prevData = true;
+    };
+    auto fill = [&](uint8_t b, int n) { for (int i = 0; i < n; i++) putByte(b); };
+
+    fill(0x4E, 80);                        // gap 4a
+    fill(0x00, 12);
+    fill(0x4E, 50);                        // gap 1
+    uint8_t data[512];
+    for (int sec = 1; sec <= 10; sec++) {
+        fill(0x00, 12);
+        uint16_t crc = 0xFFFF;
+        for (int i = 0; i < 3; i++) { putSync(); crc = crc16(crc, 0xA1); }
+        for (uint8_t b : {(uint8_t)0xFE, (uint8_t)track, (uint8_t)head, (uint8_t)sec, (uint8_t)2}) {
+            putByte(b); crc = crc16(crc, b);
+        }
+        putByte((uint8_t)(crc >> 8)); putByte((uint8_t)crc);
+        fill(0x4E, 22);                    // gap 2
+        fill(0x00, 12);
+        crc = 0xFFFF;
+        for (int i = 0; i < 3; i++) { putSync(); crc = crc16(crc, 0xA1); }
+        putByte(0xFB); crc = crc16(crc, 0xFB);
+        if (!readDisk(d, (uint32_t)track * 10240 + (uint32_t)head * 5120 + (uint32_t)(sec - 1) * 512, data))
+            std::fill(data, data + 512, 0);
+        for (uint8_t b : data) { putByte(b); crc = crc16(crc, b); }
+        putByte((uint8_t)(crc >> 8)); putByte((uint8_t)crc);
+        fill(0x4E, 35);                    // gap 3
+    }
+    while (cell + 16 <= FLUX_CELLS) putByte(0x4E);   // gap 4b to the index
+}
+
+bool F011Fdc::nextFlux(uint64_t now, uint64_t& at, uint16_t& gap) {
+    const int d = m_drive;
+    if (d > 1 || !(m_control & 0x20)) return false;
+    Drive& v = m_drv[d];
+    if (!v.haveDisk || v.headTrack >= 80) return false;
+    const int head = (m_control >> 3) & 1;
+    if (d != m_fluxDrive || v.headTrack != m_fluxTrack || head != m_fluxHead ||
+        v.source != m_fluxSource || m_writes != m_fluxWrites) {
+        buildFlux(d, v.headTrack, head);
+        m_fluxDrive = d; m_fluxTrack = v.headTrack; m_fluxHead = head;
+        m_fluxSource = v.source; m_fluxWrites = m_writes;
+    }
+    if (m_flux.empty()) return false;
+    const uint64_t turn = (uint64_t)FLUX_CELLS * FLUX_CELL_CLOCKS;
+    const uint64_t pos = now % turn, base = now - pos;
+    const uint32_t cellNow = (uint32_t)(pos / FLUX_CELL_CLOCKS);
+    auto it = std::upper_bound(m_flux.begin(), m_flux.end(), cellNow);
+    uint64_t t;
+    uint32_t prev;
+    if (it == m_flux.end()) { t = m_flux.front() + (uint64_t)FLUX_CELLS; prev = m_flux.back(); }
+    else { t = *it; prev = it == m_flux.begin() ? m_flux.back() : *(it - 1); }
+    // the cells between this edge and the last (round the index if need be)
+    const uint64_t tc = t % FLUX_CELLS;
+    const uint64_t cells = tc > prev ? tc - prev : tc + FLUX_CELLS - prev;
+    at = base + t * FLUX_CELL_CLOCKS;
+    const uint64_t g = cells * FLUX_CELL_CLOCKS - 1;
+    gap = (uint16_t)(g > 0xFFF ? 0xFFF : g);
+    return true;
 }

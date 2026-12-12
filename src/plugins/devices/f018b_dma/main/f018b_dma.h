@@ -95,6 +95,9 @@ public:
     /** The right SID's output, top 8 bits of 18 (sid_audio(17 downto 10)),
      *  for SID mode (option $10). */
     void setSidSampleHook(std::function<uint8_t()> f) { m_sidSample = std::move(f); }
+    /** The floppy read line (F011Fdc::nextFlux): the next falling edge
+     *  after `now` and the gap counter's value then; false with no flux. */
+    void setFloppyFlux(std::function<bool(uint64_t now, uint64_t& at, uint16_t& gap)> f) { m_flux = std::move(f); }
     /** One SID sample for the SID mode every 919 clocks (gs4510.vhdl sid_sample_counter). */
     static constexpr uint64_t SID_SAMPLE_CLOCKS = 919;
     /** No flux from the drive: the floppy gap counter times out every 4096 clocks. */
@@ -111,8 +114,10 @@ private:
     bool m_inline = false;         // $D707: PC follows the list
     // Options $0D-$0F and $10 (reset at the end of a chain)
     bool m_floppyMode = false, m_floppyIgnoreFF = false, m_sidMode = false;
+    std::function<bool(uint64_t, uint64_t&, uint16_t&)> m_flux;
+    uint16_t m_floppyLastGap = 0, m_floppyNextGap = 0;   // floppy_last_gap, and at the edge waited for
     bool m_lastSidToggle = false;
-    enum Wait { WAIT_NONE, WAIT_CLOCK, WAIT_FLOPPY_GAP, WAIT_SID };
+    enum Wait { WAIT_NONE, WAIT_CLOCK, WAIT_FLOPPY_GAP, WAIT_FLOPPY_EDGE, WAIT_SID };
     Wait m_wait = WAIT_NONE;
     uint64_t m_waitUntil = 0;
     bool m_finishAfterWait = false;

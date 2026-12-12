@@ -67,6 +67,20 @@ public:
     /** STATUS A of the selected drive (for $D689 bit 1). */
     uint8_t statusA() const { return m_drv[m_drive & 1].statA; }
 
+    /**
+     * The drive's read line (f_rdata, for the DMA's floppy modes): the disk
+     * the selected drive reads, spinning at 300 rpm, with its motor on
+     * (CONTROL bit 5), under the head's track on the side CONTROL bit 3
+     * picks. The track is MFM as the C65 / 1581 format has it (10 sectors
+     * of 512 bytes, IDAM and DAM after three $A1 syncs, CRC-16; 100000
+     * cells of 2 us = 81 clocks of 40.5 MHz a turn). Gives the clock of
+     * the next falling edge after `now` (40.5 MHz clocks) and the gap
+     * counter's value then (floppy_gap: clocks since the last edge - 1).
+     * False with no flux: no disk, the motor off, an unformatted track.
+     */
+    bool nextFlux(uint64_t now, uint64_t& at, uint16_t& gap);
+    static constexpr uint32_t FLUX_CELLS = 100000, FLUX_CELL_CLOCKS = 81;
+
     static constexpr uint32_t D81_SIZE = 819200;
 
 private:
@@ -103,4 +117,9 @@ private:
     uint16_t m_ptrCpu = 0, m_ptrFdc = 0;
     uint16_t m_swapMask = 0;
     uint64_t m_nextSerial = 1ull << 40;     // host-file sources, above any SD sector
+    // The MFM track under the head: its flux cells, and which track it is
+    std::vector<uint32_t> m_flux;
+    uint64_t m_fluxSource = 0, m_fluxWrites = ~0ull, m_writes = 0;
+    int      m_fluxDrive = -1, m_fluxTrack = -1, m_fluxHead = -1;
+    void buildFlux(int d, int track, int head);
 };

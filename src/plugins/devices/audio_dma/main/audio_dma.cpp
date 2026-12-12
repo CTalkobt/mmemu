@@ -275,12 +275,12 @@ void AudioDmaDevice::schedule() {
             // a 16-bit sample: the LSB first
             c.valid = false;
             c.pendingMsb = false;
-            m_fetch = {true, ch, false, c.addr};
+            m_fetch = {true, ch, false, c.addr, m_clk + FETCH_CLOCKS};
         } else {
             // channel 0 invalidates only for a 16-bit sample, the others always
             if (ch != 0 || c.width == 3) c.valid = false;
             c.pending = false;
-            m_fetch = {true, ch, true, c.addr};
+            m_fetch = {true, ch, true, c.addr, m_clk + FETCH_CLOCKS};
         }
         c.addr = (c.addr + 1) & MASK24;
         checkTop(ch);
@@ -315,7 +315,7 @@ void AudioDmaDevice::complete() {
 void AudioDmaDevice::settle() {
     for (int guard = 0; guard < 16; guard++) {
         schedule();
-        if (!m_fetch.active || (m_fetch.active && m_fullSpeed && !m_fullSpeed())) return;
+        if (!m_fetch.active || (m_fullSpeed && !m_fullSpeed()) || m_clk < m_fetch.doneAt) return;
         complete();
     }
 }
@@ -340,6 +340,7 @@ void AudioDmaDevice::advance(uint64_t clocks) {
     // per-clock top check is idempotent then, and the IRQ check needs a
     // channel enabled.
     if (idle()) {
+        m_clk += clocks;
         m_sampleClock -= (double)clocks;
         while (m_sampleClock <= 0) {
             m_sampleClock += m_clocksPerSample;
@@ -353,6 +354,8 @@ void AudioDmaDevice::advance(uint64_t clocks) {
         // the next event: a sample due on some channel, or an output sample
         uint64_t step = clocks;
         for (const auto& c : m_ch) step = std::min(step, clocksToDue(c));
+        const bool fetching = m_fetch.active && !(m_fullSpeed && !m_fullSpeed());
+        if (fetching) step = std::min(step, m_fetch.doneAt > m_clk ? m_fetch.doneAt - m_clk : (uint64_t)1);
         const uint64_t toOut = (uint64_t)std::max(1.0, std::ceil(m_sampleClock));
         step = std::min(step, toOut);
 
@@ -372,6 +375,9 @@ void AudioDmaDevice::advance(uint64_t clocks) {
                 c.counter = (uint32_t)(sum & MASK24);
             }
         }
+        m_clk += step;
+        // a fetch held while the CPU is not at 40 MHz waits that long more
+        if (m_fetch.active && !fetching) m_fetch.doneAt += step;
         settle();
         for (int i = 0; i < 4; i++) { checkTop(i); checkIrq(i); }
 
