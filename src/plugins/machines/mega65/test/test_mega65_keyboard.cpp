@@ -8,6 +8,7 @@
 TEST_CASE(mega65_keyboard_matrix_basic) {
     KbdMega65 kbd;
     IPortDevice* colPort = kbd.getPort(0);
+    colPort->setDdr(0xFF);   // the CIA drives all of port A
     IPortDevice* rowPort = kbd.getPort(1);
 
     // Initial state: no keys pressed, row reads $FF regardless of column
@@ -32,6 +33,7 @@ TEST_CASE(mega65_keyboard_matrix_basic) {
 TEST_CASE(mega65_keyboard_name_mapping) {
     KbdMega65 kbd;
     IPortDevice* colPort = kbd.getPort(0);
+    colPort->setDdr(0xFF);   // the CIA drives all of port A
     IPortDevice* rowPort = kbd.getPort(1);
 
     // 'A' is port A line 1, port B bit 2 (standard C64/C65 matrix, #138)
@@ -115,6 +117,7 @@ TEST_CASE(mega65_keyboard_matches_c64_matrix) {
     };
     KbdMega65 kbd;
     IPortDevice* colPort = kbd.getPort(0);
+    colPort->setDdr(0xFF);   // the CIA drives all of port A
     IPortDevice* rowPort = kbd.getPort(1);
     for (int line = 0; line < 8; line++) {
         for (int bit = 0; bit < 8; bit++) {
@@ -134,6 +137,7 @@ TEST_CASE(mega65_keyboard_matches_c64_matrix) {
 TEST_CASE(mega65_keyboard_cursor_left_up_are_shifted) {
     KbdMega65 kbd;
     IPortDevice* colPort = kbd.getPort(0);
+    colPort->setDdr(0xFF);   // the CIA drives all of port A
     IPortDevice* rowPort = kbd.getPort(1);
     auto read = [&](int line) { colPort->writePort((uint8_t)~(1 << line)); return (int)rowPort->readPort(); };
     ASSERT(kbd.pressKeyByName("LEFT", true));

@@ -49,6 +49,8 @@ public:
     void setTickBatch(uint32_t cycles) { for (int i = 0; i < m_count; i++) m_sids[i].setTickBatch(cycles); }
     /** SID n's output now, -1..1. */
     float sidOutput(int n) { return m_sids[n].currentOutput(); }
+    /** SID n's POTX/POTY source ($D400 + n*$20; nullptr reads $FF). */
+    void setPotSource(int n, const class IPotSource* p) { if (n >= 0 && n < MAX_SIDS) m_sids[n].setPotSource(p); }
     /** The left and right sums now (multisid's leftsid/rightsid_combined). */
     void combinedNow(float& left, float& right);
     /** The first SID's ($D400, the MEGA65's right SID) output as the top 8

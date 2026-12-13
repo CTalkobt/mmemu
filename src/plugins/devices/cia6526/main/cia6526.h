@@ -105,6 +105,8 @@ public:
     void setPortBWriteCallback(std::function<void(uint8_t prb, uint8_t ddrb)> cb) override {
         m_portBWriteCallback = std::move(cb);
     }
+    /** Port A as driven: the output latch, with inputs pulled up (cia6526.vhdl portaout). */
+    uint8_t portAOutput() const { return (uint8_t)(m_pra | ~m_ddra); }
     void setPortAWriteCallback(std::function<void(uint8_t pra, uint8_t ddra)> cb) override {
         m_portAWriteCallback = std::move(cb);
     }

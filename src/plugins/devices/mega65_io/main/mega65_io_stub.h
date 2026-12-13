@@ -58,6 +58,9 @@ public:
     /// Set callback to query if 2KB Color RAM view ($D800-$DFFF) is enabled.
     void setCram2kQuery(std::function<bool()> q) { m_cram2kQuery = q; }
 
+    /** $D620-$D623 (c65uart.vhdl): port A paddle X/Y, port B paddle X/Y, 0-3. */
+    void setPotQuery(std::function<uint8_t(int)> q) { m_potQuery = std::move(q); }
+
     // -----------------------------------------------------------------------
     // Hardware keyboard scanner (c65uart.vhdl, iomapper.vhdl, matrix_to_ascii.vhdl)
     // -----------------------------------------------------------------------
@@ -107,6 +110,7 @@ private:
     uint8_t m_regs[256];     // Shadow for $D600-$D6FF
     uint8_t m_colorRam[32768]; // Colour RAM (32KB total)
     std::function<bool()> m_cram2kQuery;
+    std::function<uint8_t(int)> m_potQuery;
 
     // The event presented at $D610/$D619 plus four buffered (iomapper.vhdl)
     static constexpr size_t KEY_QUEUE_DEPTH = 5;

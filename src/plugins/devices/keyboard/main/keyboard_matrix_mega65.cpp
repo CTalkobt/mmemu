@@ -257,7 +257,7 @@ IPortDevice* KbdMega65::getPort(int index) {
 }
 
 void KbdMega65::updateRowVal() {
-    uint8_t colSelect = m_colPort.m_val;
+    uint8_t colSelect = m_colPort.driven();
     uint8_t result = 0xFF;
 
     for (int i = 0; i < 8; ++i) {
@@ -270,6 +270,11 @@ void KbdMega65::updateRowVal() {
 
 void KbdMega65::ColumnPort::writePort(uint8_t v) {
     m_val = v;
+    m_parent->updateRowVal();
+}
+
+void KbdMega65::ColumnPort::setDdr(uint8_t ddr) {
+    m_ddr = ddr;
     m_parent->updateRowVal();
 }
 

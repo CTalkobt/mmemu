@@ -100,6 +100,8 @@ public:
     /** A second SID fitted at run time (a stereo-SID cartridge): "mix" links
      *  its output into this one's (the frontends play one sound device). */
     void setLinkedDevice(const char* role, IOHandler* dev) override;
+    /** What POTX/POTY read; nullptr reads $FF. */
+    void setPotSource(const class IPotSource* p) { m_pots = p; }
     /** An expansion's option: "base" ($D420, $D500, $DE00, $DF00...). */
     bool setOption(const std::string& key, const std::string& value, std::string& err) override;
 

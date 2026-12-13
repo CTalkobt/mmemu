@@ -72,6 +72,19 @@ public:
     /** IRQ/NMI held off by $D67D bit 6 (irq_defer_active). */
     bool interruptsDeferred() const;
 
+    /**
+     * GeoRAM's block ($DFFF, offset $FF) or page ($DFFE, offset $FE) register,
+     * written. gs4510.vhdl latches them when the write's long address is
+     * $FFDxFFF/$FFDxFFE; the machine decides when that is.
+     */
+    void georamWrite(uint8_t offset, uint8_t val);
+    /**
+     * georam_page (20 bits, x 256 bytes): the $D670 base's bits 19..14, then
+     * (block & mask) << 6 | page, rebuilt every clock. The core computes it
+     * but never uses it: the $DExx window's remap is overwritten.
+     */
+    uint32_t georamPage() const;
+
     /** irq_defer_counter: 65535 clocks of 40.5 MHz. */
     static constexpr uint64_t DEFER_CLOCKS = 65535;
 
@@ -83,6 +96,12 @@ private:
     bool     m_deferRequest = false;   // irq_defer_request ($D67D bit 6 written 1)
     bool     m_deferHeld = false;      // irq_defer_active while the request is held
     uint64_t m_deferUntil = 0;         // phi cycle the window ends
+
+    // GeoRAM (gs4510.vhdl): power-on values only, not reset by a CPU reset
+    uint8_t m_georamBase = 0x00;       // $D670 (georam_page bits 19..12)
+    uint8_t m_georamMask = 128 / 16;   // $D671, 16 KB blocks
+    uint8_t m_georamBlock = 0;         // $DFFF
+    uint8_t m_georamBlockPage = 0;     // $DFFE
 
     MOS45GS02* m_cpu;
     uint8_t m_features = FEATURES_RESET;
