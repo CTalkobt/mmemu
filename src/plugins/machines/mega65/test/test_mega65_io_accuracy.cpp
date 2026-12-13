@@ -186,6 +186,7 @@ TEST_CASE(mega65_virtual_keys_type_and_hold) {
     ASSERT(m.kbd()->isKeyDown(10));
     IPortDevice* pa = m.kbd()->getPort(0);
     IPortDevice* pb = m.kbd()->getPort(1);
+    pa->setDdr(0xFF);
     pa->writePort(0xFD);                      // port A line 1
     ASSERT_EQ((int)pb->readPort(), 0xFB);     // bit 2: A
     ASSERT_EQ(m.next().first, 'a');
@@ -839,6 +840,67 @@ TEST_CASE(mega65_vdc_sim_conditions) {
     cpu->enterHypervisor(0x8000);                   // the hypervisor: gone
     m.wr(0xD600, 0x1F); m.wr(0xD601, 0x22);
     ASSERT_EQ((int)m.phys()->read8(0x40000), 0x5A);
+}
+
+// GeoRAM (gs4510.vhdl): $D670/$D671 are hypervisor registers; $DFFF/$DFFE
+// latch the block/page only while they resolve to $FFDxFFx (sector buffer,
+// CRAM2K or the Ethernet personality); $D670 reads georam_page(19..12),
+// whose bits 13..12 are the masked block's bits 7..6
+TEST_CASE(mega65_georam_registers) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    auto* hv = dynamic_cast<HypervisorRegs*>(m.d->ioRegistry->findHandler("HypervisorRegs"));
+    ASSERT(hv != nullptr);
+    cpu->enterHypervisor(0x8000);
+    ASSERT_EQ((int)m.rd(0xD671), 0x08);                     // 128 KB
+    m.wr(0xD670, 0x17);                                     // bits 13..12 don't stick
+    ASSERT_EQ((int)m.rd(0xD670), 0x14);
+    m.wr(0xD671, 0xC0);
+    m.wr(0xD680, 0x82);                                     // sector buffer unmapped
+    m.wr(0xDFFF, 0xFF);                                     // expansion port: not latched
+    ASSERT_EQ((int)m.rd(0xD670), 0x14);
+    m.wr(0xD680, 0x81);                                     // mapped at $DE00
+    m.wr(0xDFFF, 0xFF);
+    m.wr(0xDFFE, 0x7F);
+    ASSERT_EQ((int)m.rd(0xD670), 0x17);
+    ASSERT_EQ((int)hv->georamPage(), (0x14 << 12) | (0xC0 << 6) | 0x3F);
+    cpu->exitHypervisor();
+    ASSERT_EQ((int)m.rd(0xD670), 0x00);                     // user mode: not decoded
+}
+
+// A 1351 on control port 2 (iomapper.vhdl, multisid.vhdl): $D622/$D623
+// read its pots directly; CIA1 port A bits 7..6 = 01 give $D400's SID
+// port A (1) and $D440's port B (2), else the other way; nothing on a
+// port reads $FF; its left button is the port's fire
+TEST_CASE(mega65_mouse_1351_pots) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    if (cpu->isHypervisor()) cpu->exitHypervisor();
+    m.wr(0xD02F, 0x47); m.wr(0xD02F, 0x53);                 // MEGA65 I/O
+    ASSERT_EQ((int)m.rd(0xD622), 0xFF);                     // no mouse
+    MachineDescriptor::ExpansionSlot* slot = nullptr;
+    for (auto& es : m.d->expansionSlots) if (es.name == "mouse") slot = &es;
+    ASSERT(slot != nullptr);
+    std::string err;
+    ASSERT(slot->install("1351", "port2", err));
+    ASSERT(m.d->onMouse != nullptr);
+    m.d->onMouse(5, -3, 1, 0);                              // right 5, up 3, left button
+    ASSERT_EQ((int)m.rd(0xD622), 10);                       // (5 & 63) << 1
+    ASSERT_EQ((int)m.rd(0xD623), 6);
+    ASSERT_EQ((int)m.rd(0xD620), 0xFF);                     // port 1: nothing
+    m.wr(0xDC02, 0xC0);                                     // PA7..6 outputs
+    m.wr(0xDC00, 0x40);                                     // 01: $D400 port A, $D440 port B
+    ASSERT_EQ((int)m.rd(0xD419), 0xFF);
+    ASSERT_EQ((int)m.rd(0xD459), 10);
+    m.wr(0xDC00, 0x80);                                     // 10: $D400 port B, $D440 port A
+    ASSERT_EQ((int)m.rd(0xD419), 10);
+    ASSERT_EQ((int)m.rd(0xD43A), 6);                        // $D420 POTY
+    ASSERT_EQ((int)m.rd(0xD459), 0xFF);
+    ASSERT_EQ((int)(m.rd(0xDC00) & 0x10), 0);               // left button: fire
+    ASSERT(slot->install("", "", err));                     // removed
+    ASSERT(m.d->onMouse == nullptr);
+    ASSERT_EQ((int)m.rd(0xD622), 0xFF);
+    ASSERT_EQ((int)(m.rd(0xDC00) & 0x10), 0x10);
 }
 
 // The OPL2 (slow_devices.vhdl): $7FEFFFF enables the SFX registers at

@@ -114,6 +114,8 @@ public:
     void setOnChange(std::function<void()> fn) { m_onChange = std::move(fn); }
     /** Call `fn` after any write to `addr` (< $10000) that a handler claims. */
     void addWriteWatch(uint16_t addr, std::function<void()> fn);
+    /** As addWriteWatch, given the value written. */
+    void addWriteWatch(uint16_t addr, std::function<void(uint8_t)> fn);
 
     /** A handler whose tick() does nothing: tickAll() skips it. */
     void setUnticked(IOHandler* handler);
@@ -131,7 +133,7 @@ private:
     std::map<IOHandler*, std::vector<std::pair<uint16_t, uint16_t>>> m_claims;
     std::vector<std::vector<IOHandler*>> m_pages;   // 256 pages, empty if no claims declared
     std::function<void()> m_onChange;
-    std::vector<std::pair<uint16_t, std::function<void()>>> m_writeWatches;
+    std::vector<std::pair<uint16_t, std::function<void(uint8_t)>>> m_writeWatches;
     uint8_t m_watchPage[256] = {};
     void rebuildPages();
     const std::vector<IOHandler*>& handlersFor(uint32_t addr) const {

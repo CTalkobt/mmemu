@@ -30,7 +30,7 @@ CPU cores: 6502/6510/65C02, 45GS02, 65816, 6801/6803, 6809/HD6309, Z80, 8085, SM
 
 - **`make -j 12 all`** — CLI, GUI, MCP and all plugins (~70 `.so` in `lib/`).
 - **`make cli` / `gui` / `mcp`** — `bin/mmemu-cli`, `bin/mmemu-gui` (wxWidgets, SDL2, ALSA), `bin/mmemu-mcp`.
-- **`make -j 12 test`** — unit tests (**2018**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
+- **`make -j 12 test`** — unit tests (**2020**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
 - **`make test-mega65`** — 45GS02 cross-validation (needs `ca45`). **`make test-mcp`**, **`make test-gdb`**.
 - **`make man`** — man pages from the Markdown docs (`pandoc`; docs are read as GitHub Markdown).
 - **`make clean`**, **`make serve`**.
@@ -142,8 +142,10 @@ mmsim is presumed wrong when it disagrees with a reference. Fix mmsim to match; 
 - **Audio DMA** (gs4510.vhdl, `$D711-$D75F`): 4 channels, fetched only with the CPU at 40 MHz; control bit 2 `sample_valid` is 1 once a sample was fetched, until power-off (cc45 #971; xemu 0). Its mix plays through the SIDs' output.
 - **OPL2 FM** (src/verilog/opl2.v, slow_devices.vhdl): `$FE000xx` direct (address = register); `$DF40`/`$DF50` address/data and `$DF60` key-on only with SFX emulation (`$7FEFFFF` bit 0). 49754 Hz (814 clocks of 40.5 MHz); channel_b is mixer source 15.
 - **VDC simulation** (gs4510.vhdl, `$D710` bit 2): `$D600`/`$D601` as the C128 VDC's port onto a 640x200 bitmap at `$40000`, only outside the hypervisor in MEGA65/Ethernet I/O. `$D600` reads `$80`; reg `$1F` writes and reads at the update address (+1 each); reg `$1E` copies N bytes (0 = 256).
+- **GeoRAM** (gs4510.vhdl): registers only. `$D670`/`$D671` (hypervisor) base/mask; `$DFFF`/`$DFFE` latch only while they resolve to `$FFDxFFx` (sector buffer, CRAM2K, Ethernet I/O). The `$DExx` window's remap is overwritten in the VHDL, so it never reaches memory; xemu has no GeoRAM.
 - **`$D02F`** (viciv.vhdl): every write returns to C64 I/O unless it completes a knock with the previous write.
-- **Paddles** $D620-$D623; **model ID** $D629; FPGA date/ID $D630-$D635.
+- **Paddles / mouse** (iomapper.vhdl, multisid.vhdl): `$D620-$D623` read port 1 X/Y, port 2 X/Y; CIA1 PA7..6 = `01` gives `$D400`/`$D420` port 1 and `$D440`/`$D460` port 2, else swapped. mmsim's `mouse` slot fits a 1351 (port 1 or 2).
+- **Model ID** $D629; FPGA date/ID $D630-$D635.
 - **Real hardware vs xemu**: RAM survives a reset (a program sees what an earlier one left; xemu clears it); PHP pushes bit 5 as 1 (E=1 per the VHDL; xemu pushes the real E); `$D67D` reads $00; the raster's frame, the hardware divider's rounding and the audio DMA's `sample_valid` bit differ.
 - **SD card**: the hypervisor reads its configuration from card sector 1; the MEGA65 mounts only unfragmented D81s.
 
@@ -178,7 +180,7 @@ Run from the repository directory: copies under `~/.local/share/mmsim/machines/`
 
 ## Current State (2026-12-09)
 
-- Build clean; 2018/2018 unit tests, MCP, GDB (8085, SM83) and Game Boy test-ROM suites pass.
+- Build clean; 2020/2020 unit tests, MCP, GDB (8085, SM83) and Game Boy test-ROM suites pass.
 - Recent work: #395 one device per plugin; #391 GUI machine switching, `SampleQueue`; CoCo NitrOS-9 / DriveWire 4 (#356); Model 100 REXCPM, RAMPAC, TPDD2, Disk/Video Interface (#358); Alice 32/90 (#357); TRS-80 DOSes (#372).
 - Open: leftovers #355 (CoCo 1/2, Dragon), #356 (CoCo 3/6309), #358 (Model 100), #372 (TRS-80); new machines #397-#410 (8-bit consoles), #413 (LOBO Max-80).
 - No GitHub release has been published yet.

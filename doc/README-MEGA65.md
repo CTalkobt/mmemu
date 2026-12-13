@@ -224,7 +224,30 @@ With `$D710` bit 2 (VDCSEN) set, `$D600`/`$D601` act as the C128 VDC's register 
 
 - **Address mapping**: a VDC address *a* is a byte of an 80-byte-a-line bitmap. It lands at `$40000 + (a/80/8)*640 + (a/80)%8 + (a%80)*8`, the VIC's character-cell order.
 - **Fill**: register `$1E` always copies. The VDC's fill mode (register 24 bit 7) isn't in the VHDL.
-- **Reads**: the VHDL remaps the read address before the read is decoded. Its branch that reads at the update address and increments it never matches.
+- **Reads**: the CPU's read of `$D601` (reg `$1F`) sets the shadow RAM's address to the update address and increments it; the shadow RAM keeps that address through the read's wait state. The combinational read path's remap to the copy source is overwritten by a later `else`, so it never takes effect.
+
+### 4.12 GeoRAM (registers only)
+gs4510.vhdl has the start of a GeoRAM emulation, but its `$DE00-$DEFF` window never reaches memory: the remap to `georam_page` is computed in both the read and write paths and then overwritten by a later `else long_address := real_long_address`. xemu has no GeoRAM, and HYPPO never writes the registers. mmsim models what is left:
+
+| Register | Effect |
+|----------|--------|
+| `$D670` GEORAMBASE | hypervisor only; base, x 1 MB. Reads `georam_page(19..12)`: bits 7..2 as written, bits 1..0 the masked block's bits 7..6 |
+| `$D671` GEORAMMASK | hypervisor only; block mask in 16 KB units, power-on `$08` (128 KB) |
+| `$DFFF` / `$DFFE` | block / page, latched only when the write resolves to `$FFDxFFx`: the SD card's sector buffer or CRAM2K mapped, or the Ethernet personality. Otherwise they go to the expansion port |
+
+`georam_page` = base bits 19..14, then `(block & mask) << 6 | page`, rebuilt every clock (so the VHDL comment's default of the 256 KB mark is lost at once). Not modelled: the latch from a 28-bit write straight to `$FFDxFFF`, and the Ultimax I/O decode.
+
+### 4.13 Mouse and paddles
+The `mouse` expansion slot fits a Commodore 1351 (proportional mode) on a control port: `expansion mouse 1351 [port1|port2]` (default port 1). The host mouse moves it (the GUI's screen, the CLI's `mouse`, the MCP's mouse tool). Its position modulo 64 is on the port's pots as bits 1-6; the left button is the port's fire, the right button its up.
+
+The pots reach the SIDs as iomapper.vhdl and multisid.vhdl route them, by CIA1 port A bits 7..6 (as driven: output latch, inputs high):
+
+| `$DC00` bits 7..6 | `$D400`/`$D420` POTX/POTY | `$D440`/`$D460` POTX/POTY |
+|----|----|----|
+| `01` | port 1 | port 2 |
+| anything else | port 2 | port 1 |
+
+`$D620`-`$D623` read port 1 X/Y and port 2 X/Y directly (c65uart.vhdl), whatever the CIA selects. A port with nothing on it reads `$FF`. Not modelled: the core's Amiga mouse translation (`mouse_input.vhdl`) and real paddles.
 
 ## 5. Development Status in mmsim
 

@@ -83,9 +83,24 @@ bool HypervisorRegs::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
             *val = v;
             break;
         }
+        // $D670 GEORAMBASE reads georam_page(19..12): bits 13..12 are the
+        // masked block's bits 7..6, rebuilt every clock
+        case 0x30: *val = (uint8_t)(georamPage() >> 12); break;
+        case 0x31: *val = m_georamMask; break;            // $D671 GEORAMMASK
         default:   *val = 0; break;
     }
     return true;
+}
+
+void HypervisorRegs::georamWrite(uint8_t offset, uint8_t val) {
+    if (offset == 0xFF) m_georamBlock = val;
+    else if (offset == 0xFE) m_georamBlockPage = val;
+}
+
+uint32_t HypervisorRegs::georamPage() const {
+    return ((uint32_t)(m_georamBase & 0xFC) << 12)
+         | ((uint32_t)(m_georamBlock & m_georamMask) << 6)
+         | (m_georamBlockPage & 0x3F);
 }
 
 bool HypervisorRegs::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
@@ -195,6 +210,8 @@ bool HypervisorRegs::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
             m_cpu->setNmiPending((val & 0x80) != 0);
             break;
         }
+        case 0x30: m_georamBase = val; break;   // $D670 GEORAMBASE
+        case 0x31: m_georamMask = val; break;   // $D671 GEORAMMASK
         case 0x3F: // $D67F — ENTEREXIT: exit hypervisor mode
             m_cpu->exitHypervisor();
             break;

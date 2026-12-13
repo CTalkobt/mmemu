@@ -13,6 +13,7 @@
 #include "plugins/devices/mega65_math/main/mega65_math.h"
 #include "plugins/devices/mega65_vdc/main/vdc_sim.h"
 #include "plugins/devices/opl2/main/opl2.h"
+#include "plugins/devices/mouse1351/main/mouse1351.h"
 #include "plugins/devices/hyper_serial/main/hyper_serial.h"
 #include "plugins/devices/exit_trap/main/exit_trap.h"
 #include "plugins/devices/keyboard/main/keyboard_matrix_mega65.h"
@@ -572,6 +573,76 @@ MachineDescriptor* Mega65MachineFactory::create() {
         if (port == 1) joy2->setState(bits);
     };
 
+    // The control ports' pots (iomapper.vhdl, multisid.vhdl): port A is
+    // control port 1, B port 2. CIA1's port A bits 7..6 = 01 give the SIDs at
+    // $D400/$D420 port A and those at $D440/$D460 port B, anything else the
+    // other way round. $D620-$D623 read them directly. A 1351 mouse fitted
+    // at run time drives one port's pots; nothing there reads $FF.
+    struct ControlPots {
+        CIA6526* cia = nullptr;
+        Mouse1351* mouse = nullptr;
+        int mousePort = 0;
+        uint8_t pot(int port, int n) const {
+            return mouse && mousePort == port ? mouse->pot(n) : 0xFF;
+        }
+    };
+    struct SidPots : IPotSource {
+        const ControlPots* p;
+        bool right;                    // the SIDs at $D400/$D420 (rightsid, backsid)
+        SidPots(const ControlPots* c, bool r) : p(c), right(r) {}
+        uint8_t pot(int n) const override {
+            const bool sel = (p->cia->portAOutput() >> 6) == 1;
+            return p->pot(right == sel ? 0 : 1, n);
+        }
+    };
+    auto* ctlPots = new ControlPots;
+    ctlPots->cia = cia1;
+    auto* rightPots = new SidPots(ctlPots, true);
+    auto* leftPots = new SidPots(ctlPots, false);
+    for (int i = 0; i < 4; i++) sidPair->setPotSource(i, i < 2 ? rightPots : leftPots);
+    ioStub->setPotQuery([ctlPots](int r) { return ctlPots->pot(r >> 1, r & 1); });
+    desc->deleters.push_back([ctlPots, rightPots, leftPots]() {
+        delete ctlPots->mouse;
+        delete rightPots;
+        delete leftPots;
+        delete ctlPots;
+    });
+    {
+        MachineDescriptor::ExpansionSlot ms;
+        ms.name = "mouse";
+        ms.description = "A mouse on a control port; the host mouse moves it";
+        ms.devices = {{"1351", "Commodore 1351 in proportional mode: position on the port's pots, left button fire, right button up",
+                       {"port1", "port2"}, "port1"}};
+        ms.install = [desc, ctlPots](const std::string& device, const std::string& option, std::string& err) {
+            auto remove = [&]() {
+                if (!ctlPots->mouse) return;
+                const int port = ctlPots->mousePort;
+                delete ctlPots->mouse;
+                ctlPots->mouse = nullptr;
+                desc->onMouse = nullptr;
+                if (desc->onJoystick) desc->onJoystick(port, 0x1F);
+            };
+            if (device.empty()) { remove(); return true; }
+            if (device != "1351") { err = "no device '" + device + "' for the mouse slot (1351)"; return false; }
+            if (!option.empty() && option != "port1" && option != "port2") { err = "the 1351 goes on port1 or port2"; return false; }
+            remove();
+            auto* m = new Mouse1351();
+            ctlPots->mouse = m;
+            ctlPots->mousePort = option == "port2" ? 1 : 0;
+            const int port = ctlPots->mousePort;
+            desc->onMouse = [desc, m, port](int dx, int dy, uint8_t buttons, int) {
+                m->pointer(dx, dy, buttons);
+                if (desc->onJoystick) desc->onJoystick(port, m->joystickBits());
+            };
+            return true;
+        };
+        ms.info = [ctlPots]() -> std::string {
+            if (!ctlPots->mouse) return "";
+            return std::string("1351 (control port ") + (ctlPots->mousePort ? "2" : "1") + ")";
+        };
+        desc->expansionSlots.push_back(std::move(ms));
+    }
+
     // Keyboard: a key drives the matrix (the CIA scan sees the C64 keys) and
     // the hardware scanner, which queues its typing event at $D610/$D619
     // using the modifier keys held in the matrix (matrix_to_ascii.vhdl).
@@ -866,6 +937,18 @@ MachineDescriptor* Mega65MachineFactory::create() {
             [speed]() -> uint64_t { return speed->clocks; },
         });
         cpu45->setInterruptDefer([hyperRegs]() { return hyperRegs->interruptsDeferred(); });
+        // GeoRAM's block/page registers (gs4510.vhdl) latch writes whose long
+        // address is $FFDxFFF/$FFDxFFE: $DFFF/$DFFE resolve there instead of
+        // to the expansion port while the sector buffer or CRAM2K is mapped,
+        // or in the Ethernet personality (viciii_iomode, even in the
+        // hypervisor). The core never uses the result: no $DExx window.
+        for (uint16_t a : {0xDFFE, 0xDFFF}) {
+            io->addWriteWatch(a, std::function<void(uint8_t)>([=](uint8_t v) {
+                if (sdcard->isBufferMapped() || (vic4->d030() & VIC3::D030_CRAM2K)
+                    || keyReg->getCurrentPersonality() == IopersonalityMode::ETHERNET)
+                    hyperRegs->georamWrite((uint8_t)a, v);
+            }));
+        }
         // The 6502 personality (gs4510.vhdl emu6502): C64 I/O (viciii_iomode
         // "00") with $D67D bit 5 (force_4502) clear, except for code meant to
         // need the 4502: anything with MAP on, and the KERNAL. The VHDL's

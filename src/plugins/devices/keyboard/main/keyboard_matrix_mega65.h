@@ -71,9 +71,12 @@ private:
     class ColumnPort : public IPortDevice {
     public:
         explicit ColumnPort(KbdMega65* p) : m_parent(p) {}
-        uint8_t readPort() override { return m_val; }
+        // Lines set as inputs float high (cia6526.vhdl portaout = reg_porta_out
+        // or not reg_porta_ddr): only outputs at 0 select a column
+        uint8_t driven() const { return (uint8_t)(m_val | ~m_ddr); }
+        uint8_t readPort() override { return driven(); }
         void    writePort(uint8_t v) override;
-        void    setDdr(uint8_t ddr) override { m_ddr = ddr; }
+        void    setDdr(uint8_t ddr) override;
         uint8_t m_val = 0xFF;
         uint8_t m_ddr = 0;
     private:

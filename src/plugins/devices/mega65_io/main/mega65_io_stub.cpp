@@ -171,6 +171,13 @@ bool Mega65IoStub::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
         // $D6F4/$D6F5, $D6F8-$D6FD: the audio mixer
         if ((addr >= 0xD6F4 && addr <= 0xD6F5) || (addr >= 0xD6F8 && addr <= 0xD6FD)) return false;
 
+        // $D620-$D623: the control ports' pots, read without the SID/CIA
+        // selection (c65uart.vhdl pota_x/pota_y/potb_x/potb_y)
+        if (addr >= 0xD620 && addr <= 0xD623 && m_potQuery) {
+            *val = m_potQuery((int)(addr - 0xD620));
+            return true;
+        }
+
         // --- Keyboard buffer registers ---
 
         // $D60A: bit 7 = an event is presented, bits 6-0 = its modifiers

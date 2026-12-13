@@ -24,6 +24,10 @@ void IORegistry::setClaimRanges(IOHandler* handler, std::vector<std::pair<uint16
 }
 
 void IORegistry::addWriteWatch(uint16_t addr, std::function<void()> fn) {
+    addWriteWatch(addr, std::function<void(uint8_t)>([f = std::move(fn)](uint8_t) { f(); }));
+}
+
+void IORegistry::addWriteWatch(uint16_t addr, std::function<void(uint8_t)> fn) {
     m_writeWatches.push_back({addr, std::move(fn)});
     m_watchPage[addr >> 8] = 1;
 }
@@ -118,7 +122,7 @@ bool IORegistry::dispatchWrite(IBus* bus, uint32_t addr, uint8_t val) {
         if (handler->ioWrite(bus, addr, val)) {
             if (addr < 0x10000 && m_watchPage[addr >> 8])
                 for (auto& w : m_writeWatches)
-                    if (w.first == addr) w.second();
+                    if (w.first == addr) w.second(val);
             return true;
         }
     }

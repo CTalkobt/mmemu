@@ -7,6 +7,18 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: 1351 mouse, pots at `$D620-$D623`
+
+- A `mouse` expansion slot: a 1351 on control port 1 or 2 (`expansion mouse 1351 port1`), moved by the host mouse; left button fire, right button up.
+- The control ports' pots reach the four SIDs by CIA1 port A bits 7..6 as iomapper.vhdl routes them (`01`: `$D400`/`$D420` port 1, `$D440`/`$D460` port 2; otherwise the other way), and `$D620-$D623` read them directly. An empty port reads `$FF`.
+- The keyboard's column port drives only CIA1 port A lines set as outputs (cia6526.vhdl `portaout`): an input line floats high, so a program selecting the paddles with `$DC02=$C0`, `$DC00=$40/$80` reads joystick 2 and the keyboard correctly. Before, input lines latched low read (and scanned) as driven low.
+- Test `mega65_mouse_1351_pots`.
+
+### MEGA65: GeoRAM registers
+
+- `$D670` GEORAMBASE and `$D671` GEORAMMASK (hypervisor only), and the `$DFFF`/`$DFFE` block/page latch, as gs4510.vhdl has them. The VHDL's `$DE00-$DEFF` window never reaches memory (its remap is overwritten), so mmsim has none either. `$D670` reads the masked block's bits 7..6 in its bits 1..0. Test `mega65_georam_registers`.
+- `IORegistry::addWriteWatch` can pass the value written.
+
 ### MEGA65: OPL2 FM, the VDC simulation, `$D02F` knocks
 
 - OPL2 FM synthesiser: a new `opl2` device plugin, ported from mega65-core's Verilog (`opl2.v` and its operator modules). It plays through the cross-bar mixer as source 15.
