@@ -7,6 +7,20 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: Ethernet controller
+
+- `$D6E0-$D6EF` and the buffers at `$FFDE800` (and `$D800-$DFFF` in the Ethernet I/O personality), as ethernet.vhdl has them.
+  - Four 2 KB RX buffers, with the length, flags, FCS and `$EA` marker laid out as the VHDL files a frame.
+  - The MAC, broadcast and multicast filter and the CRC check.
+  - TX padded to 60 bytes (the byte at the size still from the buffer) with the FCS appended.
+  - RX and TX IRQs on the CPU's IRQ line.
+  - Wire time and the inter-packet gap on the 50 MHz RMII clock, at 100 or 10 Mbit.
+  - MIIM to a KSZ8081 PHY, each transfer taking an MDIO frame's time.
+- Etherload's hardware side: with DIP switch 2 (`ethernet remote on`), a `65GSKEYCODE` frame with `$8000` traps to the hypervisor (`$48`) while etherload is enabled. SHIFT+£ (ASCII `$E0`) toggles the enable, as iomapper.vhdl does. The once-a-second IPv6 beacon, with its MAC, link-local address and checksum kept up to date.
+- The host side: a Linux TAP interface (`ethernet tap tap0`), a pcap capture (`ethernet capture f.pcap`) and injected frames (`ethernet inject <hex>`). The same settings can go in `machines/mega65.json` `"ethernet"`.
+- `Mega65IoStub::setTypedHook`: each typing event the scanner makes.
+- Tests: `mega65_ethernet_*` (11), `mega65_ethernet_in_the_machine`, `mega65_ethernet_etherload_trap`.
+
 ### MEGA65: 1351 mouse, pots at `$D620-$D623`
 
 - A `mouse` expansion slot: a 1351 on control port 1 or 2 (`expansion mouse 1351 port1`), moved by the host mouse; left button fire, right button up.

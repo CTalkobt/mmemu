@@ -18,6 +18,7 @@
 #include "plugins/devices/vic4/main/vic4.h"
 #include "plugins/devices/mega65_math/main/mega65_math.h"
 #include "plugins/devices/opl2/main/opl2.h"
+#include "plugins/devices/mega65_ethernet/main/mega65_ethernet.h"
 #include "plugins/devices/map_mmu/main/map_mmu.h"
 #include "libmem/main/sparse_memory_bus.h"
 #include "libdebug/main/execution_observer.h"
@@ -1243,4 +1244,62 @@ TEST_CASE(mega65_audio_mixer_registers) {
     m.wr(0xD6F4, 8);                                // source 8: PCM left
     ASSERT_EQ((int)m.rd(0xD6FC), 0x34);
     ASSERT_EQ((int)m.rd(0xD6FD), 0x12);
+}
+
+// The Ethernet controller (ethernet.vhdl, iomapper.vhdl): $D6E0-$D6EF in
+// the MEGA65 and Ethernet personalities; its buffers at $FFDE800 and, in the
+// Ethernet personality, all of $D800-$DFFF (no colour RAM or CIAs there)
+TEST_CASE(mega65_ethernet_in_the_machine) {
+    M65 m;
+    auto* eth = dynamic_cast<Mega65Ethernet*>(m.d->namedDevices["ethernet"]);
+    ASSERT(eth != nullptr);
+    MOS45GS02* cpu = m.cpu();
+    flatSetup(m, {0x4C, 0x00, 0x10});                       // JMP $1000
+    m.wr(0xD02F, 0x47); m.wr(0xD02F, 0x53);                 // MEGA65 I/O
+    ASSERT_EQ((int)m.rd(0xD6E4), 4);
+    m.wr(0xD800, 0x0E);                                     // colour RAM
+    std::vector<uint8_t> f(100, 0x33);
+    for (int i = 0; i < 6; ++i) f[i] = 0xFF;
+    eth->receiveFrame(f.data(), f.size());
+    for (int i = 0; i < 2000 && eth->framesReceived() == 0; ++i) m.d->schedulerStep(*m.d);
+    ASSERT_EQ((int)eth->framesReceived(), 1);
+    ASSERT_EQ((int)(m.rd(0xD6E1) & 0x20), 0x20);
+    m.wr(0xD6E1, 0x02);
+    ASSERT_EQ((int)m.phys()->read8(0xFFDE800), 104);        // FCS included
+    ASSERT_EQ((int)m.phys()->read8(0xFFDE802), 0xFF);
+    ASSERT_EQ((int)(m.rd(0xD800) & 0x0F), 0x0E);            // MEGA65 I/O: colour RAM
+    m.wr(0xD02F, 0x45); m.wr(0xD02F, 0x54);                 // Ethernet I/O
+    ASSERT_EQ((int)m.rd(0xD800), 104);
+    ASSERT_EQ((int)m.rd(0xD802 + 50), 0x33);
+    m.wr(0xDC0D, 0x7F);                                     // TX buffer, not CIA1
+    ASSERT_EQ((int)m.rd(0xDC0D), 0x00);                     // RX buffer byte $40D
+    ASSERT_EQ((int)m.rd(0xD6E4), 4);
+    m.wr(0xD02F, 0x00);                                     // C64 I/O
+    ASSERT(m.rd(0xD6E4) != 4 || m.rd(0xD6E5) != 0x35);       // not decoded
+    (void)cpu;
+}
+
+// Etherload: with DIP 2 (remote control) and SHIFT+£ (ASCII $E0) toggling
+// the enable, a "65GSKEYCODE" frame with $8000 traps to the hypervisor ($48)
+TEST_CASE(mega65_ethernet_etherload_trap) {
+    M65 m;
+    auto* eth = dynamic_cast<Mega65Ethernet*>(m.d->namedDevices["ethernet"]);
+    ASSERT(eth != nullptr);
+    MOS45GS02* cpu = m.cpu();
+    flatSetup(m, {0x4C, 0x00, 0x10});                       // JMP $1000
+    eth->setRemoteControl(true);
+    m.key("LSHIFT", true);
+    m.tap("POUND");
+    m.key("LSHIFT", false);
+    ASSERT_EQ(m.next().first, 0xE0);                        // also typed
+    ASSERT(eth->loadEnabled());
+    std::vector<uint8_t> f(120, 0);
+    for (int i = 0; i < 6; ++i) f[i] = 0xFF;
+    const uint8_t magic[10] = {0x65, 0x47, 0x53, 0x4B, 0x45, 0x59, 0x43, 0x4F, 0x44, 0x45};
+    for (int i = 0; i < 10; ++i) f[98 + i] = magic[i];
+    f[108] = 0x00; f[109] = 0x80;
+    eth->receiveFrame(f.data(), f.size());
+    for (int i = 0; i < 5000 && !cpu->isHypervisor(); ++i) m.d->schedulerStep(*m.d);
+    ASSERT(cpu->isHypervisor());
+    ASSERT(cpu->hyperState().pc >= 0x1000 && cpu->hyperState().pc <= 0x1002);
 }

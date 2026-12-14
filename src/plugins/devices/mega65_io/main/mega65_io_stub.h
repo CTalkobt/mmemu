@@ -94,6 +94,10 @@ public:
     /** Queue a typing event as-is (ASCII $00 is stored as $FF). */
     void pushKey(uint8_t ascii, uint8_t petscii, uint8_t mods);
 
+    /** Each typing event the scanner makes (key_valid), queued or not:
+     *  iomapper.vhdl toggles the etherload enable on ASCII $E0. */
+    void setTypedHook(std::function<void(uint8_t ascii)> fn) { m_typedHook = std::move(fn); }
+
     /** Empty the typing event queue. */
     void flushKeyQueue() { m_keyQueue.clear(); }
 
@@ -111,6 +115,7 @@ private:
     uint8_t m_colorRam[32768]; // Colour RAM (32KB total)
     std::function<bool()> m_cram2kQuery;
     std::function<uint8_t(int)> m_potQuery;
+    std::function<void(uint8_t)> m_typedHook;
 
     // The event presented at $D610/$D619 plus four buffered (iomapper.vhdl)
     static constexpr size_t KEY_QUEUE_DEPTH = 5;
