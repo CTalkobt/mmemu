@@ -13,6 +13,7 @@
 #include "plugins/devices/mega65_math/main/mega65_math.h"
 #include "plugins/devices/mega65_vdc/main/vdc_sim.h"
 #include "plugins/devices/opl2/main/opl2.h"
+#include "plugins/devices/mega65_ethernet/main/mega65_ethernet.h"
 #include "plugins/devices/mouse1351/main/mouse1351.h"
 #include "plugins/devices/hyper_serial/main/hyper_serial.h"
 #include "plugins/devices/exit_trap/main/exit_trap.h"
@@ -471,6 +472,24 @@ MachineDescriptor* Mega65MachineFactory::create() {
     auto* vdc = new Mega65VdcSim(0xD600);
     io->registerHandler(vdc);
     desc->deleters.push_back([vdc]() { delete vdc; });
+    // The Ethernet controller (ethernet.vhdl): $D6E0-$D6EF, and its buffers
+    // at $FFDE800 and, in the Ethernet personality, $D800-$DFFF (no colour
+    // RAM, CIAs or sector buffer there then)
+    auto* eth = new Mega65Ethernet();
+    io->registerHandler(eth);
+    desc->deleters.push_back([eth]() { delete eth; });
+    physBus->addIoWindow({Mega65Ethernet::PHYS_BUFFER, Mega65Ethernet::BUFFER_SIZE,
+        [eth](uint32_t a, uint8_t* v) { *v = eth->bufferRead((uint16_t)(a - Mega65Ethernet::PHYS_BUFFER)); return true; },
+        [eth](uint32_t a, uint8_t v) { eth->bufferWrite((uint16_t)(a - Mega65Ethernet::PHYS_BUFFER), v); return true; },
+        [eth](uint32_t a, uint8_t* v) { *v = eth->bufferPeek((uint16_t)(a - Mega65Ethernet::PHYS_BUFFER)); return true; }});
+    eth->setRegsActive([keyReg]() {
+        const auto mode = keyReg->getCurrentPersonality();
+        return mode == IopersonalityMode::MEGA65 || mode == IopersonalityMode::ETHERNET;
+    });
+    eth->setBufferActive([keyReg]() { return keyReg->getCurrentPersonality() == IopersonalityMode::ETHERNET; });
+    // SHIFT+£ (ASCII $E0) toggles etherload's enable (iomapper.vhdl)
+    ioStub->setTypedHook([eth](uint8_t ascii) { eth->keyTyped(ascii); });
+    desc->namedDevices["ethernet"] = eth;
     io->registerHandler(opl);
     io->registerHandler(bankCtrl);
     io->registerHandler(keyReg);
@@ -504,6 +523,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     io->setClaimRanges(bankCtrl,     R{{0x0000, 0x0001}, {0x8000, 0xFFFF}});
     io->setClaimRanges(keyReg,       R{{0xD02F, 0xD02F}});
     io->setClaimRanges(vdc,          R{{0xD600, 0xD601}});
+    io->setClaimRanges(eth,          R{{0xD6E0, 0xD6EF}, {0xD800, 0xDFFF}});
     io->setClaimRanges(opl,          R{{0xDF40, 0xDF60}});
     io->setClaimRanges(dma,          R{{0xD700, 0xD70F}});
     io->setClaimRanges(audio,        R{{0xD711, 0xD75F}});
@@ -778,6 +798,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // the CPU's IRQ/NMI pins.  SharedSignalLine doesn't push to the CPU.
     auto* irqMgr = new SharedIrqManager(cpu45);
     cia1->setIrqLine(irqMgr->createLine());
+    eth->setIrqLine(irqMgr->createLine());       // iomapper.vhdl: ANDed into the CPU's IRQ
     vic4->setIrqLine(irqMgr->createLine());
     desc->deleters.push_back([irqMgr]() { delete irqMgr; });
 
@@ -1016,6 +1037,22 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // VIC-IV adds badline stall cycles; DMA halt and backlog stall the CPU.
     // Matches VHDL gs4510.vhdl phi_pause / phi_backlog mechanism.
     auto phiBacklog = std::make_shared<int>(0);
+    // A keycode frame's hyperrupt (etherload enabled) waits for the next
+    // instruction outside the hypervisor: trap $48 (gs4510.vhdl)
+    auto ethTrap = std::make_shared<bool>(false);
+    eth->setHyperruptHandler([ethTrap]() { *ethTrap = true; });
+    // machines/mega65.json "ethernet": {"tap": "tap0", "remoteControl": true,
+    // "capture": "frames.pcap"}
+    if (cfg.contains("ethernet") && cfg["ethernet"].is_object()) {
+        const json& e = cfg["ethernet"];
+        std::string err;
+        if (e.contains("remoteControl") && e["remoteControl"].is_boolean())
+            eth->setRemoteControl(e["remoteControl"].get<bool>());
+        if (e.contains("capture") && e["capture"].is_string() && !eth->openCapture(e["capture"].get<std::string>(), err))
+            m65Log()->warn("Ethernet capture: {}", err);
+        if (e.contains("tap") && e["tap"].is_string() && !eth->attachTap(e["tap"].get<std::string>(), err))
+            m65Log()->warn("Ethernet: {}", err);
+    }
     vic4->setStallBacklog(phiBacklog.get());
 
     // Scheduler: tick I/O devices after each CPU step (needed for cycle-by-cycle DMA).
@@ -1052,6 +1089,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     dma->setAudioBusy([audio]() { return audio->fetchBusy(); });
     opl->setClockSource(&speed->clocks);
     opl->reset();
+    eth->setClockSource(&speed->clocks);
     // $DExx/$DFxx reach the expansion port outside the Ethernet personality
     opl->setIoActive([keyReg]() { return keyReg->getCurrentPersonality() != IopersonalityMode::ETHERNET; });
     vdc->setMemory(physBus);
@@ -1123,7 +1161,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
         cpu45->setChargeBranches(v & 0x08);
     });
     vic4->setBadlineExtraCycles((Mega65MathDevice::CPU_CONTROL_RESET >> 4) & 3);
-    desc->schedulerStep = [dma, audio, opl, math, phiBacklog, speed, halfRatio, cpu45](MachineDescriptor& d) -> int {
+    desc->schedulerStep = [dma, audio, opl, math, phiBacklog, speed, halfRatio, cpu45, ethTrap](MachineDescriptor& d) -> int {
         // Advance devices by `cycles` CPU cycles: CPU-clocked devices by the
         // cycles, phi-clocked ones by the phi cycles that elapsed at this speed.
         const int real = halfRatio();
@@ -1201,6 +1239,10 @@ MachineDescriptor* Mega65MachineFactory::create() {
         cpu45->setTiming(real <= 4 ? MOS45GS02::Timing::Slow
                          : real == 7 ? MOS45GS02::Timing::C65 : MOS45GS02::Timing::Fast);
         auto* cpu = d.cpus[0].cpu;
+        if (*ethTrap && !cpu45->isHypervisor()) {
+            *ethTrap = false;
+            cpu45->enterHypervisor((uint16_t)(0x8000 + Mega65Ethernet::TRAP_ETHERNET * 4));
+        }
         int cycles = cpu->step();
         // The CPU's chip-RAM accesses hold off an audio fetch (at 40.5 MHz a
         // cycle is a clock; below it fetches wait anyway)

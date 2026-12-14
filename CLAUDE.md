@@ -30,7 +30,7 @@ CPU cores: 6502/6510/65C02, 45GS02, 65816, 6801/6803, 6809/HD6309, Z80, 8085, SM
 
 - **`make -j 12 all`** — CLI, GUI, MCP and all plugins (~70 `.so` in `lib/`).
 - **`make cli` / `gui` / `mcp`** — `bin/mmemu-cli`, `bin/mmemu-gui` (wxWidgets, SDL2, ALSA), `bin/mmemu-mcp`.
-- **`make -j 12 test`** — unit tests (**2020**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
+- **`make -j 12 test`** — unit tests (**2033**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
 - **`make test-mega65`** — 45GS02 cross-validation (needs `ca45`). **`make test-mcp`**, **`make test-gdb`**.
 - **`make man`** — man pages from the Markdown docs (`pandoc`; docs are read as GitHub Markdown).
 - **`make clean`**, **`make serve`**.
@@ -145,6 +145,7 @@ mmsim is presumed wrong when it disagrees with a reference. Fix mmsim to match; 
 - **GeoRAM** (gs4510.vhdl): registers only. `$D670`/`$D671` (hypervisor) base/mask; `$DFFF`/`$DFFE` latch only while they resolve to `$FFDxFFx` (sector buffer, CRAM2K, Ethernet I/O). The `$DExx` window's remap is overwritten in the VHDL, so it never reaches memory; xemu has no GeoRAM.
 - **`$D02F`** (viciv.vhdl): every write returns to C64 I/O unless it completes a knock with the previous write.
 - **Paddles / mouse** (iomapper.vhdl, multisid.vhdl): `$D620-$D623` read port 1 X/Y, port 2 X/Y; CIA1 PA7..6 = `01` gives `$D400`/`$D420` port 1 and `$D440`/`$D460` port 2, else swapped. mmsim's `mouse` slot fits a 1351 (port 1 or 2).
+- **Ethernet** (ethernet.vhdl): `$D6E0-$D6EF` (MEGA65/Ethernet I/O) and buffers at `$FFDE800` (`$D800-$DFFF` in Ethernet I/O, in place of colour RAM and the CIAs). Raw frames only: IP is the program's. 4 RX buffers (length/flags at +0/+1, FCS kept), TX padded to 60. DIP 2 + SHIFT+£ (`$E0`) enable etherload: a `65GSKEYCODE` frame with `$8000` traps `$48`. Host side: CLI `ethernet tap|capture|inject`.
 - **Model ID** $D629; FPGA date/ID $D630-$D635.
 - **Real hardware vs xemu**: RAM survives a reset (a program sees what an earlier one left; xemu clears it); PHP pushes bit 5 as 1 (E=1 per the VHDL; xemu pushes the real E); `$D67D` reads $00; the raster's frame, the hardware divider's rounding and the audio DMA's `sample_valid` bit differ.
 - **SD card**: the hypervisor reads its configuration from card sector 1; the MEGA65 mounts only unfragmented D81s.
@@ -154,6 +155,7 @@ mmsim is presumed wrong when it disagrees with a reference. Fix mmsim to match; 
 - The 6502 personality's ARR writes to `reg_addr`, whose high byte mmsim takes from the last operand address its address helpers saw (the VHDL's is set by more paths).
 - The flat 32-bit JMP/JSR/RTS follow the VHDL's quirks: code runs from the address + `$4000`, the indirect far JSRs push nothing, `JSR ($nnnn,X)` takes its low byte from the byte after the instruction, and the far RTS reads past the stack page.
 - The audio mixer has no modems or microphones: those sources are silent.
+- Ethernet: no video/CPU debug streams or raw RX capture; keycode frames' PS/2 scan codes don't reach the keyboard; a frame from the host waits for the RX FSM to be idle (the VHDL would miss one that starts too soon).
 - Floppy flux comes from the mounted disk spinning in the drive (the real hardware sees flux only from a physical drive). Written flux (`$0D` through `$D6A0`'s write gate) goes back to the image only as whole sectors with good CRCs; the F011's format commands and the read loopback (`$D1`) aren't modelled.
 - The audio DMA's fetches wait for the CPU's chip-RAM accesses as a count per instruction (taken as its first clocks), not clock by clock. The F018 DMA waits for an audio fetch only at 40 MHz. The divider's busy time takes a load or store's access as the instruction's last cycle.
 
@@ -180,7 +182,7 @@ Run from the repository directory: copies under `~/.local/share/mmsim/machines/`
 
 ## Current State (2026-12-09)
 
-- Build clean; 2020/2020 unit tests, MCP, GDB (8085, SM83) and Game Boy test-ROM suites pass.
+- Build clean; 2033/2033 unit tests, MCP, GDB (8085, SM83) and Game Boy test-ROM suites pass.
 - Recent work: #395 one device per plugin; #391 GUI machine switching, `SampleQueue`; CoCo NitrOS-9 / DriveWire 4 (#356); Model 100 REXCPM, RAMPAC, TPDD2, Disk/Video Interface (#358); Alice 32/90 (#357); TRS-80 DOSes (#372).
 - Open: leftovers #355 (CoCo 1/2, Dragon), #356 (CoCo 3/6309), #358 (Model 100), #372 (TRS-80); new machines #397-#410 (8-bit consoles), #413 (LOBO Max-80).
 - No GitHub release has been published yet.

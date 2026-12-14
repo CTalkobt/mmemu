@@ -59,6 +59,7 @@ void Mega65IoStub::reset() {
 }
 
 void Mega65IoStub::pushKey(uint8_t ascii, uint8_t petscii, uint8_t mods) {
+    if (m_typedHook) m_typedHook(ascii);
     // Held empty ($D60A.7 = 0) or full: the event is lost, as in iomapper.vhdl
     if (m_queueHeldEmpty || m_keyQueue.size() >= KEY_QUEUE_DEPTH) return;
     m_keyQueue.push_back({ascii ? ascii : (uint8_t)0xFF, petscii, (uint8_t)(mods & 0x7F)});

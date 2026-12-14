@@ -249,6 +249,69 @@ The pots reach the SIDs as iomapper.vhdl and multisid.vhdl route them, by CIA1 p
 
 `$D620`-`$D623` read port 1 X/Y and port 2 X/Y directly (c65uart.vhdl), whatever the CIA selects. A port with nothing on it reads `$FF`. Not modelled: the core's Amiga mouse translation (`mouse_input.vhdl`) and real paddles.
 
+### 4.14 Ethernet
+
+The Ethernet controller (`ethernet.vhdl`, `src/plugins/devices/mega65_ethernet/`) is a 100 Mbit MAC. It sends and receives raw Ethernet frames; it has no IP layer. ARP, IP addresses (DHCP or static), UDP/TCP ports and etherload's listener are the MEGA65 program's own work, so the emulated MEGA65 is a machine of its own on the network, with its own MAC (`02:47:53:65:65:65` from power-on) and its own IP.
+
+| Register | Use |
+|----|----|
+| `$D6E0` | read: bit 7 TX idle, 6 RX blocked (no free buffer), 4 remote control (DIP 2), 3 RX data valid, 0 reset. Write: bit 0 = 0 holds the controller and the PHY in reset, bit 1 = 0 the controller only; either restarts the RX ring |
+| `$D6E1` | 7/6 RX/TX IRQ enable, 5/4 RX/TX IRQ (read), 3 video stream, 2-1 free RX buffers (read, 3 = 3 or more). Writing bit 1 0→1 takes the next received frame |
+| `$D6E2`/`$D6E3` | TX size (12 bits; 98 from power-on) |
+| `$D6E4` | read: the number of RX buffers (4). Write: a command: `$01` send, `$00` stop, `$10`/`$11` 10/100 Mbit, and the debug commands |
+| `$D6E5` | 0 MAC filter, 1 no CRC check, 4 accept broadcast, 5 accept multicast (`$35` from power-on), and the clock phases |
+| `$D6E6`-`$D6E8` | MIIM: register (bits 4-0) and PHY (7-5); writing `$D6E6` reads the register, writing `$D6E8` writes `$D6E7`/`$D6E8` to it. A transfer takes about 280 µs; the last value reads until then |
+| `$D6E9`-`$D6EE` | the MAC address (debug values while the CRC check is off) |
+| `$D6EF` | debug: the buffer pointers, TX state or frames sent |
+
+The registers are decoded in the MEGA65 and Ethernet I/O personalities. The buffers are at `$FFDE800`-`$FFDEFFF`; in the Ethernet personality they are also all of `$D800`-`$DFFF`, in place of colour RAM, the CIAs and the sector buffer. Reads give the CPU's RX buffer and writes go to the TX buffer.
+
+**Receiving.** There are four buffers: the CPU's, and three that frames fill in turn. When all three are full, RX is blocked and frames are lost. A frame is at +2 with its FCS, followed by `$EA`. +0 and +1 are its length (FCS included), with these flags in +1:
+- bit 7: bad CRC;
+- bit 6: sent to our MAC;
+- bit 5: broadcast;
+- bit 4: multicast.
+
+A frame is kept if its CRC is good (or the check is off) and one of these holds:
+- it is multicast and multicast is accepted;
+- it is broadcast and broadcast is accepted;
+- it is sent to our MAC;
+- the MAC filter is off.
+
+The RX IRQ stays set while a frame waits.
+
+**Sending.** The CPU writes the frame (no preamble, no FCS) to the TX buffer, sets the size and writes `$01` to `$D6E4`. The controller pads it to 60 bytes and appends the FCS. Padding starts one byte late: the byte at the size still comes from the buffer. TX is busy for the frame's time on the wire plus the gap after it. The TX IRQ is set when the frame has gone and cleared by the next `$01`; it is set from power-on.
+
+**The PHY** answers at MIIM addresses 0 and 1, as a KSZ8081RNA/RND (the board's PHY, per the MEGA65 book): ID `$0022`/`$1560`, 100 Mbit full duplex. Its link is up while a TAP interface is attached (or after `ethernet link up`). Other addresses read `$FFFF`.
+
+**Etherload.** With DIP switch 2 (remote control) on, two things work:
+- **Keycode frames:** a frame with `65GSKEYCODE` at buffer offset 100 carries a keycode at 110/111. Keycode `$8000` makes the hypervisor trap `$48` (HYPPO runs `ETHLOAD.M65`), but only while etherload is enabled. Other codes are PS/2 scan codes, which mmsim doesn't feed to the keyboard.
+- **The beacon:** while etherload is enabled, an IPv6 UDP multicast to `ff02::1` port 4510 saying `mega65` goes out every second. Its source MAC, link-local address and checksum follow the MAC registers.
+
+SHIFT+£ (ASCII `$E0` from the scanner) toggles etherload's enable. Every such event toggles it, key repeats included, and a reset clears it. The VHDL table's comment says MEGA+SHIFT+£, but with MEGA held the C= table is used and gives `$00`. The enable isn't readable by a program; on real hardware the power LED blinks cyan while it is on.
+
+**The host side.** The CLI's `ethernet` command:
+
+```
+ethernet                     status
+ethernet tap [tap0]          attach a Linux TAP interface (create it first:
+                             sudo ip tuntap add tap0 mode tap user $USER; sudo ip link set tap0 up)
+ethernet detach              no link
+ethernet capture f.pcap|off  log every frame, both ways (emulated time stamps)
+ethernet remote on|off       DIP switch 2
+ethernet link up|down        the PHY's link, without a TAP
+ethernet inject <hex>        a frame from the network (FCS added)
+```
+
+`machines/mega65.json` can set them at start: `"ethernet": {"tap": "tap0", "remoteControl": true, "capture": "frames.pcap"}`.
+
+Not modelled:
+- the video and CPU debug streams (`$D6E1` bits 2-3, commands `$DC`/`$D4`/`$F1`/`$F2`);
+- the raw RX debug capture (`$DE`): frames are dropped while it is on;
+- the clock phase settings;
+- feeding keycode frames' PS/2 scan codes to the keyboard;
+- the RX FSM missing a frame that starts while it still files the last one: mmsim waits for the receive side to be free. A TAP's frames queue (up to 256) until then.
+
 ## 5. Development Status in mmsim
 
 The MEGA65 implementation includes the **45GS02 CPU** with hypervisor support, **VIC-IV** video (VIC-II/III/IV modes, FCM, NCM), **F018B DMA**, **MAP MMU**, **Math Accelerator**, dual SID, dual CIA, the **hardware keyboard scanner** and virtual keys, **buffered UARTs**, and **HYPPO hypervisor ROM** loading. Integration testing and further peripheral work is ongoing.
