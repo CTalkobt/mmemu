@@ -2,6 +2,7 @@
 #include "test_harness.h"
 #include "plugins/devices/audio_dma/main/audio_dma.h"
 #include "libmem/main/memory_bus.h"
+#include "plugins/45gs02/main/cpu45gs02.h"
 #include <vector>
 
 namespace {
@@ -307,23 +308,87 @@ TEST_CASE(audio_dma_fetch_clocks) {
     ASSERT_EQ((int)(f.rd(0xD711) & 0x40), 0);
 }
 
-// The CPU's chip-RAM clocks come first: a fetch in flight waits them out
-// (gs4510.vhdl: the shadow RAM serves the CPU; is_pending_dma_access_lower)
+// A fetch completes on the first clock from its posting that the CPU left
+// chip RAM free, its byte the clock after (gs4510.vhdl, checked in GHDL):
+// the CPU's instructions report their free clocks (MOS45GS02::busFree)
 TEST_CASE(audio_dma_fetch_waits_for_cpu) {
     Fixture f;
     f.bus.write8(0x1000, 0x11);
+    f.bus.write8(0x1001, 0x22);
+    f.bus.write8(0x1002, 0x33);
     f.setup(0, 0x1000, 0x1100, 0x100000);
     f.wr(0xD720, 0x82);
-    f.a.advance(17);                             // the fetch starts
-    f.a.addCpuBusy(4);                           // an instruction's 4 chip-RAM reads
-    f.a.advance(5);
+    f.a.advance(17);                             // the fetch is posted for 2 clocks on
+    f.a.addCpuBus(6, 0x02);                      // INC zp (C.DCWC): free only on clock 1
+    f.a.advance(6);
     ASSERT_EQ((int)(uint16_t)f.a.channelValue(0), 0);
     ASSERT(f.a.fetchBusy());
-    f.a.advance(2);                              // 4 held + 3 its own
+    f.a.advance(1);                              // clock 6 free (no instruction): the byte
     ASSERT_EQ((int)(uint16_t)f.a.channelValue(0), 0x1100);
     ASSERT(!f.a.fetchBusy());
+    // stores only (four STA abs, CCCW): the next sample, due at clock 33,
+    // waits for the free clock after them (clock 40)
+    f.a.addCpuBus(16, 0);
+    f.a.advance(16);
+    ASSERT_EQ((int)(uint16_t)f.a.channelValue(0), 0x1100);
+    ASSERT(f.a.fetchBusy());
+    f.a.advance(1);
+    ASSERT_EQ((int)(uint16_t)f.a.channelValue(0), 0x2200);
     // below 40 MHz a fetch is never "busy" for the F018 DMA (it cannot finish)
     f.fullSpeed = false;
     f.a.advance(16);
     ASSERT(!f.a.fetchBusy());
+}
+
+// The CPU's instructions hold off the fetches clock by clock: a loop of NOPs,
+// loads, read-modify-writes, stores, (zp),Y loads, LDQ and JSR/RTS, with
+// channel 0 fetching 16-bit samples as fast as it can. A GHDL simulation of
+// gs4510.vhdl takes 548 clocks a pass and fetches 56 bytes in it.
+TEST_CASE(audio_dma_fetches_between_cpu_accesses_ghdl) {
+    Fixture f;
+    MOS45GS02 cpu;
+    cpu.setDataBus(&f.bus);
+    cpu.reset();
+    std::vector<uint8_t> prog = { 0xA0, 0x00, 0x4B };            // LDY #0, TAZ
+    const uint16_t loop = 0x1003;
+    auto rep = [&](int n, std::vector<uint8_t> b) { for (int i = 0; i < n; i++) prog.insert(prog.end(), b.begin(), b.end()); };
+    rep(12, {0xEA});
+    rep(12, {0xAD, 0x00, 0x30});
+    rep(12, {0xEE, 0x00, 0x30});
+    rep(12, {0x8D, 0x00, 0x30});
+    rep(12, {0xB1, 0x80});
+    rep(12, {0xA5, 0x90});
+    rep(8, {0x42, 0x42, 0xA5, 0xA0});
+    rep(1, {0xA9, 0x00, 0xA2, 0x00, 0xA0, 0x00, 0x4B});
+    rep(12, {0x20, 0x00, 0x50});
+    rep(1, {0x4C, (uint8_t)(loop & 0xFF), (uint8_t)(loop >> 8)});
+    for (size_t i = 0; i < prog.size(); i++) f.bus.write8(0x1000 + (uint32_t)i, prog[i]);
+    f.bus.write8(0x5000, 0x60);                                   // RTS
+    f.bus.write8(0x80, 0x00); f.bus.write8(0x81, 0x30);
+    for (int r = 0; r < 4; r++) cpu.regWrite(r, 0);
+    cpu.regWrite(5, 0x01F0); cpu.regWrite(7, 0x04); cpu.regWrite(6, 0x1000);
+    f.setup(0, 0x4000, 0xFFFF, 0xFFFFFF);
+    f.wr(0xD720, 0xC3);                                           // on, repeat, 16-bit
+    f.wr(0xD711, 0x80);
+    std::vector<uint64_t> passClocks, passFetches;
+    uint64_t clocks = 0, fetches = 0, lastClk = 0, lastFetch = 0;
+    uint32_t prevAddr = f.addr(0);
+    for (int i = 0; i < 20000 && passClocks.size() < 8; i++) {
+        if ((uint16_t)cpu.regRead(6) == loop) {
+            if (lastClk) { passClocks.push_back(clocks - lastClk); passFetches.push_back(fetches - lastFetch); }
+            lastClk = clocks; lastFetch = fetches;
+        }
+        const int cyc = cpu.step();
+        f.a.addCpuBus((uint32_t)cyc, cpu.busFree());
+        f.a.advance((uint64_t)cyc);
+        clocks += (uint64_t)cyc;
+        const uint32_t a = f.addr(0);
+        fetches += (a - prevAddr) & 0xFFFFFF;                       // one address step a byte
+        prevAddr = a;
+    }
+    ASSERT_EQ((int)passClocks.size(), 8);
+    for (size_t k = 1; k < passClocks.size(); k++) {
+        ASSERT_EQ((int)passClocks[k], 548);
+        ASSERT_EQ((int)passFetches[k], 56);
+    }
 }

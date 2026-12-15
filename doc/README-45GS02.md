@@ -98,21 +98,21 @@ Register encoding: `A`/`X` control the lower half, `Y`/`Z` control the upper hal
 Physical Address = `vaddr + (offset << 8)` for enabled blocks.
 
 ### 3.3 Instruction Timing
-Each instruction's cycle count comes from a table chosen by the CPU speed. The tables are xemu's, in `timings_45gs02.h`. xemu's 40 MHz numbers were measured on a MEGA65 with LGB's [MEGAcyc](https://github.com/lgblgblgb/megacyc).
+Each instruction's cycle count comes from a table chosen by the CPU speed (`timings_45gs02.h`). A GHDL simulation of `gs4510.vhdl` checks every count: every opcode and its `NEG NEG` and `NOP` forms, at each speed. [README-45GS02-TIMING.md](README-45GS02-TIMING.md) lists them all, with the rules and the clocks each instruction leaves chip RAM idle.
 
 | Speed | Table | Extra cycles |
 |-------|-------|--------------|
-| 1 and 2 MHz | 6502 (`TIMINGS_6502C65`) | +1 for an indexed read that crosses a page (`abs,X`, `abs,Y`, `(zp),Y`) |
-| 3.5 MHz | 65CE02 | none |
-| 40.5 MHz | measured (`TIMINGS_65GS_FAST`) | none |
+| 1 and 2 MHz | `cycle_count_lut`, 6502 column | a taken branch (`$D710` bit 3); the 4502-only forms as measured |
+| 3.5 MHz | `cycle_count_lut`, 4502 column | the Q `($nn)` forms (except STQ), Q read-modify-writes and Q `[$nn]` forms as measured |
+| 40.5 MHz | MEGAcyc's measurements (`TIMINGS_65GS_FAST`), checked in GHDL | taken branches |
 
-At every speed:
-- **Prefixed instructions:** prefix bytes cost what NEG (`$42`) and NOP (`$EA`) cost at that speed. The 32-bit forms (`NEG NEG`, `NOP` and `NEG NEG NOP`) have their own counts.
-- **8-bit branches:** a taken branch costs 1 more (2 at 40.5 MHz), plus 1 if the target is on a different page from the offset byte. `BRA` is always taken, so only the page cost applies.
-- **BBR/BBS:** 1 more when taken, plus 1 for a page change.
-- **16-bit branches:** 1 more when taken.
+- **Prefixes:** at 40.5 MHz the 32-bit forms have their own counts. Below it, each prefix byte costs its own table entry.
+- **Branches:** no speed charges an indexed page crossing. At 40.5 MHz a taken 8-bit branch costs 2 more, and BBR/BBS and 16-bit branches 1 more (BRA's are in the table). At 1 and 2 MHz a taken 8-bit branch costs 1 more, plus 1 if the target's page differs from the next instruction's; a taken 16-bit branch (BRA included, BSR not) costs 1 more.
+- **Interrupts:** below 40.5 MHz, BRK, IRQ and NMI cost 7 cycles more while `$D710` bit 1 is set.
 
 The MEGA65 sets the timing from the speed select (`$D031`/`$D054`, POKE 0) on every step, warp or not. The hypervisor always runs at 40.5 MHz. Not modelled: the extra cycle the book gives read-modify-write instructions on `$D019`.
+
+At 40.5 MHz the CPU also reports, after each instruction, which of its clocks left chip RAM idle (`busFree()`, from the simulated patterns in `bus_45gs02.h`). A read that reaches no chip RAM frees its clocks too. The MEGA65's audio DMA fetches only on such clocks. A 6502-personality instruction reports none.
 
 ### 3.4 Hypervisor Mode
 

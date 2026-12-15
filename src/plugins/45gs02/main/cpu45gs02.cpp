@@ -1,6 +1,7 @@
 #include "libcore/main/intercept.h"
 #include "cpu45gs02.h"
 #include "timings_45gs02.h"
+#include "bus_45gs02.h"
 #include "libdebug/main/execution_observer.h"
 #include "plugins/devices/map_mmu/main/map_mmu.h"
 #include "util/logging.h"
@@ -218,18 +219,19 @@ uint8_t MOS45GS02::read8(uint16_t addr) {
     // Hypervisor mode: $8000-$BFFF reads from hypervisor RAM
     if (m_state.hypervisor && m_hyperRam && addr >= 0x8000 && addr <= 0xBFFF) {
         uint16_t off = addr - 0x8000;
+        ++m_otherReads;
         return (off < m_hyperRomSize) ? m_hyperRam[off] : 0xFF;
     }
     if (m_fastPages && addr > 1 && !m_bus->getObserver() &&
         !(m_fastPhysBus && m_fastPhysBus->getObserver())) {
         if (const uint8_t* p = m_fastPages[addr >> 8]) {
-            if (m_fastChip && m_fastChip[addr >> 8]) ++m_chipAccesses;
+            if (m_fastChip && m_fastChip[addr >> 8]) ++m_chipAccesses; else ++m_otherReads;
             return p[addr & 0xFF];
         }
     }
     if (!m_bus) return 0xFF;
     const uint32_t pa = translate(addr);
-    if (pa < 0x80000) ++m_chipAccesses;
+    if (pa < 0x80000) ++m_chipAccesses; else ++m_otherReads;
     return m_bus->read8(pa);
 }
 void MOS45GS02::write8(uint16_t addr, uint8_t val) {
@@ -249,7 +251,7 @@ uint8_t MOS45GS02::read8_phys(uint32_t physAddr) {
     // 32-bit physical access bypasses MapMmu overlay (hypervisor RAM, I/O hooks).
     // Route directly to the physical bus when MapMmu is in use.
     IBus* phys = m_mapMmu ? m_mapMmu->getPhysBus() : nullptr;
-    if ((physAddr & 0x0FFFFFFF) < 0x80000) ++m_chipAccesses;
+    if ((physAddr & 0x0FFFFFFF) < 0x80000) ++m_chipAccesses; else ++m_otherReads;
     return (phys ? phys : m_bus) ? (phys ? phys : m_bus)->read8(physAddr & 0x0FFFFFFF) : 0xFF;
 }
 void MOS45GS02::write8_phys(uint32_t physAddr, uint8_t val) {
@@ -360,6 +362,8 @@ int MOS45GS02::step() {
     }
     m_state.haltLine = 0;
     m_lastStepKind = StepKind::Instruction;
+    m_chipAccesses = m_otherReads = 0;
+    m_busFree = 0;
 
     // Interrupts, as gs4510.vhdl's check_for_interrupts: between MAP and EOM
     // nothing is latched (and the NMI edge detector waits); in $D67D bit 6's
@@ -1300,13 +1304,15 @@ int MOS45GS02::step() {
         case 0x0F: case 0x1F: case 0x2F: case 0x3F: case 0x4F: case 0x5F: case 0x6F: case 0x7F: {
             uint16_t a = getZp(); operandLow((uint8_t)a); uint8_t v = read8(a); int8_t r = (int8_t)read8(m_state.pc++); 
             uint8_t bit = (op >> 4);
-            if (!(v & (1 << bit))) m_state.pc += r; 
+            m_bbTaken = !(v & (1 << bit));
+            if (m_bbTaken) m_state.pc += r;
             break;
         }
         case 0x8F: case 0x9F: case 0xAF: case 0xBF: case 0xCF: case 0xDF: case 0xEF: case 0xFF: {
             uint16_t a = getZp(); operandLow((uint8_t)a); uint8_t v = read8(a); int8_t r = (int8_t)read8(m_state.pc++); 
             uint8_t bit = ((op - 0x8F) >> 4);
-            if (v & (1 << bit)) m_state.pc += r; 
+            m_bbTaken = (v & (1 << bit)) != 0;
+            if (m_bbTaken) m_state.pc += r;
             break;
         }
 
@@ -1525,6 +1531,16 @@ int MOS45GS02::step() {
     if (!m_state.haltLine)
         m_state.cycles = cyclesAtStart + instructionCycles(op, opPc, isQuad, is32BitInd,
                                                            negNegPrefixes, nopPrefixes, pageCrossed);
+    {
+        namespace B = bus45gs02;
+        const B::Pattern& pt = (isQuad && is32BitInd) ? B::BUS_NEG_NEG_NOP[op]
+                             : isQuad ? B::BUS_NEG_NEG[op] : is32BitInd ? B::BUS_NOP[op] : B::BUS[op];
+        m_busFree = pt.free;
+        if (m_otherReads) {
+            m_busFree |= pt.data;                       // its operand read reached no chip RAM
+            if (!m_chipAccesses) m_busFree |= pt.code;  // nor anything else (hypervisor code, I/O)
+        }
+    }
     return (int)(m_state.cycles - cyclesAtStart);
 }
 
@@ -1535,35 +1551,52 @@ int MOS45GS02::instructionCycles(uint8_t op, uint16_t opPc, bool quad, bool ind3
     namespace T = timings45gs02;
     const uint8_t* tbl = m_timing == Timing::Slow ? T::SLOW : m_timing == Timing::C65 ? T::C65 : T::FAST;
     int cyc;
-    if (quad && ind32 && T::NEG_NEG_NOP[op]) cyc = T::NEG_NEG_NOP[op];
-    else if (quad && T::NEG_NEG[op])         cyc = T::NEG_NEG[op];
-    else if (ind32 && T::NOP[op])            cyc = T::NOP[op];
-    else                                     cyc = tbl[op];
+    if (m_timing == Timing::Fast) {
+        if (quad && ind32 && T::NEG_NEG_NOP[op]) cyc = T::NEG_NEG_NOP[op];
+        else if (quad && T::NEG_NEG[op])         cyc = T::NEG_NEG[op];
+        else if (ind32 && T::NOP[op])            cyc = T::NOP[op];
+        else                                     cyc = tbl[op];
+    } else {
+        // Below 40.5 MHz the phi backlog charges each byte from the speed's
+        // own column of cycle_count_lut, prefixes included. A GHDL run of
+        // every form measures a cycle more for some (the backlog runs dry:
+        // the CPU runs one instruction ahead of it only when it charges):
+        // at 1/2 MHz the NEG NEG forms (2 for the (zp) ones), CLE, JSR (ind)
+        // and the (zp),Z ops; at 3.5 MHz the Q (zp) forms but STQ, the Q
+        // read-modify-writes and the Q [zp] forms.
+        cyc = tbl[op];
+        if (m_timing == Timing::Slow) {
+            if (quad) cyc += (!ind32 && tbl[op] == 0) ? 2 : 1;
+            else if (!ind32 && (op == 0x02 || op == 0x22 || (op & 0x1F) == 0x12)) cyc += 1;
+        } else if (quad) {
+            const bool rmw = ((op & 0x07) == 0x06 && (op < 0x80 || op >= 0xC0)) || op == 0x44 || op == 0x54;   // shifts, INQ, DEQ in memory
+            if (ind32 || rmw || ((op & 0x1F) == 0x12 && op != 0x92)) cyc += 1;
+        }
+    }
     cyc += negNegs * 2 * tbl[0x42] + nops * tbl[0xEA];
 
-    // Taken branches. At 40.5 MHz (xemu _BRA/_BRA16, measured): an 8-bit
-    // one costs 2 more, and 1 more if the target is on another page than
-    // the offset byte; BBR/BBS 1 more (+ the page); 16-bit ones 1 more. At
-    // 1 and 2 MHz (gs4510.vhdl, charge_for_branches_taken): an 8-bit one,
-    // BRA included, 1 more, and 1 more if the target's page differs from
-    // the next instruction's; a 16-bit one (BSR included) 1 more; BBR/BBS
-    // nothing. At 3.5 MHz nothing: the 65CE02 never charges for them.
+    // Taken branches (gs4510.vhdl, checked by a GHDL run of every opcode).
+    // At 40.5 MHz an 8-bit one costs 2 more (BRA's are in the table),
+    // BBR/BBS and 16-bit ones 1 more (BRA's again in the table), with no
+    // page crossing charge. At 1 and 2 MHz (charge_for_branches_taken) an
+    // 8-bit one, BRA included, costs 1 more, and 1 more if the target's
+    // page differs from the next instruction's; a 16-bit one 1 more (BRA
+    // included, BSR not: it takes CallSubroutine, not B16TakeBranch);
+    // BBR/BBS nothing. At 3.5 MHz nothing: the 65CE02 never charges them.
     const uint8_t p = m_state.p;
     const uint16_t pc = m_state.pc;
     static const uint8_t flag[4] = { FLAG_N, FLAG_V, FLAG_C, FLAG_Z };
-    const bool b8 = (op & 0x1F) == 0x10;
-    const bool b8Taken = op == 0x80 || (b8 && ((p & flag[op >> 6]) != 0) == ((op & 0x20) != 0));
-    const bool b16 = (op & 0x1F) == 0x13;
+    const bool cond = ((p & flag[op >> 6]) != 0) == ((op & 0x20) != 0);
+    const bool b8Taken = op == 0x80 || ((op & 0x1F) == 0x10 && cond);
+    const bool b16Taken = op == 0x83 || ((op & 0x1F) == 0x13 && cond);
     if (m_timing == Timing::Fast) {
-        auto crossFrom = [&](uint16_t offsetByte) { return ((pc ^ offsetByte) & 0xFF00) ? 1 : 0; };
-        if (op == 0x80) cyc += crossFrom((uint16_t)(opPc + 1));   // always taken, in the table
-        else if (b8Taken) cyc += 2 + crossFrom((uint16_t)(opPc + 1));
-        else if (b16) { if (pc != (uint16_t)(opPc + 3)) cyc += 1; }
-        else if ((op & 0x0F) == 0x0F && pc != (uint16_t)(opPc + 3))   // BBR/BBS taken
-            cyc += 1 + crossFrom((uint16_t)(opPc + 2));
+        if (op == 0x80 || op == 0x83) {}
+        else if (b8Taken) cyc += 2;
+        else if (b16Taken) cyc += 1;
+        else if ((op & 0x0F) == 0x0F && m_bbTaken) cyc += 1;   // BBR/BBS taken
     } else if (m_timing == Timing::Slow && m_chargeBranches) {
         if (b8Taken) cyc += 1 + (((pc ^ (uint16_t)(opPc + 2)) & 0xFF00) ? 1 : 0);
-        else if (op == 0x63 || (b16 && pc != (uint16_t)(opPc + 3))) cyc += 1;
+        else if (b16Taken) cyc += 1;
     }
     (void)pageCrossed;   // the VHDL charges no indexed page crossing
     return cyc;

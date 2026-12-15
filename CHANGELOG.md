@@ -7,6 +7,15 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### 45GS02: instruction timing and bus use from a GHDL simulation of gs4510.vhdl (#2)
+
+- `tests/45gs02/ghdl/` simulates mega65-core's `gs4510.vhdl` in GHDL. It runs every opcode and its `NEG NEG` and `NOP` forms at 40.5, 3.5, 2 and 1 MHz and records each instruction's cycles and its chip-RAM use clock by clock. `run.sh <mega65-core>` regenerates the results (`timings.csv`), `bus_45gs02.h` and the new `doc/README-45GS02-TIMING.md`, a table of every form for MEGA65 programmers.
+- 40.5 MHz: 361 of the 372 forms matched MEGAcyc's numbers already. Taken 8-bit branches and BBR/BBS no longer cost a clock more for a page crossing: that came from xemu's generic `_BRA`, and the VHDL has no such cost. `ADC [$nn],Z` and `LDA [$nn],Z` now take 10 clocks, like the other far `($nn),Z` reads (MEGAcyc: 14 and 13).
+- 1, 2 and 3.5 MHz: a prefixed form now costs each byte's entry in the speed's `cycle_count_lut` column. Before, it used the 40.5 MHz counts, so `ORQ $nn` cost 9 cycles at 1 MHz, not 4. At 1 and 2 MHz, `BRA rrrr` now pays the taken-branch cycle and `BSR` no longer does. The extra cycle some 4502-only forms lose to the phi backlog is charged as measured.
+- Taken 16-bit branches and BBR/BBS are decided from the flags and the bit, so a taken branch to the next instruction costs the taken time.
+- Audio DMA: the CPU now reports, after each instruction, which of its clocks left chip RAM idle (`busFree()`). A fetch takes the first idle clock after it is posted, and the next one is posted 3 clocks later. Before, the CPU's chip-RAM accesses were a count taken as the instruction's first clocks. A loop of NOPs, loads, read-modify-writes, stores, `($nn),Y`, LDQ and JSR/RTS now takes 548 clocks and 56 fetches a pass, as in the simulation.
+- Tests: `gs02_timing_every_form_ghdl` (the simulated program run at each speed, each instruction's cycles and idle clocks), `audio_dma_fetches_between_cpu_accesses_ghdl`, and a rewritten `audio_dma_fetch_waits_for_cpu`.
+
 ### MEGA65: instant format on D81 images (optional), the motor clears disk changed
 
 - `disk instant-format on|off` (CLI), or `"floppy": {"instantFormat": true}` in `machines/mega65.json`. Off by default. When on, a format command on a D81 image completes at once, as xemu does, instead of leaving BUSY set as the VHDL does. An automatic format also fills the track's sectors as the real-drive format lays them down, so BASIC's `HEADER "NAME",ID` formats the mounted image.
