@@ -30,7 +30,7 @@ CPU cores: 6502/6510/65C02, 45GS02, 65816, 6801/6803, 6809/HD6309, Z80, 8085, SM
 
 - **`make -j 12 all`** — CLI, GUI, MCP and all plugins (~70 `.so` in `lib/`).
 - **`make cli` / `gui` / `mcp`** — `bin/mmemu-cli`, `bin/mmemu-gui` (wxWidgets, SDL2, ALSA), `bin/mmemu-mcp`.
-- **`make -j 12 test`** — unit tests (**2050**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
+- **`make -j 12 test`** — unit tests (**2051**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
 - **`make test-mega65`** — 45GS02 cross-validation (needs `ca45`). **`make test-mcp`**, **`make test-gdb`**.
 - **`make man`** — man pages from the Markdown docs (`pandoc`; docs are read as GitHub Markdown).
 - **`make clean`**, **`make serve`**.
@@ -153,7 +153,7 @@ mmsim is presumed wrong when it disagrees with a reference. Fix mmsim to match; 
 
 ### Known MEGA65 gaps in mmsim
 
-- The flat 32-bit JMP/JSR/RTS follow the VHDL's quirks: code runs from the address + `$4000`, the indirect far JSRs push nothing, `JSR ($nnnn,X)` takes its low byte from the byte after the instruction, and the far RTS reads past the stack page.
+- The flat 32-bit JMP/JSR/RTS follow a real MEGA65 (issue #9 runs, core $D630-$D635 = `2C 08 6B 4C B2 03`): code runs from the address + `$4000`; the indirect far JSRs push nothing; the dereferences latch each byte a read late, so `($nnnn)`/`($nnnn,X)` take the low byte from the byte after the instruction and far RTS from the second byte after its `$60` (bytes 1-3: `$nnnn`+1..3, the scaled address +0..2, SP+2..4); far JSR pushes next instruction + 1 and never writes its first push (SP drops by 4; the top byte is whatever the stack held). A far JSR + far RTS doesn't come back on hardware. The far RTS reads past the stack page.
 - The audio mixer has no modems or microphones: those sources are silent.
 - Ethernet: no video/CPU debug streams or raw RX capture; a frame from the host waits for the RX FSM to be idle (the VHDL would miss one that starts too soon). PS/2 keys share the keyboard matrix (the VHDL ANDs a matrix of their own). NAT: no IP fragments, TCP options past MSS, UDP forwarding or IPv6.
 - Floppy flux comes from the mounted disk spinning in the drive (the real hardware sees flux only from a physical drive). Written flux (`$0D` through `$D6A0`'s write gate, or a format) goes back to the image only as whole sectors with good CRCs. Sector reads and writes on the "real" drive use the image directly; `$D6A2` (data rate) isn't modelled.
@@ -182,7 +182,7 @@ Run from the repository directory: copies under `~/.local/share/mmsim/machines/`
 
 ## Current State (2026-12-09)
 
-- Build clean; 2050/2050 unit tests, MCP, GDB (8085, SM83) and Game Boy test-ROM suites pass.
+- Build clean; 2051/2051 unit tests, MCP, GDB (8085, SM83) and Game Boy test-ROM suites pass.
 - Recent work: #395 one device per plugin; #391 GUI machine switching, `SampleQueue`; CoCo NitrOS-9 / DriveWire 4 (#356); Model 100 REXCPM, RAMPAC, TPDD2, Disk/Video Interface (#358); Alice 32/90 (#357); TRS-80 DOSes (#372).
 - Open: leftovers #355 (CoCo 1/2, Dragon), #356 (CoCo 3/6309), #358 (Model 100), #372 (TRS-80); new machines #397-#410 (8-bit consoles), #413 (LOBO Max-80).
 - No GitHub release has been published yet.
