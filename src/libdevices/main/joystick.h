@@ -27,11 +27,17 @@ public:
      * 1 = idle, 0 = pressed.
      */
     void setState(uint8_t bits);
+    /**
+     * A second source on the same lines (the MEGA65's PS/2 keyboard
+     * joystick): its pressed switches (0 bits) add to setState's.
+     */
+    void setSecondary(uint8_t bits) { m_secondary = bits & 0x1F; }
     /** Bits 0-4: up, down, left, right, fire (0 = pressed). */
-    uint8_t state() const { return m_state; }
+    uint8_t state() const { return m_state & m_secondary; }
 
 private:
     uint8_t m_state; // Bits 0-4 are active-low
+    uint8_t m_secondary = 0x1F;
     uint8_t m_ddr;
 };
 

@@ -127,6 +127,15 @@ The F011 controller (`$D080-$D09F`, `src/plugins/devices/sdcard/main/f011.cpp`) 
 - **A host `.d81`**: CLI `disk mount 8 <file.d81>` (`disk eject 8`), the GUI's Drive Status pane, or MCP attaches an 800 KB image file to unit 8 or 9; it replaces the SD card's image until ejected, and writes go straight to the file. Swapping disks sets the disk-changed signal, so the DOS rereads the directory.
 - **Disk buffers**: the 4 KB at `$FFD6000` hold the F011 buffer (`+$C00`) and the SD card buffer (`+$E00`). `$DE00` (after SD command `$81`) shows the one `$D689` bit 7 selects, except in the hypervisor, which always sees the SD card buffer.
 - With no disk, `DIR` ends with `74,DRIVE NOT READY`.
+- **The real drive**: `$D6A1` (`sdcardio.vhdl`) bit 0 / bit 2 put drive 0 / 1 on the real floppy drive instead of a D81 image; drive 1's bit is set from power-on, and outside the hypervisor a bit can be set but not cleared. HYPPO clears drive 0's when it mounts `MEGA65.D81`. In mmsim the "real" drive's disk is the one mounted on that unit (a host `.d81`, else the SD card's image).
+- **Flux**: with the motor on, the track under the head turns as MFM (300 rpm, 2 µs cells: 100000 cells a turn), as the DMA's floppy modes and `$D6A0` see it. As on a 1581 disk the sides are swapped: head 1 (`$D080` bit 3 set) holds the sectors whose ID field says side 0.
+- **Formatting** (`$A0`-`$AF`, the VHDL's `FDC(Auto)FormatTrack`) works only on a drive `$D6A1` puts on the real drive. BUSY goes up, and from the end of the next index pulse one turn of MFM goes down through the VHDL's encoder (`mfm_bits_to_gaps.vhdl`: 16 cells a byte, a two-byte buffer, `$D088`'s clock pattern latched with each byte), until the next index:
+  - `$A0`/`$A4` (the MEGA65 ROM's `HEADER` uses `$A4`): the track itself: 13 bytes of gap, a track info block (`$65`, track, `$51`, encoding, `$D085`), then sectors numbered from 1 with ID fields from `$D084`/`$D086`, gaps of `$4E`/`$00`, and data the state machine's counter (`(62 + i) & $FF`; zeros on track `$27`, the directory). 10 sectors fit on a turn.
+  - `$A8`/`$AC`: the same with no gaps between the fields (track at once).
+  - `$A1`/`$A5`/`$A9`/`$AD`: unbuffered, the old C65 ROM's way: DRQ asks for each byte at `$D087`; LOST is set when the encoder runs dry.
+
+  When the gate closes, each sector with good CRCs for the track and side under the head goes to the disk image. On a D81 image (not the real drive) the VHDL ignores the command but leaves BUSY set until the next command, so the ROM's `HEADER "NAME",ID` waits for ever there, as it would on a MEGA65; a short `HEADER "NAME"` (no ID) doesn't format.
+- The read loopback (`$D1`) can't be turned on: the VHDL decodes commands with their low two bits cleared, so `$D1` is `$D0` (loopback off).
 
 The MEGA65 installs no KERNAL intercept (`cbm.kernal.fileio`), so `LOAD`/`SAVE` always go through the ROM's DOS.
 
@@ -138,7 +147,7 @@ Before HYPPO sees a user-mode trap, the machine's call intercepts may serve it (
 - `intercept set hdos filename <NAME>` overrides the name (empty: off); `intercept set hdos path <dir>` changes the folder; `intercept off hdos` hands every call to HYPPO.
 - Remove a function from `functions` to let HYPPO serve it from the SD card; `"intercepts": []` for none. Without an `"intercepts"` key the machine uses this default list.
 
-Not emulated: real floppy drives (`$D6A0`), 64 MB MEGA disk images (`$D68B` bits 6-7), D64/D71 image modes, the FDC interrupt, and the delays of a real drive.
+Not emulated: a physical drive (the "real" drive's disk is a mounted image), sector reads and writes through the drive's flux (they use the image directly, at once), `$D6A1` bits 1 and 3 (kept only) and 4-7 (read 0), the `$D6A2` data rate (DD only), 64 MB MEGA disk images (`$D68B` bits 6-7), D64/D71 image modes, the FDC interrupt, and the delays of a real drive.
 
 See [README-45GS02.md](README-45GS02.md) for detailed hypervisor register maps.
 
@@ -282,18 +291,25 @@ The RX IRQ stays set while a frame waits.
 
 **Sending.** The CPU writes the frame (no preamble, no FCS) to the TX buffer, sets the size and writes `$01` to `$D6E4`. The controller pads it to 60 bytes and appends the FCS. Padding starts one byte late: the byte at the size still comes from the buffer. TX is busy for the frame's time on the wire plus the gap after it. The TX IRQ is set when the frame has gone and cleared by the next `$01`; it is set from power-on.
 
-**The PHY** answers at MIIM addresses 0 and 1, as a KSZ8081RNA/RND (the board's PHY, per the MEGA65 book): ID `$0022`/`$1560`, 100 Mbit full duplex. Its link is up while a TAP interface is attached (or after `ethernet link up`). Other addresses read `$FFFF`.
+**The PHY** answers at MIIM addresses 0 and 1, as a KSZ8081RNA/RND (the board's PHY, per the MEGA65 book): ID `$0022`/`$1560`, 100 Mbit full duplex. Its link is up while NAT or a TAP interface is attached (or after `ethernet link up`). Other addresses read `$FFFF`.
 
 **Etherload.** With DIP switch 2 (remote control) on, two things work:
-- **Keycode frames:** a frame with `65GSKEYCODE` at buffer offset 100 carries a keycode at 110/111. Keycode `$8000` makes the hypervisor trap `$48` (HYPPO runs `ETHLOAD.M65`), but only while etherload is enabled. Other codes are PS/2 scan codes, which mmsim doesn't feed to the keyboard.
+- **Keycode frames:** a frame with `65GSKEYCODE` at buffer offset 100 carries a keycode at 110/111. Keycode `$8000` makes the hypervisor trap `$48` (HYPPO runs `ETHLOAD.M65`), but only while etherload is enabled. Other codes are PS/2 scan codes (bits 7-0, bit 8 extended, bit 12 released), which go to the keyboard as `ps2_to_matrix.vhdl` maps them (`src/plugins/devices/keyboard/main/mega65_ps2_keys.cpp`): into the matrix and through the scanner, as a virtual key is. UP/LEFT are CRSR DOWN/RIGHT with right SHIFT; NUM LOCK (HELP) toggles a joystick lock that turns W/A/S/D and left SHIFT into joystick 1 and the cursor keys and SPACE into joystick 2; the keypad codes `$7D`, `$7A`, `$6C`, `$69`, `$70`, `$73` are joystick lines always; CAPS LOCK toggles on release and PAGE UP is RESTORE. `$D612` bit 1 (PS/2 input, set from power-on) clear ignores them.
 - **The beacon:** while etherload is enabled, an IPv6 UDP multicast to `ff02::1` port 4510 saying `mega65` goes out every second. Its source MAC, link-local address and checksum follow the MAC registers.
 
 SHIFT+£ (ASCII `$E0` from the scanner) toggles etherload's enable. Every such event toggles it, key repeats included, and a reset clears it. The VHDL table's comment says MEGA+SHIFT+£, but with MEGA held the C= table is used and gives `$00`. The enable isn't readable by a program; on real hardware the power LED blinks cyan while it is on.
 
-**The host side.** The CLI's `ethernet` command:
+**The host side.** Two ways to connect the cable:
+
+- **User-mode NAT** (`ethernet nat`, `src/plugins/devices/mega65_ethernet/main/user_net.cpp`): a small router on the far end, as QEMU's "user" network, with no TAP or root. The MEGA65's network is 10.0.2.0/24: DHCP gives it 10.0.2.15; 10.0.2.2 is the gateway and the host (connections to it reach the host's 127.0.0.1); 10.0.2.3 is DNS (forwarded to the host's resolver). The router answers ARP for every address but the asker's, so a MEGA65 set up by hand with any gateway works too. UDP and TCP go out through host sockets (so the MEGA65 appears as the host on the network); pings to 10.0.2.2/.3 are answered, others need the host's unprivileged ping sockets (`net.ipv4.ping_group_range`). `ethernet forward [addr:]hostport guestport` opens a host TCP port (127.0.0.1 unless given) whose connections reach the MEGA65's port, from 10.0.2.2: `ethernet forward 2323 23` and `telnet localhost 2323` reach a server on the MEGA65. Not modelled: IP fragments (dropped), TCP options past MSS, forwarding UDP into the MEGA65, IPv6.
+- **A TAP interface** (`ethernet tap`): the MEGA65 is a machine of its own on the host's network, with its own MAC and IP.
+
+The CLI's `ethernet` command:
 
 ```
 ethernet                     status
+ethernet nat                 user-mode NAT (DHCP 10.0.2.15, the host is 10.0.2.2)
+ethernet forward [addr:]H G  with NAT: host TCP port H -> the MEGA65's port G
 ethernet tap [tap0]          attach a Linux TAP interface (create it first:
                              sudo ip tuntap add tap0 mode tap user $USER; sudo ip link set tap0 up)
 ethernet detach              no link
@@ -303,13 +319,12 @@ ethernet link up|down        the PHY's link, without a TAP
 ethernet inject <hex>        a frame from the network (FCS added)
 ```
 
-`machines/mega65.json` can set them at start: `"ethernet": {"tap": "tap0", "remoteControl": true, "capture": "frames.pcap"}`.
+`machines/mega65.json` can set them at start: `"ethernet": {"tap": "tap0", "remoteControl": true, "capture": "frames.pcap"}`, or `{"nat": true, "forward": ["2323:23"]}` for NAT.
 
 Not modelled:
 - the video and CPU debug streams (`$D6E1` bits 2-3, commands `$DC`/`$D4`/`$F1`/`$F2`);
 - the raw RX debug capture (`$DE`): frames are dropped while it is on;
 - the clock phase settings;
-- feeding keycode frames' PS/2 scan codes to the keyboard;
 - the RX FSM missing a frame that starts while it still files the last one: mmsim waits for the receive side to be free. A TAP's frames queue (up to 256) until then.
 
 ## 5. Development Status in mmsim

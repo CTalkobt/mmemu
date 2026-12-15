@@ -14,6 +14,7 @@
 #include "plugins/devices/mega65_vdc/main/vdc_sim.h"
 #include "plugins/devices/opl2/main/opl2.h"
 #include "plugins/devices/mega65_ethernet/main/mega65_ethernet.h"
+#include "plugins/devices/keyboard/main/mega65_ps2_keys.h"
 #include "plugins/devices/mouse1351/main/mouse1351.h"
 #include "plugins/devices/hyper_serial/main/hyper_serial.h"
 #include "plugins/devices/exit_trap/main/exit_trap.h"
@@ -1041,8 +1042,24 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // instruction outside the hypervisor: trap $48 (gs4510.vhdl)
     auto ethTrap = std::make_shared<bool>(false);
     eth->setHyperruptHandler([ethTrap]() { *ethTrap = true; });
+    // Any other keycode is a PS/2 scan code (ps2_to_matrix.vhdl): into the
+    // matrix and the scanner as a virtual key is, joystick lines onto the ports
+    auto* ps2 = new Mega65Ps2Keys();
+    ps2->setEnabled([ioStub]() { return ioStub->ps2Enabled(); });
+    ps2->setOutputs({
+        [kbd, ioStub](int keyNum, bool down) {
+            kbd->setKey(keyNum, down);
+            if (down) ioStub->typeKey((uint8_t)keyNum);
+        },
+        [kbd](bool down) { kbd->pressKeyByName("RESTORE", down); },
+        [kbd]() { kbd->pressKeyByName("CAPS", true); },
+        [joy1, joy2](int port, uint8_t bits) { (port == 0 ? joy1 : joy2)->setSecondary(bits); },
+    });
+    eth->setScanCodeHandler([ps2](uint16_t code) { ps2->keycode(code); });
+    desc->deleters.push_back([ps2]() { delete ps2; });
     // machines/mega65.json "ethernet": {"tap": "tap0", "remoteControl": true,
-    // "capture": "frames.pcap"}
+    // "capture": "frames.pcap"}, or {"nat": true, "forward": ["2323:23"]}
+    // (user-mode NAT; host port 2323 reaches the MEGA65's port 23)
     if (cfg.contains("ethernet") && cfg["ethernet"].is_object()) {
         const json& e = cfg["ethernet"];
         std::string err;
@@ -1052,6 +1069,24 @@ MachineDescriptor* Mega65MachineFactory::create() {
             m65Log()->warn("Ethernet capture: {}", err);
         if (e.contains("tap") && e["tap"].is_string() && !eth->attachTap(e["tap"].get<std::string>(), err))
             m65Log()->warn("Ethernet: {}", err);
+        if (e.contains("nat") && e["nat"].is_boolean() && e["nat"].get<bool>()) {
+            eth->attachNat(err);
+            if (e.contains("forward") && e["forward"].is_array())
+                for (const auto& fw : e["forward"]) {
+                    if (!fw.is_string()) continue;
+                    // "[addr:]hostport:guestport"
+                    const std::string f = fw.get<std::string>();
+                    const size_t last = f.rfind(':');
+                    if (last == std::string::npos) continue;
+                    std::string host = f.substr(0, last), addr = "127.0.0.1";
+                    const size_t c = host.rfind(':');
+                    if (c != std::string::npos) { addr = host.substr(0, c); host = host.substr(c + 1); }
+                    const int hp = std::atoi(host.c_str()), gp = std::atoi(f.substr(last + 1).c_str());
+                    if (hp <= 0 || hp > 65535 || gp <= 0 || gp > 65535 ||
+                        !eth->forwardPort((uint16_t)hp, (uint16_t)gp, err, addr))
+                        m65Log()->warn("Ethernet forward {}: {}", f, err.empty() ? "bad ports" : err);
+                }
+        }
     }
     vic4->setStallBacklog(phiBacklog.get());
 

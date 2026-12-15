@@ -1,11 +1,13 @@
 #pragma once
 #include "libdevices/main/io_handler.h"
 #include "libdevices/main/device_info.h"
+#include "user_net.h"
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -112,11 +114,19 @@ public:
     /** Attach a Linux TAP interface (already created, e.g. by
      *  `ip tuntap add tap0 mode tap user $USER`). */
     bool attachTap(const std::string& ifname, std::string& err);
+    /**
+     * User-mode networking (UserNet): a NAT router on the cable, no TAP or
+     * root needed. DHCP gives 10.0.2.15; 10.0.2.2 is the host.
+     */
+    bool attachNat(std::string& err);
+    /** With NAT: host TCP port -> guest port (host address 127.0.0.1 unless given). */
+    bool forwardPort(uint16_t hostPort, uint16_t guestPort, std::string& err, const std::string& hostAddr = "127.0.0.1");
+    UserNet* nat() { return m_nat.get(); }
     /** Log every frame both ways to a pcap file. */
     bool openCapture(const std::string& path, std::string& err);
     void detach();
     void closeCapture();
-    std::string linkName() const { return m_tapName; }
+    std::string linkName() const { return m_nat ? "NAT" : m_tapName; }
     /** The PHY's link (BMSR bit 2): up while a link is attached, or as set. */
     void setLinkUp(bool up);
     bool linkUp() const { return m_linkUp; }
@@ -235,6 +245,9 @@ private:
     int m_tapFd = -1;
     std::string m_tapName;
     uint64_t m_nextPoll = 0;
+    std::unique_ptr<UserNet> m_nat;
+    uint64_t m_nextNatPoll = 0;
+    void natDrain();
     FILE* m_pcap = nullptr;
     std::string m_pcapPath;
 };

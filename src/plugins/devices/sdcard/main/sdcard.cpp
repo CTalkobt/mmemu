@@ -25,6 +25,7 @@ void SdCardDevice::reset() {
     m_status = SD_ST_SDHC;  // SDHC mode enabled by default
     m_bufferMapped = false;
     m_sdhcMode = true;
+    m_fdcSelect = 0x04;     // use_real_floppy0 = 0, use_real_floppy2 = 1
 }
 
 bool SdCardDevice::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
@@ -39,6 +40,10 @@ bool SdCardDevice::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
 
     if (offset == 0x20) {                   // $D6A0: the floppy drive's lines
         *val = m_floppyLinesRead ? m_floppyLinesRead() : 0xFF;
+        return true;
+    }
+    if (offset == 0x21) {                   // $D6A1: real drives, TARGANY, SILENT
+        *val = m_fdcSelect;
         return true;
     }
     if (offset >= 20) return false;
@@ -71,6 +76,14 @@ bool SdCardDevice::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
 
     if (offset == 0x20) {                   // $D6A0: the floppy drive's lines
         if (m_floppyLinesWrite) m_floppyLinesWrite(val);
+        return true;
+    }
+    if (offset == 0x21) {                   // $D6A1
+        // a real-drive bit is set at will; cleared only by the hypervisor
+        const bool hyp = inHypervisor();
+        for (uint8_t bit : {(uint8_t)0x01, (uint8_t)0x04})
+            if ((val & bit) || hyp) m_fdcSelect = (uint8_t)((m_fdcSelect & ~bit) | (val & bit));
+        m_fdcSelect = (uint8_t)((m_fdcSelect & 0x05) | (val & 0x0A));
         return true;
     }
     if (offset >= 20) return false;

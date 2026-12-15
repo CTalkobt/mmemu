@@ -10,7 +10,7 @@ uint8_t Joystick::readPort() {
     // We'll follow the standard model: reflect the state, masked by the DDR
     // for output bits (though Joystick has none) and then OR with 0xE0 for
     // high bits 5-7.
-    return (m_state & 0x1F) | 0xE0;
+    return (state() & 0x1F) | 0xE0;
 }
 
 void Joystick::writePort(uint8_t val) {

@@ -305,3 +305,37 @@ TEST_CASE(mega65_ethernet_buffer_window) {
     ASSERT_EQ((int)t.sent.size(), 1);
     ASSERT_EQ((int)t.sent[0][2047], 0x5A);
 }
+
+// User-mode NAT on the cable: an ARP request the MEGA65 sends is answered
+// by the router (10.0.2.2) into the next RX buffer
+TEST_CASE(mega65_ethernet_nat_answers) {
+    Eth t;
+    std::string err;
+    ASSERT(t.e.attachNat(err));
+    ASSERT(t.e.linkUp());
+    const uint8_t req[42] = {
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02, 0x47, 0x53, 0x65, 0x65, 0x65, 0x08, 0x06,
+        0x00, 0x01, 0x08, 0x00, 6, 4, 0x00, 0x01, 0x02, 0x47, 0x53, 0x65, 0x65, 0x65,
+        10, 0, 2, 15, 0, 0, 0, 0, 0, 0, 10, 0, 2, 2};
+    for (int i = 0; i < 42; ++i) t.e.bufferWrite((uint16_t)i, req[i]);
+    t.wr(0xD6E2, 42);
+    t.wr(0xD6E3, 0);
+    t.wr(0xD6E4, 0x01);
+    t.run50(400);                                // out on the wire
+    t.run50(1000);                               // the answer comes in
+    ASSERT_EQ((int)(t.rd(0xD6E1) & 0x20), 0x20);
+    t.wr(0xD6E1, 0x80);
+    t.wr(0xD6E1, 0x82);
+    ASSERT_EQ((int)t.e.bufferRead(2 + 12), 0x08);
+    ASSERT_EQ((int)t.e.bufferRead(2 + 13), 0x06);
+    ASSERT_EQ((int)t.e.bufferRead(2 + 21), 0x02);              // ARP reply
+    for (int i = 0; i < 6; ++i) ASSERT_EQ((int)t.e.bufferRead(2 + 22 + i), (int)UserNet::GATEWAY_MAC[i]);
+    ASSERT_EQ((int)t.e.bufferRead(2 + 31), 2);                 // 10.0.2.2 is at that MAC
+    DeviceInfo di;
+    t.e.getDeviceInfo(di);
+    bool nat = false;
+    for (auto& kv : di.state) if (kv.first == "Link" && kv.second == "user-mode NAT") nat = true;
+    ASSERT(nat);
+    t.e.detach();
+    ASSERT(!t.e.linkUp());
+}

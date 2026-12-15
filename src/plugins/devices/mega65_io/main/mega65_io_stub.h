@@ -75,6 +75,8 @@ public:
         std::function<bool(int keyNum)> keyDown;
     };
     void setKeyboardHooks(KeyboardHooks hooks) { m_kbd = std::move(hooks); }
+    /** $D612 bit 1 (PS2KEY): PS/2 keyboard and joystick input enabled. */
+    bool ps2Enabled() const { return m_regs[0x12] & 0x02; }
 
     /**
      * Key number `keyNum` went down: queue its typing event, converted with

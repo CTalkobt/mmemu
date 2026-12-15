@@ -48,6 +48,10 @@ void Mega65IoStub::reset() {
     // $D629: Model ID — MEGA65 R3 = $03
     m_regs[0x29] = 0x03;
 
+    // $D612 (c65uart.vhdl): widget, PS/2, physical and virtual keyboards
+    // and the keyboard joysticks enabled; no joystick swap or rotation
+    m_regs[0x12] = 0x1F;
+
     // $D6C5: FPGA reconfiguration status — bit 0 = FPGA has been configured
     // HYPPO's dont_launch_flash_menu checks this to branch to
     // fpga_has_been_reconfigured path (normalboot → go64)
@@ -169,6 +173,7 @@ bool Mega65IoStub::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
         // $D680-$D693: SdCardDevice
         if (addr >= 0xD640 && addr <= 0xD67F) return false;
         if (addr >= 0xD680 && addr <= 0xD693) return false;
+        if (addr >= 0xD6A0 && addr <= 0xD6A1) return false;   // the floppy lines, $D6A1: the SD card's
         // $D6F4/$D6F5, $D6F8-$D6FD: the audio mixer
         if ((addr >= 0xD6F4 && addr <= 0xD6F5) || (addr >= 0xD6F8 && addr <= 0xD6FD)) return false;
 
@@ -261,6 +266,7 @@ bool Mega65IoStub::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
         // Skip ranges handled by dedicated handlers
         if (addr >= 0xD640 && addr <= 0xD67F) return false;
         if (addr >= 0xD680 && addr <= 0xD693) return false;
+        if (addr >= 0xD6A0 && addr <= 0xD6A1) return false;   // the floppy lines, $D6A1: the SD card's
         // $D6F4/$D6F5, $D6F8-$D6FD: the audio mixer
         if ((addr >= 0xD6F4 && addr <= 0xD6F5) || (addr >= 0xD6F8 && addr <= 0xD6FD)) return false;
 
@@ -282,6 +288,12 @@ bool Mega65IoStub::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
         if (addr == 0xD611) {
             m_disableMods = (val & 0x80) != 0;
             m_regs[0x11] = val;
+            return true;
+        }
+
+        // $D612: bit 4 reads joykey_enable, which nothing writes (1)
+        if (addr == 0xD612) {
+            m_regs[0x12] = (uint8_t)(val | 0x10);
             return true;
         }
 

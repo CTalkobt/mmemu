@@ -7,6 +7,21 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: F011 track format, `$D6A1`
+
+- `$D6A1` (sdcardio.vhdl): drive 0 / 1 on the real floppy drive (bits 0 / 2; drive 1's from power-on); outside the hypervisor a bit can be set but not cleared. The "real" drive's disk is the one mounted on the unit.
+- Track format `$A0`-`$AF` on the real drive: after the index pulse, one turn of MFM through the VHDL's encoder (16 cells a byte, a two-byte buffer, `$D088`'s clock pattern latched 62 clocks after each byte). `$A0`/`$A4` lay the track down as `FDCAutoFormatTrack` does (gaps, track info block, sectors 1-10 with the state machine's fill bytes, zeros on track `$27`), `$A8`/`$AC` with no gaps, `$A1`/`$A5`/`$A9`/`$AD` take each byte from `$D087` (DRQ, LOST when the encoder runs dry). The sectors with good CRCs go to the D81. On a D81 image the command is ignored and BUSY stays set until the next command, as in the VHDL.
+- The flux model's sides follow the 1581 format: head 1 holds side 0's sectors (was side 1's).
+- The read loopback (`$D1`) is documented as unreachable: the VHDL clears a command's low two bits before decoding it.
+- `$D6A0`/`$D6A1` reach the SD card controller in the machine (the catch-all I/O registers answered them before).
+- Tests: `f011_d6a1_real_drive_select`, `f011_format_track_automatic`, `f011_format_track_no_gaps_directory`, `f011_format_on_image_stays_busy`, `f011_format_track_unbuffered`.
+
+### MEGA65: Ethernet keycodes to the keyboard, user-mode NAT
+
+- Keycode frames' PS/2 scan codes reach the keyboard as ps2_to_matrix.vhdl maps them (`Mega65Ps2Keys`): the matrix and the scanner, UP/LEFT as CRSR + right SHIFT, the NUM LOCK joystick lock, keypad joystick lines (onto the joystick ports through `Joystick::setSecondary`), CAPS LOCK, RESTORE. `$D612` (power-on `$1F`) bit 1 gates them.
+- `ethernet nat`: a user-mode NAT router on the cable (`UserNet`), as QEMU's user network: DHCP (10.0.2.15), ARP for any address, DNS forwarded to the host's resolver, UDP and TCP through host sockets (10.0.2.2 is the host's 127.0.0.1), ICMP echo, and TCP port forwarding into the MEGA65 (`ethernet forward [addr:]hostport guestport`). JSON: `"ethernet": {"nat": true, "forward": ["2323:23"]}`.
+- Tests: `mega65_ps2_keys_*` (3), `mega65_ethernet_keycodes_reach_keyboard`, `user_net_*` (5), `mega65_ethernet_nat_answers`.
+
 ### MEGA65: Ethernet controller
 
 - `$D6E0-$D6EF` and the buffers at `$FFDE800` (and `$D800-$DFFF` in the Ethernet I/O personality), as ethernet.vhdl has them.

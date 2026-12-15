@@ -51,6 +51,7 @@ constexpr uint32_t RX_FILE_DIBITS     = 21 + 1 + 21 + 1 + 16;
 constexpr uint32_t MAX_RX_BYTES       = 2038;   // 2048 - 2 length bytes - 8 (the VHDL stops at offset 2040)
 constexpr size_t   MAX_RX_QUEUE       = 256;
 constexpr uint32_t LINK_POLL_CLOCKS   = 5000;   // 100 us of 50 MHz
+constexpr uint32_t NAT_POLL_CLOCKS    = 25000;  // 500 us
 }
 
 uint32_t Mega65Ethernet::crc32(const uint8_t* data, size_t len) {
@@ -188,6 +189,7 @@ bool Mega65Ethernet::advanceTo(uint64_t t) {
                 ethLog()->debug("TX {} bytes{}", f.size(), m_tx.beacon ? " (beacon)" : "");
                 capture(f);
                 if (m_onTransmit) m_onTransmit(f);
+                if (m_nat) m_nat->guestFrame(f.data(), f.size(), m_time / 50);   // (replies wait for natDrain)
 #ifdef __linux__
                 if (m_tapFd >= 0 && ::write(m_tapFd, f.data(), f.size()) < 0)
                     ethLog()->debug("TAP write: {}", std::strerror(errno));
@@ -241,6 +243,13 @@ bool Mega65Ethernet::advanceTo(uint64_t t) {
     if (m_tapFd >= 0 && m_time >= m_nextPoll) {
         m_nextPoll = m_time + LINK_POLL_CLOCKS;
         pollLink();
+    }
+    if (m_nat) {
+        if (m_time >= m_nextNatPoll) {
+            m_nextNatPoll = m_time + NAT_POLL_CLOCKS;
+            m_nat->poll(m_time / 50);
+        }
+        natDrain();
     }
     return true;
 }
@@ -678,8 +687,29 @@ void Mega65Ethernet::detach() {
     if (m_tapFd >= 0) ::close(m_tapFd);
 #endif
     m_tapFd = -1;
-    if (!m_tapName.empty()) setLinkUp(false);
+    if (!m_tapName.empty() || m_nat) setLinkUp(false);
     m_tapName.clear();
+    m_nat.reset();
+}
+
+bool Mega65Ethernet::attachNat(std::string& err) {
+    (void)err;
+    detach();
+    m_nat = std::make_unique<UserNet>();
+    setLinkUp(true);
+    ethLog()->info("Ethernet attached to user-mode NAT (10.0.2.0/24)");
+    return true;
+}
+
+bool Mega65Ethernet::forwardPort(uint16_t hostPort, uint16_t guestPort, std::string& err, const std::string& hostAddr) {
+    if (!m_nat) { err = "port forwarding needs NAT (ethernet nat)"; return false; }
+    return m_nat->addForward(hostPort, guestPort, err, hostAddr);
+}
+
+// The router's frames for the guest, queued while the event loop ran
+void Mega65Ethernet::natDrain() {
+    if (!m_nat) return;
+    for (const auto& f : m_nat->takeFrames()) receiveFrame(f.data(), f.size());
 }
 
 void Mega65Ethernet::pollLink() {
@@ -733,6 +763,20 @@ bool Mega65Ethernet::deviceCommand(const std::string& verb, const std::vector<st
     if (sub == "tap") {
         const std::string ifn = args.size() > 1 ? args[1] : "tap0";
         out = attachTap(ifn, err) ? "Ethernet: TAP " + m_tapName + "\n" : "Error: " + err + "\n";
+    } else if (sub == "nat") {
+        out = attachNat(err) ? "Ethernet: user-mode NAT; DHCP gives 10.0.2.15, the host is 10.0.2.2\n"
+                             : "Error: " + err + "\n";
+    } else if (sub == "forward") {
+        // ethernet forward [addr:]hostport guestport
+        if (args.size() < 3) { out = "Syntax: ethernet forward [addr:]<host port> <guest port>\n"; return true; }
+        std::string h = args[1], addr = "127.0.0.1";
+        const size_t colon = h.rfind(':');
+        if (colon != std::string::npos) { addr = h.substr(0, colon); h = h.substr(colon + 1); }
+        const long hp = std::strtol(h.c_str(), nullptr, 10), gp = std::strtol(args[2].c_str(), nullptr, 10);
+        if (hp <= 0 || hp > 65535 || gp <= 0 || gp > 65535) { out = "Error: ports are 1-65535\n"; return true; }
+        out = forwardPort((uint16_t)hp, (uint16_t)gp, err, addr)
+                  ? "Ethernet: " + addr + ":" + std::to_string(hp) + " -> guest port " + std::to_string(gp) + "\n"
+                  : "Error: " + err + "\n";
     } else if (sub == "detach") {
         detach();
         out = "Ethernet: no link\n";
@@ -765,8 +809,8 @@ bool Mega65Ethernet::deviceCommand(const std::string& verb, const std::vector<st
         getDeviceInfo(di);
         for (auto& kv : di.state) out += "  " + kv.first + ": " + kv.second + "\n";
     } else {
-        out = "Syntax: ethernet [status | tap [ifname] | detach | capture <file.pcap>|off | remote on|off"
-              " | link up|down | inject <hex>]\n";
+        out = "Syntax: ethernet [status | nat | forward [addr:]<host port> <guest port> | tap [ifname] | detach"
+              " | capture <file.pcap>|off | remote on|off | link up|down | inject <hex>]\n";
     }
     return true;
 }
@@ -779,7 +823,10 @@ void Mega65Ethernet::getDeviceInfo(DeviceInfo& out) const {
     std::snprintf(buf, sizeof buf, "%02X:%02X:%02X:%02X:%02X:%02X",
                   m_mac[0], m_mac[1], m_mac[2], m_mac[3], m_mac[4], m_mac[5]);
     out.state.push_back({"MAC", buf});
-    out.state.push_back({"Link", m_tapFd >= 0 ? "TAP " + m_tapName : (m_linkUp ? "up (no host link)" : "down")});
+    out.state.push_back({"Link", m_nat ? std::string("user-mode NAT") : m_tapFd >= 0 ? "TAP " + m_tapName
+                                 : (m_linkUp ? "up (no host link)" : "down")});
+    if (m_nat)
+        for (const auto& line : m_nat->status()) out.state.push_back({"NAT", line});
     out.state.push_back({"Capture", m_pcap ? m_pcapPath : "off"});
     std::snprintf(buf, sizeof buf, "CPU %d, Ethernet side %d, %d free", m_cpuSide, m_ethSide, freeBuffers());
     out.state.push_back({"RX buffers", buf});
