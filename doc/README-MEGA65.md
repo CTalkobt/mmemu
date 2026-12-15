@@ -139,6 +139,8 @@ The F011 controller (`$D080-$D09F`, `src/plugins/devices/sdcard/main/f011.cpp`) 
   - `$A1`/`$A5`/`$A9`/`$AD`: unbuffered, the old C65 ROM's way: DRQ asks for each byte at `$D087`; LOST is set when the encoder runs dry.
 
   When the gate closes, each sector with good CRCs for the track and side under the head goes to the disk image. On a D81 image (not the real drive) the VHDL ignores the command but leaves BUSY set until the next command, so the ROM's `HEADER "NAME",ID` waits for ever there, as it would on a MEGA65; a short `HEADER "NAME"` (no ID) doesn't format.
+- **Instant format** (not the hardware, off by default): `disk instant-format on`, or `"floppy": {"instantFormat": true}` in `machines/mega65.json`. A format command on a D81 image then completes at once, as in xemu. An automatic format (`$A0`/`$A4`/`$A8`/`$AC`) also fills the track's sectors as the real-drive format does: sectors 1-10 of the `$D084`/`$D086` track and side, when the head is there. So `HEADER "NAME",ID` formats the mounted image.
+- **Disk changed** (`$D083` bit 0): set when a disk is mounted, swapped or ejected. It is cleared by selecting another drive, or by any `$D080` write with the motor bit off (sdcardio.vhdl's single disk-change latch).
 - The read loopback (`$D1`) can't be turned on: the VHDL decodes commands with their low two bits cleared, so `$D1` is `$D0` (loopback off).
 
 The MEGA65 installs no KERNAL intercept (`cbm.kernal.fileio`), so `LOAD`/`SAVE` always go through the ROM's DOS.

@@ -57,6 +57,16 @@ public:
     void setBaseAddr(uint32_t) override {}
 
     void reset() override;
+    /**
+     * Instant format (off by default, not the hardware): a format command on
+     * a D81 image completes at once, as in xemu, instead of leaving BUSY set
+     * as the VHDL does. An automatic format also writes the track's sectors
+     * as the real-drive format lays them down.
+     */
+    void setInstantFormat(bool on) { m_instantFormat = on; }
+    bool instantFormat() const { return m_instantFormat; }
+    /** `disk instant-format [on|off]` */
+    bool deviceCommand(const std::string& verb, const std::vector<std::string>& args, std::string& out) override;
     bool ioRead (IBus* bus, uint32_t addr, uint8_t* val) override;
     /**
      * The registers as they are now: no media refresh, no pending command
@@ -194,6 +204,7 @@ private:
         std::vector<uint64_t> cells;    // cells (from start) with a flux transition
     } m_fmt;
     bool     m_busyHold = false;        // BUSY left set (a format on an image)
+    bool     m_instantFormat = false;   // setInstantFormat
     uint8_t  m_latchedClock = 0xFF;     // the encoder's clock latch between formats
     uint64_t now() const { return m_now ? m_now() : 0; }
     bool holding() const { return m_fmt.phase != 0 || m_busyHold; }

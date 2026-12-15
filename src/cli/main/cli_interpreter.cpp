@@ -1531,10 +1531,20 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
                     m_output("Usage: disk eject <unit>\n");
                 }
             } else {
-                m_output("Usage: disk <mount|eject>\n");
+                // Others go to the machine's disk controllers (the MEGA65's
+                // F011: disk instant-format on|off)
+                std::vector<std::string> args{sub};
+                for (std::string a; ss >> a;) args.push_back(a);
+                std::vector<IOHandler*> handlers;
+                if (m_ctx.machine->ioRegistry) m_ctx.machine->ioRegistry->enumerate(handlers);
+                std::string out;
+                bool done = false;
+                for (auto* h : handlers)
+                    if (h->deviceCommand("disk", args, out)) { done = true; break; }
+                m_output(done ? out : "Usage: disk <mount|eject|instant-format>\n");
             }
         } else {
-            m_output("Usage: disk <mount|eject>\n");
+            m_output("Usage: disk <mount|eject|instant-format>\n");
         }
     } else if (cmd == "cart") {
         if (!m_ctx.bus) { m_output("No machine created.\n"); return; }
@@ -3595,6 +3605,7 @@ void CliInterpreter::printHelpCategory(const std::string& category) {
                  "                        an REU also takes a .reu image file; expansion port save ram.reu saves one)\n"
                  "  disk mount <unit> <path> [device] - Mount a disk image to drive unit (also .gz / .zip); device: part of the drive's name\n"
                  "  disk eject <unit>   - Eject a disk image\n"
+                 "  disk instant-format [on|off] - MEGA65: a format on a D81 image completes at once (xemu), not BUSY for ever (the VHDL)\n"
                  "  tape mount <path>   - Mount a .tap file for playback\n"
                  "  tape play           - Start/resume tape playback\n"
                  "  tape stop           - Release all tape buttons\n"

@@ -7,6 +7,12 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: instant format on D81 images (optional), the motor clears disk changed
+
+- `disk instant-format on|off` (CLI), or `"floppy": {"instantFormat": true}` in `machines/mega65.json`. Off by default. When on, a format command on a D81 image completes at once, as xemu does, instead of leaving BUSY set as the VHDL does. An automatic format also fills the track's sectors as the real-drive format lays them down, so BASIC's `HEADER "NAME",ID` formats the mounted image.
+- `$D083` DSKCHG is now also cleared by a `$D080` write with the motor bit off (sdcardio.vhdl). Before, only selecting another drive cleared it. After a disk was mounted, the DOS therefore always saw a disk change, and `FormatDisk` failed with `75,FORMAT ERROR`.
+- Tests: `f011_instant_format_on_image`, and `f011_disk_change_on_swap_and_eject` now covers the motor-off clear.
+
 ### MEGA65: flat 32-bit JMP/JSR/RTS as a real MEGA65 runs them (issue #9)
 
 - `JSR ($nnnn)` and `JMP ($nnnn)` take the address's low byte from the byte after the instruction, and bytes 1-3 from `$nnnn`+1..3. Before, they read all four from `$nnnn`. (`JSR ($nnnn,X)` already worked this way.)
