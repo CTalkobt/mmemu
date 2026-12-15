@@ -83,6 +83,7 @@ Four channels play samples from chip RAM in the background (`gs4510.vhdl`). Thei
 | +D-+F | timing counter (it changes when +F is written) |
 
 - **Fetches** happen only while the CPU runs at 40 MHz. Below that, a channel stops after its first fetch until the CPU is back at full speed.
+- **Bus**: a fetch takes the first clock after it is posted on which the CPU leaves chip RAM idle (or reads I/O or HYPPO RAM). The next fetch is posted 3 clocks later, so on an idle bus each fetch takes 3 clocks. The CPU reports its idle clocks per instruction; [README-45GS02-TIMING.md](README-45GS02-TIMING.md) shows each instruction's pattern. Stores, immediates and branches leave no idle clock, so a tight loop of them stops the fetches (GHDL: `gs4510.vhdl`). The F018 DMA pauses a copy or fill while a fetch waits.
 - **`sample_valid`** is set by the first sample and is reset only by a power-off, not by a reset. It is not in the MEGA65 Book, and xemu reads it as 0 (cc45 #971).
 - **IRQ**: when a channel's address reaches its IRQ point, it sets its flag, clears its enable and raises an IRQ. The CPU takes it only if I is clear; with I set the IRQ is lost.
 - **Power-on**: every channel starts at its top address, so `$D720` reads with stop set (`$08`).

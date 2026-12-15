@@ -56,6 +56,8 @@ void AudioDmaDevice::reset() {
         c.irqOffset = 0;
     }
     m_fetch = Fetch{};
+    for (auto& w : m_win) w = BusWindow{};
+    m_winHead = 0;
     m_clockSeen = false;
     m_nextEvent = 0;
     m_sampleClock = 0;
@@ -275,12 +277,12 @@ void AudioDmaDevice::schedule() {
             // a 16-bit sample: the LSB first
             c.valid = false;
             c.pendingMsb = false;
-            m_fetch = {true, ch, false, c.addr, m_clk + FETCH_CLOCKS};
+            m_fetch = {true, ch, false, c.addr, m_clk + 2};
         } else {
             // channel 0 invalidates only for a 16-bit sample, the others always
             if (ch != 0 || c.width == 3) c.valid = false;
             c.pending = false;
-            m_fetch = {true, ch, true, c.addr, m_clk + FETCH_CLOCKS};
+            m_fetch = {true, ch, true, c.addr, m_clk + 2};
         }
         c.addr = (c.addr + 1) & MASK24;
         checkTop(ch);
@@ -311,13 +313,37 @@ void AudioDmaDevice::complete() {
     checkIrq(m_fetch.ch);
 }
 
-// Run the fetches as far as the CPU's speed lets them (only at 40 MHz)
+// Run the fetches as far as the CPU's speed lets them (only at 40 MHz): each
+// completes on the first clock from its posting the CPU left chip RAM free
 void AudioDmaDevice::settle() {
     for (int guard = 0; guard < 16; guard++) {
         schedule();
-        if (!m_fetch.active || (m_fullSpeed && !m_fullSpeed()) || m_clk < m_fetch.doneAt) return;
+        if (!m_fetch.active || (m_fullSpeed && !m_fullSpeed())) return;
+        if (firstFree(m_fetch.postAt, m_clk) >= m_clk) return;
         complete();
     }
+}
+
+void AudioDmaDevice::addCpuBus(uint32_t clocks, uint32_t freeMask) {
+    if (idle()) return;
+    const uint64_t start = m_clk + (m_clockSeen ? now() - m_lastClock : 0);
+    m_win[m_winHead] = {start, std::min<uint32_t>(clocks, 32), freeMask};
+    m_winHead = (m_winHead + 1) % BUS_WINDOWS;
+}
+
+bool AudioDmaDevice::busFreeAt(uint64_t clk) const {
+    for (size_t i = 0; i < BUS_WINDOWS; i++) {            // the newest first
+        const BusWindow& w = m_win[(m_winHead + BUS_WINDOWS - 1 - i) % BUS_WINDOWS];
+        if (w.len && clk >= w.start && clk < w.start + w.len) return (w.free >> (clk - w.start)) & 1;
+    }
+    return true;
+}
+
+// The first free clock in [from, until), or until
+uint64_t AudioDmaDevice::firstFree(uint64_t from, uint64_t until) const {
+    for (uint64_t c = from; c < until; c++)
+        if (busFreeAt(c)) return c;
+    return until;
 }
 
 uint64_t AudioDmaDevice::clocksToDue(const Channel& c) const {
@@ -341,7 +367,6 @@ void AudioDmaDevice::advance(uint64_t clocks) {
     // channel enabled.
     if (idle()) {
         m_clk += clocks;
-        m_cpuBusy = 0;
         m_sampleClock -= (double)clocks;
         while (m_sampleClock <= 0) {
             m_sampleClock += m_clocksPerSample;
@@ -355,11 +380,13 @@ void AudioDmaDevice::advance(uint64_t clocks) {
         // the next event: a sample due on some channel, or an output sample
         uint64_t step = clocks;
         for (const auto& c : m_ch) step = std::min(step, clocksToDue(c));
-        const bool canFetch = m_fetch.active && !(m_fullSpeed && !m_fullSpeed());
-        const bool fetching = canFetch && m_cpuBusy == 0;
-        if (fetching) step = std::min(step, m_fetch.doneAt > m_clk ? m_fetch.doneAt - m_clk : (uint64_t)1);
-        else if (canFetch) step = std::min(step, m_cpuBusy);   // the CPU's chip-RAM clocks
-        m_cpuBusy -= std::min(step, m_cpuBusy);
+        const bool full = !(m_fullSpeed && !m_fullSpeed());
+        if (m_fetch.active && full) {
+            // run to the clock after the fetch's free clock, when its byte arrives
+            const uint64_t f = firstFree(std::max(m_fetch.postAt, m_clk), m_clk + step);
+            if (f < m_clk + step) step = std::min(step, f + 1 - m_clk);
+            else m_fetch.postAt = std::max(m_fetch.postAt, m_clk + step);   // those clocks were busy
+        }
         const uint64_t toOut = (uint64_t)std::max(1.0, std::ceil(m_sampleClock));
         step = std::min(step, toOut);
 
@@ -381,7 +408,7 @@ void AudioDmaDevice::advance(uint64_t clocks) {
         }
         m_clk += step;
         // a fetch held while the CPU is not at 40 MHz waits that long more
-        if (m_fetch.active && !fetching) m_fetch.doneAt += step;
+        if (m_fetch.active && !full) m_fetch.postAt = std::max(m_fetch.postAt, m_clk);
         settle();
         for (int i = 0; i < 4; i++) { checkTop(i); checkIrq(i); }
 
@@ -404,7 +431,6 @@ void AudioDmaDevice::sync() {
     m_lastClock = t;
     m_clockSeen = true;
     if (clocks) advance(clocks);
-    m_cpuBusy = 0;                          // (only this window's clocks)
     // Idle, nothing changes but the output's zeros: catch up a millisecond
     // at a time (a register access catches up first)
     m_nextEvent = idle() ? t + (uint64_t)CLOCK_HZ / 1000 : t;

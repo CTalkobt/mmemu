@@ -69,3 +69,4 @@ roms/trs80/*
 # Tandy Model 100/102/200 ROMs and option ROMs: local only (Microsoft / Tandy / Kyocera copyright); see doc/README-M100.md
 roms/m100/*
 !roms/m100/hardware.sym
+__pycache__/

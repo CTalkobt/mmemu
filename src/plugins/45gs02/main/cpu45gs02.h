@@ -210,10 +210,12 @@ public:
     void setFastReadPages(const uint8_t* const* pages, IBus* physBus, const bool* chip = nullptr) {
         m_fastPages = pages; m_fastPhysBus = physBus; m_fastChip = chip;
     }
-    /** The CPU's chip-RAM accesses (physical < $80000) since the last call:
-     *  each takes the shadow RAM's port for a clock, and an audio DMA fetch
-     *  waits (gs4510.vhdl is_pending_dma_access_lower). */
-    uint32_t takeChipAccesses() { const uint32_t n = m_chipAccesses; m_chipAccesses = 0; return n; }
+    /** The last step's clocks (at 40.5 MHz) that left chip RAM free, bit i
+     *  for its clock i: an audio DMA fetch takes only such a clock
+     *  (gs4510.vhdl is_pending_dma_access_lower). From the GHDL-simulated
+     *  patterns (bus_45gs02.h); a read that reached no chip RAM frees its
+     *  clocks. 0 for an interrupt or a 6502-personality instruction. */
+    uint32_t busFree() const { return m_busFree; }
     bool internalIrqPending() const { return m_internalIrq; }
     void setInterruptDefer(std::function<bool()> deferred) { m_interruptsDeferred = std::move(deferred); }
 
@@ -253,7 +255,10 @@ private:
     IMapController* m_mapMmu = nullptr;
     const uint8_t* const* m_fastPages = nullptr;
     const bool* m_fastChip = nullptr;
-    uint32_t m_chipAccesses = 0;
+    uint32_t m_chipAccesses = 0;    // this step's chip-RAM accesses (physical < $80000)
+    uint32_t m_otherReads = 0;      // and its reads of anything else
+    uint32_t m_busFree = 0;
+    bool m_bbTaken = false;         // the last BBR/BBS branched
     IBus*           m_fastPhysBus = nullptr;
     void invalidateFastPages() { if (m_mapMmu) m_mapMmu->invalidateFastPages(); }
     std::function<void(HypervisorState&)>       m_onHyperEnter;

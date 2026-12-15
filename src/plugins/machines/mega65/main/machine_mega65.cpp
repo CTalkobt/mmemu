@@ -1284,10 +1284,9 @@ MachineDescriptor* Mega65MachineFactory::create() {
             cpu45->enterHypervisor((uint16_t)(0x8000 + Mega65Ethernet::TRAP_ETHERNET * 4));
         }
         int cycles = cpu->step();
-        // The CPU's chip-RAM accesses hold off an audio fetch (at 40.5 MHz a
-        // cycle is a clock; below it fetches wait anyway)
-        const uint32_t chip = cpu45->takeChipAccesses();
-        if (real == 81) audio->addCpuBusy(std::min<uint64_t>(chip, (uint64_t)cycles));
+        // The clocks the CPU used chip RAM in hold off an audio fetch (at
+        // 40.5 MHz a cycle is a clock; below it fetches wait anyway)
+        if (real == 81) audio->addCpuBus((uint32_t)cycles, cpu45->busFree());
         // Interrupts below full speed (gs4510.vhdl InterruptPushPCL): with
         // $D710 bit 1 (SLIEN) they are charged 7 cycles at the CPU's speed,
         // a BRK on top of its own; without it they cost only their states'

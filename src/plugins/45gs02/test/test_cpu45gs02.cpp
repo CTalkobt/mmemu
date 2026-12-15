@@ -1,3 +1,6 @@
+#include <map>
+#include <sstream>
+#include <fstream>
 #include "test_harness.h"
 #include <cstdio>
 #include <string>
@@ -439,21 +442,21 @@ TEST_CASE(gs02_decode_entry_matches_disassembly) {
     ASSERT_EQ(lite.bytes, 5);
 }
 
-// #4: instruction timing from xemu's tables (40 MHz measured with MEGAcyc)
+// #4: instruction timing (40 MHz from MEGAcyc, checked in GHDL)
 TEST_CASE(gs02_timing_fast) {
     TestFixture t;   // the CPU starts with the 40.5 MHz timing
     t.pokeProgram(0x0200, {
         0xA9, 0x01,             // LDA #$01           2
         0xAD, 0x34, 0x12,       // LDA $1234          5
         0x42, 0x42, 0xA5, 0x12, // LDQ $12            1+1+8
-        0xEA, 0xB2, 0x12,       // LDA [$12],Z        1+12
+        0xEA, 0xB2, 0x12,       // LDA [$12],Z        1+9 (GHDL; MEGAcyc 1+12)
         0xF0, 0x00,             // BEQ (taken, +0)    2+2 (A = 0)
         0xD0, 0x00,             // BNE (not taken)    2
     });
     ASSERT_EQ(t.cpu.step(), 2);
     ASSERT_EQ(t.cpu.step(), 5);
     ASSERT_EQ(t.cpu.step(), 10);
-    ASSERT_EQ(t.cpu.step(), 13);
+    ASSERT_EQ(t.cpu.step(), 10);
     ASSERT_EQ(t.cpu.step(), 4);
     ASSERT_EQ(t.cpu.step(), 2);
     ASSERT_EQ(t.cpu.regRead(6), (uint32_t)0x0210);
@@ -485,11 +488,11 @@ TEST_CASE(gs02_timing_slow_and_c65) {
 
     t.cpu.setTiming(MOS45GS02::Timing::C65);    // 3.5 MHz: 65CE02 cycles
     t.pokeProgram(0x0312, {
-        0x42, 0x42, 0xA5, 0x12, // LDQ $12            2+2+8
+        0x42, 0x42, 0xA5, 0x12, // LDQ $12            2+2+3 (each byte from the 4502 column)
         0xEA,                   // NOP                1
         0xBD, 0xFF, 0x10,       // LDA $10FF,X        4 (no page penalty)
     });
-    ASSERT_EQ(t.cpu.step(), 12);
+    ASSERT_EQ(t.cpu.step(), 7);
     ASSERT_EQ(t.cpu.step(), 1);
     ASSERT_EQ(t.cpu.step(), 4);
     // Taken branches cost nothing more at 3.5 MHz; BIT abs is 4 (the VHDL)
@@ -499,6 +502,67 @@ TEST_CASE(gs02_timing_slow_and_c65) {
     ASSERT_EQ(t.cpu.step(), 2);
     t.pokeProgram(0x035C, { 0x2C, 0x00, 0x10 });      // BIT $1000
     ASSERT_EQ(t.cpu.step(), 4);
+}
+
+// Every opcode and its Q / far forms as gs4510.vhdl runs them, from a GHDL
+// simulation (tests/45gs02/ghdl): the program it ran, run here at each speed,
+// each measured instruction's cycles (40.5 MHz clocks; 1 and 3.5 MHz cycles)
+// and, at 40.5 MHz, the clocks it leaves chip RAM free (busFree)
+TEST_CASE(gs02_timing_every_form_ghdl) {
+    struct Row { std::string name; int fast, slow, c65; std::string bus; };
+    std::map<uint16_t, Row> rows;
+    std::ifstream csv("tests/45gs02/ghdl/timings.csv");
+    ASSERT(csv.good());
+    std::string line;
+    std::getline(csv, line);
+    while (std::getline(csv, line)) {
+        const size_t q = line.find('"', 1);
+        Row r; r.name = line.substr(1, q - 1);
+        std::vector<std::string> f;
+        std::stringstream ss(line.substr(q + 2));
+        for (std::string x; std::getline(ss, x, ',');) f.push_back(x);
+        ASSERT_EQ((int)f.size(), 8);
+        r.fast = std::stoi(f[2]); r.slow = std::stoi(f[3]); r.c65 = std::stoi(f[5]); r.bus = f[7];
+        rows[(uint16_t)std::stoi(f[1], nullptr, 16)] = r;
+    }
+    ASSERT_EQ((int)rows.size(), 372);
+    const MOS45GS02::Timing timings[3] = { MOS45GS02::Timing::Fast, MOS45GS02::Timing::Slow, MOS45GS02::Timing::C65 };
+    int bad = 0;
+    for (auto timing : timings) {
+        TestFixture t;
+        std::ifstream hex("tests/45gs02/ghdl/program.hex");
+        ASSERT(hex.good());
+        while (std::getline(hex, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            std::stringstream ss(line);
+            std::string a; ss >> a;
+            uint32_t addr = (uint32_t)std::stoul(a, nullptr, 16);
+            for (std::string b; ss >> b;) t.poke((uint16_t)addr++, (uint8_t)std::stoul(b, nullptr, 16));
+        }
+        t.cpu.setTiming(timing);
+        for (int r = 0; r < 4; r++) t.cpu.regWrite(r, 0);
+        t.cpu.regWrite(4, 0); t.cpu.regWrite(5, 0x01F0); t.cpu.regWrite(7, 0x04); t.cpu.regWrite(6, 0x1000);
+        int seen = 0;
+        for (int i = 0; i < 20000; i++) {
+            const uint16_t pc = (uint16_t)t.cpu.regRead(6);
+            const int cyc = t.cpu.step();
+            if ((uint16_t)t.cpu.regRead(6) == pc) break;          // the closing JMP *
+            auto it = rows.find(pc);
+            if (it == rows.end()) continue;
+            seen++;
+            const Row& r = it->second;
+            int want = timing == MOS45GS02::Timing::Fast ? r.fast : timing == MOS45GS02::Timing::Slow ? r.slow : r.c65;
+            const int got = cyc + ((r.name == "BRK imp" && timing != MOS45GS02::Timing::Fast) ? 7 : 0);  // the machine's slow interrupt
+            if (got != want) { printf("    %s (timing %d): %d, GHDL %d\n", r.name.c_str(), (int)timing, got, want); bad++; }
+            if (timing == MOS45GS02::Timing::Fast) {
+                uint32_t free = 0;
+                for (size_t k = 0; k < r.bus.size(); k++) if (r.bus[k] == '.') free |= 1u << k;
+                if (t.cpu.busFree() != free) { printf("    %s: free $%X, GHDL $%X\n", r.name.c_str(), t.cpu.busFree(), free); bad++; }
+            }
+        }
+        ASSERT_EQ(seen, 372);
+    }
+    ASSERT_EQ(bad, 0);
 }
 
 // reg_addr after each 4502 opcode, as gs4510.vhdl's states leave it (mode_lut,

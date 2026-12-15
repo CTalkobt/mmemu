@@ -117,19 +117,21 @@ private:
         bool     irqEnable = false, irqFlag = false;
         uint8_t  irqOffset = 0;
     };
-    // The background fetch in flight (pending_dma_target)
-    struct Fetch { bool active = false; int ch = 0; bool msb = false; uint32_t addr = 0; uint64_t doneAt = 0; };
-    /** A fetch's clocks (gs4510.vhdl): pending_dma_busy, target and address
-     *  set; the address on the shadow RAM; the byte taken. The next starts
-     *  the clock after. (The VHDL waits longer while the CPU itself reads
-     *  chip RAM: not modelled.) */
-    static constexpr uint64_t FETCH_CLOCKS = 3;
+    // The background fetch in flight (pending_dma_target), on the shadow RAM
+    // from clock postAt
+    struct Fetch { bool active = false; int ch = 0; bool msb = false; uint32_t addr = 0; uint64_t postAt = 0; };
+    // The CPU's recent instructions: their clocks and which left chip RAM free
+    struct BusWindow { uint64_t start = 0; uint32_t len = 0; uint32_t free = 0; };
+    static constexpr size_t BUS_WINDOWS = 16;
 public:
-    /** The CPU used chip RAM for `n` of the clocks about to be advanced
-     *  (gs4510.vhdl: the shadow RAM serves the CPU first; a fetch completes
-     *  only after two clocks it had the port). A fetch in flight waits that
-     *  long; it is taken as the start of the next advance and dropped after. */
-    void addCpuBusy(uint64_t n) { m_cpuBusy += n; }
+    /** The CPU's instruction about to be advanced: `clocks` long (at 40.5
+     *  MHz), bit i of `freeMask` set if its clock i leaves chip RAM free
+     *  (MOS45GS02::busFree). gs4510.vhdl (checked in GHDL): a fetch posted
+     *  on the shadow RAM completes on the first free clock from then, its
+     *  byte the clock after, and the next is posted two clocks later, so a
+     *  fetch takes 3 clocks on an idle bus. Clocks no instruction covers
+     *  (stalls, DMA jobs) are free. */
+    void addCpuBus(uint32_t clocks, uint32_t freeMask);
     /** pending_dma_busy, for the F018 DMA, which pauses a copy or fill while
      *  a fetch is in flight (DMAgicCopyPauseForAudioDMA): only while it can
      *  complete (at 40 MHz), so a job below full speed never stalls. */
@@ -147,6 +149,8 @@ private:
     void     readReg(uint32_t off, uint8_t* val) const;
     bool     writeReg(IBus* bus, uint32_t off, uint8_t val);
     bool     idle() const;
+    bool     busFreeAt(uint64_t clk) const;
+    uint64_t firstFree(uint64_t from, uint64_t until) const;
     uint64_t now() const { return m_clockSrc ? *m_clockSrc : m_now ? m_now() : 0; }
 
     uint32_t    m_base;
@@ -159,7 +163,8 @@ private:
     uint64_t    m_nextEvent = 0;
     uint64_t    m_lastClock = 0;
     uint64_t    m_clk = 0;          // the clocks advance() has run
-    uint64_t    m_cpuBusy = 0;      // clocks the CPU holds chip RAM, from the next advance's start
+    BusWindow   m_win[BUS_WINDOWS];
+    size_t      m_winHead = 0;
     bool        m_clockSeen = false;
 
     Channel m_ch[4];

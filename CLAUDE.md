@@ -30,7 +30,7 @@ CPU cores: 6502/6510/65C02, 45GS02, 65816, 6801/6803, 6809/HD6309, Z80, 8085, SM
 
 - **`make -j 12 all`** — CLI, GUI, MCP and all plugins (~70 `.so` in `lib/`).
 - **`make cli` / `gui` / `mcp`** — `bin/mmemu-cli`, `bin/mmemu-gui` (wxWidgets, SDL2, ALSA), `bin/mmemu-mcp`.
-- **`make -j 12 test`** — unit tests (**2052**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
+- **`make -j 12 test`** — unit tests (**2054**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
 - **`make test-mega65`** — 45GS02 cross-validation (needs `ca45`). **`make test-mcp`**, **`make test-gdb`**.
 - **`make man`** — man pages from the Markdown docs (`pandoc`; docs are read as GitHub Markdown).
 - **`make clean`**, **`make serve`**.
@@ -120,7 +120,7 @@ Unit tests live beside their module (`src/<module>/test/test_*.cpp`) and are lis
 
 mmsim is presumed wrong when it disagrees with a reference. Fix mmsim to match; don't preserve existing behaviour.
 
-- **45GS02 / MEGA65**: `../../mega65-core/src/vhdl/` (`gs4510.vhdl`, `viciv.vhdl`, ...) is the tiebreaker, then xemu (`~/src/xemu-cc45-dev/targets/mega65/`), then the MEGA65 Book (`../refs/mega65-book.txt`, wrong in places). BASIC 65 behaviour: the ROM source `~/m65/mega65-rom/b65.src`.
+- **45GS02 / MEGA65**: `../../mega65-core/src/vhdl/` (`gs4510.vhdl`, `viciv.vhdl`, ...) is the tiebreaker (for CPU timing, a GHDL run of it: `tests/45gs02/ghdl/run.sh`), then xemu (`~/src/xemu-cc45-dev/targets/mega65/`), then the MEGA65 Book (`../refs/mega65-book.txt`, wrong in places). BASIC 65 behaviour: the ROM source `~/m65/mega65-rom/b65.src`.
 - **cc45** (`../m65compiler`, its `CLAUDE.md` and its Claude memories) is tested against xemu and real MEGA65 hardware. Its hardware notes are more accurate than older mmsim notes; see below.
 - Other machines: reference emulators and test ROMs under `../refs/` (Mesen2, MAME, fuse, b-em, SameBoy, gambatte, nes-test-roms, ...).
 
@@ -139,7 +139,8 @@ mmsim is presumed wrong when it disagrees with a reference. Fix mmsim to match; 
 - **Hardware divider** (fast_divide.vhdl): `$D770 / $D774` → `$D768-$D76F` as 32.32 fixed point, Goldschmidt with its own rounding; a zero divisor keeps the last result. Busy (`$D70F` bit 7) for up to 8 clocks, and the old quotient shows till then.
 - **Phi clock** (pixel_driver.vhdl): 984375 Hz in PAL, 1022727 Hz in NTSC; the 1 MHz CPU speed, CIAs and SIDs run on it. mmsim's machine also counts the 40.5 MHz clock (divider, audio DMA, `$D67D` deferral).
 - **6502 personality** (gs4510.vhdl emu6502): C64 I/O with `$D67D` bit 5 clear, outside the hypervisor, with no MAP and not at PC $3800-$3FFF with HIRAM (the VHDL's KERNAL test compares numerically), runs the VHDL's 6502 opcode table: 106 opcodes differ from the 4502. Its illegal opcodes are the VHDL's own (SAX stores X; SLO/RLA/SRE/RRA/DCP/ISC only shift/count; ARR writes its ROR to `reg_addr`, the address register an earlier instruction left, kept per the VHDL's states by every instruction); XAA/AHX/SHX/SHY/TAS trap $46, KIL $47.
-- **Audio DMA** (gs4510.vhdl, `$D711-$D75F`): 4 channels, fetched only with the CPU at 40 MHz; control bit 2 `sample_valid` is 1 once a sample was fetched, until power-off (cc45 #971; xemu 0). Its mix plays through the SIDs' output.
+- **Instruction timing** (GHDL run of gs4510.vhdl, `tests/45gs02/ghdl`, `doc/README-45GS02-TIMING.md`): 40 MHz = MEGAcyc's table except no page cost for taken branches and `ADC`/`LDA [$nn],Z` = 10. Below 40 MHz the phi backlog charges `cycle_count_lut` per byte (6502 column at 1/2 MHz, 4502 at 3.5), prefixes included; zero entries lose a cycle as measured. The simulation beats mmsim's tables and xemu.
+- **Audio DMA** (gs4510.vhdl, `$D711-$D75F`): 4 channels, fetched only with the CPU at 40 MHz, each on the first clock after it is posted that the CPU leaves chip RAM idle (`busFree()`, `bus_45gs02.h`), the next posted 3 clocks later; control bit 2 `sample_valid` is 1 once a sample was fetched, until power-off (cc45 #971; xemu 0). Its mix plays through the SIDs' output.
 - **OPL2 FM** (src/verilog/opl2.v, slow_devices.vhdl): `$FE000xx` direct (address = register); `$DF40`/`$DF50` address/data and `$DF60` key-on only with SFX emulation (`$7FEFFFF` bit 0). 49754 Hz (814 clocks of 40.5 MHz); channel_b is mixer source 15.
 - **VDC simulation** (gs4510.vhdl, `$D710` bit 2): `$D600`/`$D601` as the C128 VDC's port onto a 640x200 bitmap at `$40000`, only outside the hypervisor in MEGA65/Ethernet I/O. `$D600` reads `$80`; reg `$1F` writes and reads at the update address (+1 each); reg `$1E` copies N bytes (0 = 256).
 - **GeoRAM** (gs4510.vhdl): registers only. `$D670`/`$D671` (hypervisor) base/mask; `$DFFF`/`$DFFE` latch only while they resolve to `$FFDxFFx` (sector buffer, CRAM2K, Ethernet I/O). The `$DExx` window's remap is overwritten in the VHDL, so it never reaches memory; xemu has no GeoRAM.
@@ -157,7 +158,7 @@ mmsim is presumed wrong when it disagrees with a reference. Fix mmsim to match; 
 - The audio mixer has no modems or microphones: those sources are silent.
 - Ethernet: no video/CPU debug streams or raw RX capture; a frame from the host waits for the RX FSM to be idle (the VHDL would miss one that starts too soon). PS/2 keys share the keyboard matrix (the VHDL ANDs a matrix of their own). NAT: no IP fragments, TCP options past MSS, UDP forwarding or IPv6.
 - Floppy flux comes from the mounted disk spinning in the drive (the real hardware sees flux only from a physical drive). Written flux (`$0D` through `$D6A0`'s write gate, or a format) goes back to the image only as whole sectors with good CRCs. Sector reads and writes on the "real" drive use the image directly; `$D6A2` (data rate) isn't modelled.
-- The audio DMA's fetches wait for the CPU's chip-RAM accesses as a count per instruction (taken as its first clocks), not clock by clock. The F018 DMA waits for an audio fetch only at 40 MHz. The divider's busy time takes a load or store's access as the instruction's last cycle.
+- The CPU's idle clocks come from per-opcode patterns (`bus_45gs02.h`): whether a read reached chip RAM is decided per instruction, not per clock, and 6502-personality instructions count as busy. The F018 DMA waits for an audio fetch only at 40 MHz. The divider's busy time takes a load or store's access as the instruction's last cycle.
 
 ---
 
@@ -182,7 +183,7 @@ Run from the repository directory: copies under `~/.local/share/mmsim/machines/`
 
 ## Current State (2026-12-09)
 
-- Build clean; 2052/2052 unit tests, MCP, GDB (8085, SM83) and Game Boy test-ROM suites pass.
+- Build clean; 2054/2054 unit tests, MCP, GDB (8085, SM83) and Game Boy test-ROM suites pass.
 - Recent work: #395 one device per plugin; #391 GUI machine switching, `SampleQueue`; CoCo NitrOS-9 / DriveWire 4 (#356); Model 100 REXCPM, RAMPAC, TPDD2, Disk/Video Interface (#358); Alice 32/90 (#357); TRS-80 DOSes (#372).
 - Open: leftovers #355 (CoCo 1/2, Dragon), #356 (CoCo 3/6309), #358 (Model 100), #372 (TRS-80); new machines #397-#410 (8-bit consoles), #413 (LOBO Max-80).
 - No GitHub release has been published yet.
