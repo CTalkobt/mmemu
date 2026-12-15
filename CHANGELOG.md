@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### Docs: how the 45GS02 timing was measured
+
+- `doc/README-45GS02-GHDL.md`: how the GHDL simulation of `gs4510.vhdl` is set up, how to reproduce it, and how each instruction's clocks, bus pattern and slow-speed cycles are worked out, with what the figures don't cover.
+
 ### 45GS02: instruction timing and bus use from a GHDL simulation of gs4510.vhdl (#2)
 
 - `tests/45gs02/ghdl/` simulates mega65-core's `gs4510.vhdl` in GHDL. It runs every opcode and its `NEG NEG` and `NOP` forms at 40.5, 3.5, 2 and 1 MHz and records each instruction's cycles and its chip-RAM use clock by clock. `run.sh <mega65-core>` regenerates the results (`timings.csv`), `bus_45gs02.h` and the new `doc/README-45GS02-TIMING.md`, a table of every form for MEGA65 programmers.

@@ -8,7 +8,7 @@ Cycle counts and bus use of every 45GS02 opcode, and of its 32-bit (`NEG NEG`) a
 - **Program:** each instruction runs once, between `SEI` fillers, with code and data in chip RAM (`tests/45gs02/ghdl/gen.py`). Branches run once taken and once not taken; 8-bit branches also once taken across a page.
 - **40.5 MHz:** 40.5 MHz clocks from the instruction's decode to the next one's. After a write the next opcode needs its own fetch clock, so that clock is counted with the writing instruction.
 - **1, 2 and 3.5 MHz:** below 40.5 MHz the CPU still runs at 40.5 MHz, but each instruction adds its `cycle_count_lut` entry to a backlog of phi cycles. The CPU waits while more than one cycle is owed. 1 and 2 MHz charge from the 6502 column, 3.5 MHz from the 4502 one. The tables give the measured cycles, with the backlog charge in brackets when they differ. 1 and 2 MHz give the same numbers.
-- **Re-run:** `tests/45gs02/ghdl/run.sh <mega65-core>` (about 10 minutes) regenerates the numbers, `timings.csv` and `bus_45gs02.h`.
+- **Re-run:** `tests/45gs02/ghdl/run.sh <mega65-core>` (about 5 minutes) regenerates the numbers, `timings.csv` and `bus_45gs02.h`. [README-45GS02-GHDL.md](README-45GS02-GHDL.md) describes the method in detail.
 
 ## 2. Rules
 
@@ -411,5 +411,6 @@ The audio DMA can fetch a sample byte only on an idle clock, or on one where the
 
 ## See also
 
+- [README-45GS02-GHDL.md](README-45GS02-GHDL.md): how these figures were measured.
 - [README-45GS02.md](README-45GS02.md): the 45GS02 core.
 - [README-MEGA65.md](README-MEGA65.md): the machine, including the audio DMA.

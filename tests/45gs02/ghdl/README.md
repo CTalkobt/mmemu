@@ -1,8 +1,8 @@
 # gs4510.vhdl timing in GHDL
 
-These scripts simulate the MEGA65's CPU (`gs4510.vhdl` from mega65-core) and record every opcode's cycles and its bus use, clock by clock. `doc/README-45GS02-TIMING.md` describes the results.
+These scripts simulate the MEGA65's CPU (`gs4510.vhdl` from mega65-core) and record every opcode's cycles and its bus use, clock by clock. `doc/README-45GS02-GHDL.md` explains the method and how to reproduce it; `doc/README-45GS02-TIMING.md` has the results.
 
-    ./run.sh ~/m65/mega65-core [workdir]     # GHDL 4.x, about 10 minutes
+    ./run.sh ~/m65/mega65-core [workdir]     # GHDL 4.x, about 5 minutes
 
 | File | |
 |---|---|
