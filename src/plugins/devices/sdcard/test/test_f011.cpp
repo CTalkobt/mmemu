@@ -128,6 +128,11 @@ TEST_CASE(f011_disk_change_on_swap_and_eject) {
     ASSERT_EQ((int)(rd(fdc, 0xD083) & 0x01), 0);
     ASSERT(fdc.mountDisk(8, b));                           // another writable disk: still a change
     ASSERT_EQ((int)(rd(fdc, 0xD083) & 0x01), 0x01);
+    wr(fdc, 0xD080, 0x20);                                 // same drive, motor on: stays
+    ASSERT_EQ((int)(rd(fdc, 0xD083) & 0x01), 0x01);
+    wr(fdc, 0xD080, 0x00);                                 // motor off: cleared (sdcardio.vhdl)
+    ASSERT_EQ((int)(rd(fdc, 0xD083) & 0x01), 0);
+    ASSERT(fdc.mountDisk(8, a));
     fdc.ejectDisk(8);
     ASSERT_EQ((int)(rd(fdc, 0xD083) & 0x08), 0);
     ASSERT(!fdc.mountDisk(10, a));                         // only units 8 and 9
@@ -608,6 +613,36 @@ TEST_CASE(f011_format_on_image_stays_busy) {
     ASSERT_EQ((int)readFile(r.path, 5 * 10240, 1)[0], 5);  // nothing written
     wr(r.fdc, 0xD081, 0x00);                                // cancel
     ASSERT(!r.busy());
+}
+
+// Instant format (not the hardware, off by default): on an image the command
+// completes at once; $A4 fills the track's sectors as the real-drive format
+// does; $A1 only completes; off again, BUSY stays as in the VHDL
+TEST_CASE(f011_instant_format_on_image) {
+    FormatRig r("fmtinst", 5, false);
+    std::string out;
+    ASSERT(r.fdc.deviceCommand("disk", {"instant-format", "on"}, out));
+    ASSERT(r.fdc.instantFormat());
+    wr(r.fdc, 0xD084, 5);
+    wr(r.fdc, 0xD086, 0);
+    wr(r.fdc, 0xD081, 0xA4);
+    ASSERT(!r.busy());
+    for (int s = 1; s <= 10; s++) {
+        auto got = readFile(r.path, 5 * 10240 + (s - 1) * 512, 512);
+        for (int i = 0; i < 512; i++) ASSERT_EQ((int)got[i], (62 + i) & 0xFF);
+        ASSERT_EQ((int)readFile(r.path, 5 * 10240 + 5120 + (s - 1) * 512, 1)[0], 5);   // side 1 untouched
+    }
+    wr(r.fdc, 0xD084, 6);                                   // not the track under the head
+    wr(r.fdc, 0xD081, 0xA4);
+    ASSERT(!r.busy());
+    ASSERT_EQ((int)readFile(r.path, 6 * 10240, 1)[0], 6);
+    wr(r.fdc, 0xD081, 0xA1);                                // unbuffered: nothing to write
+    ASSERT(!r.busy());
+    ASSERT(r.fdc.deviceCommand("disk", {"instant-format", "off"}, out));
+    wr(r.fdc, 0xD084, 5);
+    wr(r.fdc, 0xD081, 0xA4);
+    ASSERT(r.busy());
+    ASSERT(!r.fdc.deviceCommand("disk", {"mount"}, out));   // not its command
 }
 
 // $A1: unbuffered. DRQ asks for each byte, which goes to the MFM encoder with

@@ -1057,6 +1057,11 @@ MachineDescriptor* Mega65MachineFactory::create() {
     });
     eth->setScanCodeHandler([ps2](uint16_t code) { ps2->keycode(code); });
     desc->deleters.push_back([ps2]() { delete ps2; });
+    // machines/mega65.json "floppy": {"instantFormat": true}: a format on a
+    // D81 image completes at once (xemu), not BUSY for ever (the VHDL)
+    if (cfg.contains("floppy") && cfg["floppy"].is_object() && cfg["floppy"].contains("instantFormat") &&
+        cfg["floppy"]["instantFormat"].is_boolean())
+        fdc->setInstantFormat(cfg["floppy"]["instantFormat"].get<bool>());
     // machines/mega65.json "ethernet": {"tap": "tap0", "remoteControl": true,
     // "capture": "frames.pcap"}, or {"nat": true, "forward": ["2323:23"]}
     // (user-mode NAT; host port 2323 reaches the MEGA65's port 23)

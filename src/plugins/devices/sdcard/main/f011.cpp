@@ -262,6 +262,9 @@ bool F011Fdc::ioWrite(IBus*, uint32_t addr, uint8_t val) {
                 m_drive = drive;
                 m_drv[m_drive & 1].statB &= ~SB_DSKCHG;   // selecting a drive clears its disk-changed signal
             }
+            // Motor off clears the disk change event (sdcardio.vhdl: "De-selecting
+            // drive cancelled disk change event", one latch for both drives)
+            if (!(val & 0x20)) for (auto& d : m_drv) d.statB &= ~SB_DSKCHG;
             m_drv[m_drive & 1].statA |= SA_BUSY;
             m_swapMask = (val & 0x10) ? 0x100 : 0;
             break;
@@ -647,6 +650,19 @@ void F011Fdc::startFormat(uint8_t cmd) {
     Drive& v = m_drv[m_drive & 1];
     v.statA |= SA_BUSY;
     m_curCmd = -1;
+    if (m_drive < 2 && !realDrive(m_drive) && m_instantFormat) {
+        // Not the hardware: done at once. An automatic format leaves the
+        // sectors its ID fields name ($D084, $D086, 1-10), when they are
+        // the track and side under the head, filled as the VHDL fills them
+        if (!(cmd & 1) && m_track == m_drv[m_drive].headTrack && m_side == (m_headSide ^ 1)) {
+            uint8_t data[512];
+            for (int i = 0; i < 512; i++) data[i] = m_track != 0x27 ? (uint8_t)(62 + i) : 0;
+            for (int sec = 1; sec <= 10; sec++)
+                writeDisk(m_drive, (uint32_t)m_track * 10240 + (uint32_t)m_side * 5120 + (uint32_t)(sec - 1) * 512, data);
+        }
+        v.statA &= ~SA_BUSY;
+        return;
+    }
     if (m_drive > 1 || !realDrive(m_drive)) {
         m_fmt = Format{};
         m_fmt.drive = m_drive & 1;          // (whose BUSY the next command clears)
@@ -839,4 +855,15 @@ void F011Fdc::endFormat(uint64_t t) {
     m_drv[f.drive].statA &= ~SA_BUSY;
     m_curCmd = -1;
     f = Format{};
+}
+
+bool F011Fdc::deviceCommand(const std::string& verb, const std::vector<std::string>& args, std::string& out) {
+    if (verb != "disk" || args.empty() || args[0] != "instant-format") return false;
+    if (args.size() > 1) {
+        if (args[1] == "on") m_instantFormat = true;
+        else if (args[1] == "off") m_instantFormat = false;
+        else { out = "Usage: disk instant-format [on|off]\n"; return true; }
+    }
+    out = std::string("Instant format on D81 images: ") + (m_instantFormat ? "on (as xemu)" : "off (as the VHDL: BUSY stays set)") + "\n";
+    return true;
 }
