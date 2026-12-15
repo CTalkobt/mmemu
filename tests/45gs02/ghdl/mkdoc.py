@@ -52,8 +52,9 @@ def main():
       "cycle is owed. 1 and 2 MHz charge from the 6502 column, 3.5 MHz from the 4502 one. "
       "The tables give the measured cycles, with the backlog charge in brackets when they differ. 1 and 2 MHz "
       "give the same numbers.")
-    w("- **Re-run:** `tests/45gs02/ghdl/run.sh <mega65-core>` (about 10 minutes) regenerates the "
-      "numbers, `timings.csv` and `bus_45gs02.h`.")
+    w("- **Re-run:** `tests/45gs02/ghdl/run.sh <mega65-core>` (about 5 minutes) regenerates the "
+      "numbers, `timings.csv` and `bus_45gs02.h`. [README-45GS02-GHDL.md](README-45GS02-GHDL.md) "
+      "describes the method in detail.")
     w("")
     w("## 2. Rules")
     w("")
@@ -101,6 +102,7 @@ def main():
     w("")
     w("## See also")
     w("")
+    w("- [README-45GS02-GHDL.md](README-45GS02-GHDL.md): how these figures were measured.")
     w("- [README-45GS02.md](README-45GS02.md): the 45GS02 core.")
     w("- [README-MEGA65.md](README-MEGA65.md): the machine, including the audio DMA.")
     w("")

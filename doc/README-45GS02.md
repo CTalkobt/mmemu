@@ -98,7 +98,7 @@ Register encoding: `A`/`X` control the lower half, `Y`/`Z` control the upper hal
 Physical Address = `vaddr + (offset << 8)` for enabled blocks.
 
 ### 3.3 Instruction Timing
-Each instruction's cycle count comes from a table chosen by the CPU speed (`timings_45gs02.h`). A GHDL simulation of `gs4510.vhdl` checks every count: every opcode and its `NEG NEG` and `NOP` forms, at each speed. [README-45GS02-TIMING.md](README-45GS02-TIMING.md) lists them all, with the rules and the clocks each instruction leaves chip RAM idle.
+Each instruction's cycle count comes from a table chosen by the CPU speed (`timings_45gs02.h`). A GHDL simulation of `gs4510.vhdl` checks every count: every opcode and its `NEG NEG` and `NOP` forms, at each speed. [README-45GS02-TIMING.md](README-45GS02-TIMING.md) lists them all, with the rules and the clocks each instruction leaves chip RAM idle. [README-45GS02-GHDL.md](README-45GS02-GHDL.md) explains how the simulation measures them and how to repeat it.
 
 | Speed | Table | Extra cycles |
 |-------|-------|--------------|
