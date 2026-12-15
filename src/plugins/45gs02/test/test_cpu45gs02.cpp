@@ -1,4 +1,6 @@
 #include "test_harness.h"
+#include <cstdio>
+#include <string>
 #include "plugins/45gs02/main/cpu45gs02.h"
 #include "libmem/main/memory_bus.h"
 #include "libtoolchain/main/idisasm.h"
@@ -497,4 +499,80 @@ TEST_CASE(gs02_timing_slow_and_c65) {
     ASSERT_EQ(t.cpu.step(), 2);
     t.pokeProgram(0x035C, { 0x2C, 0x00, 0x10 });      // BIT $1000
     ASSERT_EQ(t.cpu.step(), 4);
+}
+
+// reg_addr after each 4502 opcode, as gs4510.vhdl's states leave it (mode_lut,
+// 4502 half): the operand's address; unchanged for implied and immediate
+// (no Cycle2); Cycle2's operand byte in the low half for 8-bit branches,
+// BBR/BBS and PHW #; the offset for 16-bit branches; the target for jumps;
+// the high byte's address for the word read-modify-writes
+TEST_CASE(gs02_reg_addr_every_opcode) {
+    static const char* const MODE[256] = {
+        "impl", "InnX", "impl", "impl", "nn", "nn", "nn", "nn",
+        "impl", "immnn", "A", "impl", "nnnn", "nnnn", "nnnn", "nnrr",
+        "rr", "InnY", "InnZ", "rrrr", "nn", "nnX", "nnX", "nn",
+        "impl", "nnnnY", "impl", "impl", "nnnn", "nnnnX", "nnnnX", "nnrr",
+        "nnnn", "InnX", "Innnn", "InnnnX", "nn", "nn", "nn", "nn",
+        "impl", "immnn", "A", "impl", "nnnn", "nnnn", "nnnn", "nnrr",
+        "rr", "InnY", "InnZ", "rrrr", "nnX", "nnX", "nnX", "nn",
+        "impl", "nnnnY", "impl", "impl", "nnnnX", "nnnnX", "nnnnX", "nnrr",
+        "impl", "InnX", "impl", "impl", "nn", "nn", "nn", "nn",
+        "impl", "immnn", "A", "impl", "nnnn", "nnnn", "nnnn", "nnrr",
+        "rr", "InnY", "InnZ", "rrrr", "nnX", "nnX", "nnX", "nn",
+        "impl", "nnnnY", "impl", "impl", "impl", "nnnnX", "nnnnX", "nnrr",
+        "impl", "InnX", "immnn", "nnnn", "nn", "nn", "nn", "nn",
+        "impl", "immnn", "A", "impl", "Innnn", "nnnn", "nnnn", "nnrr",
+        "rr", "InnY", "InnZ", "rrrr", "nnX", "nnX", "nnX", "nn",
+        "impl", "nnnnY", "impl", "impl", "InnnnX", "nnnnX", "nnnnX", "nnrr",
+        "rr", "InnX", "InnSPY", "rrrr", "nn", "nn", "nn", "nn",
+        "impl", "immnn", "impl", "nnnnX", "nnnn", "nnnn", "nnnn", "nnrr",
+        "rr", "InnY", "InnZ", "rrrr", "nnX", "nnX", "nnY", "nn",
+        "impl", "nnnnY", "impl", "nnnnY", "nnnn", "nnnnX", "nnnnX", "nnrr",
+        "immnn", "InnX", "immnn", "immnn", "nn", "nn", "nn", "nn",
+        "impl", "immnn", "impl", "nnnn", "nnnn", "nnnn", "nnnn", "nnrr",
+        "rr", "InnY", "InnZ", "rrrr", "nnX", "nnX", "nnY", "nn",
+        "impl", "nnnnY", "impl", "nnnnX", "nnnnX", "nnnnX", "nnnnY", "nnrr",
+        "immnn", "InnX", "immnn", "nn", "nn", "nn", "nn", "nn",
+        "impl", "immnn", "impl", "nnnn", "nnnn", "nnnn", "nnnn", "nnrr",
+        "rr", "InnY", "InnZ", "rrrr", "nn", "nnX", "nnX", "nn",
+        "impl", "nnnnY", "impl", "impl", "nnnn", "nnnnX", "nnnnX", "nnrr",
+        "immnn", "InnX", "InnSPY", "nn", "nn", "nn", "nn", "nn",
+        "impl", "immnn", "impl", "nnnn", "nnnn", "nnnn", "nnnn", "nnrr",
+        "rr", "InnY", "InnZ", "rrrr", "immnnnn", "nnX", "nnX", "nn",
+        "impl", "nnnnY", "impl", "impl", "nnnn", "nnnnX", "nnnnX", "nnrr",
+    };
+    for (int op = 0; op < 256; op++) {
+        TestFixture t;
+        t.pokeProgram(0x0200, {(uint8_t)op, 0x34, 0x12});
+        t.cpu.regWrite(1, 5); t.cpu.regWrite(2, 7); t.cpu.regWrite(3, 3);
+        t.cpu.regWrite(5, 0x01F0);
+        t.poke(0x34, 0x78); t.poke(0x35, 0x56);           // ($34)
+        t.poke(0x39, 0x21); t.poke(0x3A, 0x43);           // ($34,X)
+        t.poke(0x224, 0x68); t.poke(0x225, 0x24);         // ($34,SP)
+        t.poke(0x1234, 0x56); t.poke(0x1235, 0x34);       // ($1234)
+        t.poke(0x1239, 0x9A); t.poke(0x123A, 0x78);       // ($1234,X)
+        t.cpu.setRegAddr(0xABCD);
+        t.step();
+        const std::string m = MODE[op];
+        int want;
+        if (m == "impl" || m == "A" || m == "immnn") want = 0xABCD;
+        else if (m == "rr" || m == "nnrr" || m == "immnnnn") want = 0xAB34;
+        else if (m == "rrrr") want = 0x1234;
+        else if (m == "nn") want = 0x0034;
+        else if (m == "nnX") want = 0x0039;
+        else if (m == "nnY") want = 0x003B;
+        else if (m == "nnnn") want = 0x1234;
+        else if (m == "nnnnX") want = 0x1239;
+        else if (m == "nnnnY") want = 0x123B;
+        else if (m == "InnX") want = 0x4321;
+        else if (m == "InnY") want = 0x567F;
+        else if (m == "InnZ") want = 0x567B;
+        else if (m == "InnSPY") want = 0x246F;
+        else want = (int)t.cpu.pc();                      // Innnn, InnnnX: the target
+        if (op == 0x20 || op == 0x4C || op == 0x63) want = (int)t.cpu.pc();
+        if (op == 0xC3 || op == 0xE3 || op == 0xCB || op == 0xEB) want++;
+        if ((int)t.cpu.regAddr() != want)
+            printf("  op $%02X (%s): reg_addr $%04X, want $%04X\n", op, m.c_str(), t.cpu.regAddr(), want);
+        ASSERT_EQ((int)t.cpu.regAddr(), want);
+    }
 }

@@ -7,6 +7,12 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: `reg_addr` as the VHDL keeps it (6502 personality ARR)
+
+- The 45GS02 keeps the VHDL's 16-bit `reg_addr` for every instruction: the operand's address; unchanged by implied, accumulator and immediate instructions (which skip `Cycle2`); Cycle2's operand byte in the low half for 8-bit branches, BBR/BBS and PHW `#`; the offset for 16-bit branches; the target for jumps; the high byte's address for the word read-modify-writes; and the flat 32-bit forms' counts.
+- The 6502 personality's ARR writes to all of it. It used to write to the operand plus the high byte of the last operand address, but an immediate ARR doesn't set the low byte, so `LDA $2500 : SEC : ARR #$31` writes `$2500`, not `$2531`.
+- Tests: `gs02_reg_addr_every_opcode` (each opcode against the VHDL's mode table), `mega65_6502_personality_arr_writes` (after an absolute load and after a branch).
+
 ### MEGA65: F011 track format, `$D6A1`
 
 - `$D6A1` (sdcardio.vhdl): drive 0 / 1 on the real floppy drive (bits 0 / 2; drive 1's from power-on); outside the hypervisor a bit can be set but not cleared. The "real" drive's disk is the one mounted on the unit.

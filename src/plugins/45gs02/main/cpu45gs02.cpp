@@ -523,27 +523,33 @@ int MOS45GS02::step() {
     m_accessCycle = instructionCycles(op, opPc, isQuad, is32BitInd, negNegPrefixes, nopPrefixes, false) - 1;
     struct AccessReset { int& c; ~AccessReset() { c = 0; } } accessReset{m_accessCycle};
 
-    // Each mode leaves its address's high byte in m_regAddrHi (the VHDL's
-    // reg_addr, which a 6502-personality ARR writes to)
-    auto getAbs = [&]() { uint16_t l=read8(m_state.pc++); uint16_t h=read8(m_state.pc++); m_state.cycles+=2; m_regAddrHi = (uint8_t)h; return (uint16_t)((h<<8)|l); };
-    auto getZp  = [&]() { uint8_t z=read8(m_state.pc++); m_state.cycles++; m_regAddrHi = m_state.b; return (uint16_t)((m_state.b << 8) | z); };
+    // Each mode leaves its address in m_regAddr (the VHDL's reg_addr, which a
+    // 6502-personality ARR writes to); finishRegAddr() corrects it after the
+    // instruction for the modes that leave something else there
+    const uint16_t regAddrBefore = m_regAddr;
+    const uint8_t zBefore = m_state.z;
+    // Cycle2's operand byte in the low half of what reg_addr was (8-bit
+    // branches, BBR/BBS, PHW #)
+    auto operandLow = [&](uint8_t v) { m_regAddr = (uint16_t)((regAddrBefore & 0xFF00) | v); return v; };
+    auto getAbs = [&]() { uint16_t l=read8(m_state.pc++); uint16_t h=read8(m_state.pc++); m_state.cycles+=2; m_regAddr = (uint16_t)((h<<8)|l); return m_regAddr; };
+    auto getZp  = [&]() { uint8_t z=read8(m_state.pc++); m_state.cycles++; m_regAddr = (uint16_t)((m_state.b << 8) | z); return m_regAddr; };
     auto indexed = [&](uint16_t base, uint8_t i) {
         uint16_t ea = (uint16_t)(base + i);
         if ((ea ^ base) & 0xFF00) pageCrossed = true;
-        m_regAddrHi = (uint8_t)(ea >> 8);
+        m_regAddr = ea;
         return (uint32_t)base + i;
     };
     auto getAbsX = [&]() { return indexed(getAbs(), m_state.x); };
     auto getAbsY = [&]() { return indexed(getAbs(), m_state.y); };
-    auto getZpX  = [&]() { uint8_t z=read8(m_state.pc++); m_state.cycles++; m_regAddrHi = m_state.b; return (uint16_t)((m_state.b << 8) | (uint8_t)(z + m_state.x)); };
-    auto getZpY  = [&]() { uint8_t z=read8(m_state.pc++); m_state.cycles++; m_regAddrHi = m_state.b; return (uint16_t)((m_state.b << 8) | (uint8_t)(z + m_state.y)); };
+    auto getZpX  = [&]() { uint8_t z=read8(m_state.pc++); m_state.cycles++; m_regAddr = (uint16_t)((m_state.b << 8) | (uint8_t)(z + m_state.x)); return m_regAddr; };
+    auto getZpY  = [&]() { uint8_t z=read8(m_state.pc++); m_state.cycles++; m_regAddr = (uint16_t)((m_state.b << 8) | (uint8_t)(z + m_state.y)); return m_regAddr; };
 
     auto getIndX = [&]() {
         uint8_t z = read8(m_state.pc++);
         uint16_t ptrAddr = (uint16_t)((m_state.b << 8) | (uint8_t)(z + m_state.x));
         uint16_t ptr = (uint16_t)read8(ptrAddr) | ((uint16_t)read8(ptrAddr + 1) << 8);
         m_state.cycles += 4;
-        m_regAddrHi = (uint8_t)(ptr >> 8);
+        m_regAddr = ptr;
         return ptr;
     };
 
@@ -560,6 +566,7 @@ int MOS45GS02::step() {
         uint16_t ptrAddr = m_state.sp + offset;
         uint16_t ptr = (uint16_t)read8(ptrAddr) | ((uint16_t)read8(ptrAddr + 1) << 8);
         m_state.cycles += 4;
+        m_regAddr = (uint16_t)(ptr + m_state.y);
         return ptr + m_state.y;
     };
 
@@ -580,6 +587,7 @@ int MOS45GS02::step() {
             ptr = (uint32_t)read8(zpAddr) | ((uint32_t)read8(zpAddr + 1) << 8);
             m_state.cycles += 2;
         }
+        m_indPtr = (uint16_t)ptr;
         return ptr;
     };
 
@@ -1199,7 +1207,7 @@ int MOS45GS02::step() {
         case 0x22: { uint16_t a=getAbs(); uint16_t t=read8(a)|(read8(a+1)<<8); push16(m_state.pc-1); m_state.pc=t; m_state.cycles+=2; break; } // JSR (abs)
         case 0x23: { uint16_t a=(getAbs()+m_state.x); uint16_t t=read8(a)|(read8(a+1)<<8); push16(m_state.pc-1); m_state.pc=t; m_state.cycles+=2; break; } // JSR (abs,X)
 
-        case 0xF4: { uint8_t lo=read8(m_state.pc++); uint8_t hi=read8(m_state.pc++); m_state.cycles+=2; push8(lo); push8(hi); break; } // PHW #imm16
+        case 0xF4: { uint8_t lo=operandLow(read8(m_state.pc++)); uint8_t hi=read8(m_state.pc++); m_state.cycles+=2; push8(lo); push8(hi); break; } // PHW #imm16
         case 0xFC: { uint16_t a=getAbs(); uint8_t lo=read8(a); uint8_t hi=read8(a+1); m_state.cycles+=2; push8(lo); push8(hi); break; } // PHW abs
 
         // --- 7. Flow Control ---
@@ -1220,9 +1228,9 @@ int MOS45GS02::step() {
         case 0x20: { uint16_t t=getAbs(); uint16_t r=m_state.pc-1; push16(r); m_state.pc=t; m_state.cycles++; break; } // JSR
         case 0x60: { m_state.pc = pull16() + 1; m_state.cycles += 3; break; } // RTS
         case 0x40: { uint8_t pulled = pull8(); m_state.p = (pulled & ~(FLAG_B|FLAG_E)) | (m_state.p & (FLAG_B|FLAG_E)); m_state.pc = pull16(); m_state.cycles += 3; break; } // RTI
-        case 0x80: { int8_t r=(int8_t)read8(m_state.pc++); m_state.pc+=r; m_state.cycles++; break; } // BRA
+        case 0x80: { int8_t r=(int8_t)operandLow(read8(m_state.pc++)); m_state.pc+=r; m_state.cycles++; break; } // BRA
         case 0x63: { // BSR (16-bit) — per xemu _BRA16 and VHDL B16TakeBranch: target = PC + 2 + offset
-            int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8);
+            int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_regAddr=(uint16_t)r;
             uint16_t ret=m_state.pc+1; // return addr = instruction_addr + 3 - 1 = PC_after_opcode + 2 - 1
             push16(ret);
             m_state.pc+=1+r; // PC is at first offset byte; target = PC + 1 + offset = instruction_addr + 2 + offset
@@ -1230,26 +1238,26 @@ int MOS45GS02::step() {
         }
         case 0x62: { uint16_t ret = pull16(); uint8_t imm = read8(m_state.pc++); m_state.pc = ret + 1; m_state.sp += imm; m_state.cycles += 4; break; } // RTN (RTS imm)
 
-        case 0xF0: { int8_t r=(int8_t)read8(m_state.pc++); if(m_state.p&FLAG_Z) { m_state.pc+=r; m_state.cycles++; } break; }
-        case 0xD0: { int8_t r=(int8_t)read8(m_state.pc++); if(!(m_state.p&FLAG_Z)) { m_state.pc+=r; m_state.cycles++; } break; }
-        case 0xB0: { int8_t r=(int8_t)read8(m_state.pc++); if(m_state.p&FLAG_C) { m_state.pc+=r; m_state.cycles++; } break; }
-        case 0x90: { int8_t r=(int8_t)read8(m_state.pc++); if(!(m_state.p&FLAG_C)) { m_state.pc+=r; m_state.cycles++; } break; }
-        case 0x10: { int8_t r=(int8_t)read8(m_state.pc++); if(!(m_state.p&FLAG_N)) { m_state.pc+=r; m_state.cycles++; } break; }
-        case 0x30: { int8_t r=(int8_t)read8(m_state.pc++); if(m_state.p&FLAG_N) { m_state.pc+=r; m_state.cycles++; } break; }
-        case 0x50: { int8_t r=(int8_t)read8(m_state.pc++); if(!(m_state.p&FLAG_V)) { m_state.pc+=r; m_state.cycles++; } break; }
-        case 0x70: { int8_t r=(int8_t)read8(m_state.pc++); if(m_state.p&FLAG_V) { m_state.pc+=r; m_state.cycles++; } break; }
+        case 0xF0: { int8_t r=(int8_t)operandLow(read8(m_state.pc++)); if(m_state.p&FLAG_Z) { m_state.pc+=r; m_state.cycles++; } break; }
+        case 0xD0: { int8_t r=(int8_t)operandLow(read8(m_state.pc++)); if(!(m_state.p&FLAG_Z)) { m_state.pc+=r; m_state.cycles++; } break; }
+        case 0xB0: { int8_t r=(int8_t)operandLow(read8(m_state.pc++)); if(m_state.p&FLAG_C) { m_state.pc+=r; m_state.cycles++; } break; }
+        case 0x90: { int8_t r=(int8_t)operandLow(read8(m_state.pc++)); if(!(m_state.p&FLAG_C)) { m_state.pc+=r; m_state.cycles++; } break; }
+        case 0x10: { int8_t r=(int8_t)operandLow(read8(m_state.pc++)); if(!(m_state.p&FLAG_N)) { m_state.pc+=r; m_state.cycles++; } break; }
+        case 0x30: { int8_t r=(int8_t)operandLow(read8(m_state.pc++)); if(m_state.p&FLAG_N) { m_state.pc+=r; m_state.cycles++; } break; }
+        case 0x50: { int8_t r=(int8_t)operandLow(read8(m_state.pc++)); if(!(m_state.p&FLAG_V)) { m_state.pc+=r; m_state.cycles++; } break; }
+        case 0x70: { int8_t r=(int8_t)operandLow(read8(m_state.pc++)); if(m_state.p&FLAG_V) { m_state.pc+=r; m_state.cycles++; } break; }
 
         // Long branches (relfar) — offset is relative to PC+1, not PC+2
         // (confirmed via xemu _BRA16 and gs4510.vhdl B16TakeBranch: reg_pc + offset - 1)
-        case 0x83: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_state.pc+=1+r; m_state.cycles+=3; break; } // LBRA
-        case 0xD3: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_state.pc+=1; if(!(m_state.p&FLAG_Z)) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBNE
-        case 0xF3: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_state.pc+=1; if(m_state.p&FLAG_Z) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBEQ
-        case 0x93: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_state.pc+=1; if(!(m_state.p&FLAG_C)) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBCC
-        case 0xB3: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_state.pc+=1; if(m_state.p&FLAG_C) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBCS
-        case 0x13: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_state.pc+=1; if(!(m_state.p&FLAG_N)) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBPL
-        case 0x33: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_state.pc+=1; if(m_state.p&FLAG_N) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBMI
-        case 0x53: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_state.pc+=1; if(!(m_state.p&FLAG_V)) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBVC
-        case 0x73: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_state.pc+=1; if(m_state.p&FLAG_V) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBVS
+        case 0x83: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_regAddr=(uint16_t)r; m_state.pc+=1+r; m_state.cycles+=3; break; } // LBRA
+        case 0xD3: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_regAddr=(uint16_t)r; m_state.pc+=1; if(!(m_state.p&FLAG_Z)) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBNE
+        case 0xF3: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_regAddr=(uint16_t)r; m_state.pc+=1; if(m_state.p&FLAG_Z) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBEQ
+        case 0x93: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_regAddr=(uint16_t)r; m_state.pc+=1; if(!(m_state.p&FLAG_C)) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBCC
+        case 0xB3: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_regAddr=(uint16_t)r; m_state.pc+=1; if(m_state.p&FLAG_C) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBCS
+        case 0x13: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_regAddr=(uint16_t)r; m_state.pc+=1; if(!(m_state.p&FLAG_N)) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBPL
+        case 0x33: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_regAddr=(uint16_t)r; m_state.pc+=1; if(m_state.p&FLAG_N) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBMI
+        case 0x53: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_regAddr=(uint16_t)r; m_state.pc+=1; if(!(m_state.p&FLAG_V)) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBVC
+        case 0x73: { int16_t r=(int16_t)read8(m_state.pc)|((int16_t)read8(m_state.pc+1)<<8); m_regAddr=(uint16_t)r; m_state.pc+=1; if(m_state.p&FLAG_V) { m_state.pc+=r; m_state.cycles++; } else m_state.pc++; m_state.cycles+=2; break; } // LBVS
         
         // CPX/CPY/CPZ (additional modes)
         case 0xE0: { uint8_t v=read8(m_state.pc++); uint16_t d=(uint16_t)m_state.x-v; m_state.p &= ~FLAG_C; if(m_state.x>=v) m_state.p|=FLAG_C; updateNZ((uint8_t)(d&0xFF)); m_state.cycles++; break; } // CPX #imm
@@ -1290,13 +1298,13 @@ int MOS45GS02::step() {
         }
         // BBRx / BBSx
         case 0x0F: case 0x1F: case 0x2F: case 0x3F: case 0x4F: case 0x5F: case 0x6F: case 0x7F: {
-            uint16_t a = getZp(); uint8_t v = read8(a); int8_t r = (int8_t)read8(m_state.pc++); 
+            uint16_t a = getZp(); operandLow((uint8_t)a); uint8_t v = read8(a); int8_t r = (int8_t)read8(m_state.pc++); 
             uint8_t bit = (op >> 4);
             if (!(v & (1 << bit))) m_state.pc += r; 
             break;
         }
         case 0x8F: case 0x9F: case 0xAF: case 0xBF: case 0xCF: case 0xDF: case 0xEF: case 0xFF: {
-            uint16_t a = getZp(); uint8_t v = read8(a); int8_t r = (int8_t)read8(m_state.pc++); 
+            uint16_t a = getZp(); operandLow((uint8_t)a); uint8_t v = read8(a); int8_t r = (int8_t)read8(m_state.pc++); 
             uint8_t bit = ((op - 0x8F) >> 4);
             if (v & (1 << bit)) m_state.pc += r; 
             break;
@@ -1510,6 +1518,8 @@ int MOS45GS02::step() {
             }
             break;
     }
+
+    finishRegAddr(op, regAddrBefore, isQuad, zBefore);
 
     // Cycles this instruction took (the scheduler advances the devices by it)
     if (!m_state.haltLine)
@@ -2135,12 +2145,50 @@ int MOS45GS02::writeCallHarness(IBus* bus, uint32_t scratch, uint32_t routineAdd
 // Flat 32-bit JMP/JSR/RTS (gs4510.vhdl Flat32Got2ndArgument .. Flat32Dispatch)
 // ---------------------------------------------------------------------------
 
+// reg_addr after an instruction of the main decode (gs4510.vhdl). The helpers
+// leave the operand's address there; this applies the states that leave
+// something else. Per opcode, from the VHDL's mode_lut (4502 half):
+//   I  implied, accumulator, immediate: no Cycle2, reg_addr unchanged
+//   E  the operand's address (Cycle2/Cycle3, the vector reads)
+//   Z  ($nn),Z / [$nn],Z: the pointer + Z (+ 0 for a NEG NEG instruction but LDA)
+//   L  8-bit relative, BBR/BBS, PHW #: Cycle2's first operand byte in the low
+//      half (operandLow, as the instruction reads it)
+//   W  16-bit relative: the 16-bit offset (set as it is read)
+//   J  JMP/JSR ($nnnn) / ($nnnn,X): the target (JumpDereference3)
+// JMP/JSR/BSR absolute leave the target (BSR: CallSubroutine's sum); INW, DEW,
+// ASW and ROW count to the high byte (WordOpWriteLow).
+void MOS45GS02::finishRegAddr(uint8_t op, uint16_t before, bool isQuad, uint8_t zBefore) {
+    static const char MODES[] =
+        "IEIIEEEEIIIIEEELLEZWEEEEIEIIEEEL"
+        "EEJJEEEEIIIIEEELLEZWEEEEIEIIEEEL"
+        "IEIIEEEEIIIIEEELLEZWEEEEIEIIIEEL"
+        "IEIEEEEEIIIIJEELLEZWEEEEIEIIJEEL"
+        "LEEWEEEEIIIEEEELLEZWEEEEIEIEEEEL"
+        "IEIIEEEEIIIEEEELLEZWEEEEIEIEEEEL"
+        "IEIEEEEEIIIEEEELLEZWEEEEIEIIEEEL"
+        "IEEEEEEEIIIEEEELLEZWLEEEIEIIEEEL";
+    switch (MODES[op]) {
+        case 'I': m_regAddr = before; break;
+        case 'Z': m_regAddr = (uint16_t)(m_indPtr + ((isQuad && op != 0xB2) ? 0 : zBefore)); break;
+        case 'L': case 'W': break;           // set as the operand was read
+        case 'J': m_regAddr = m_state.pc; break;
+        default:
+            if (op == 0x20 || op == 0x4C || op == 0x63) m_regAddr = m_state.pc;
+            else if (op == 0xC3 || op == 0xE3 || op == 0xCB || op == 0xEB) m_regAddr++;
+            break;
+    }
+}
+
 int MOS45GS02::flat32Jump(uint8_t op) {
     uint32_t a32;
     int extra;
     const uint16_t lo = read8(m_state.pc++);
     const uint16_t hi = read8(m_state.pc++);
     uint16_t ptr = (uint16_t)((hi << 8) | lo);
+    // reg_addr: Cycle2 puts the first operand byte in its low half; ($nnnn)
+    // then counts it through the four reads (Flat32Dereference0-3), and
+    // ($nnnn,X) through three from the scaled address
+    m_regAddr = (uint16_t)((m_regAddr & 0xFF00) | lo);
     if (op == 0x4C || op == 0x20) {
         // Absolute: the operand is the 32-bit address, LSB first
         uint32_t b2 = read8(m_state.pc++);
@@ -2157,7 +2205,9 @@ int MOS45GS02::flat32Jump(uint8_t op) {
             ptr = (uint16_t)(((((ptr >> 2) + m_state.x) & 0x3FFF) << 2) | (ptr & 3));
             a32 = (uint32_t)read8(m_state.pc) | ((uint32_t)read8(ptr) << 8) |
                   ((uint32_t)read8((uint16_t)(ptr + 1)) << 16) | ((uint32_t)read8((uint16_t)(ptr + 2)) << 24);
+            m_regAddr = (uint16_t)(ptr + 3);
         } else {
+            m_regAddr = (uint16_t)(ptr + 4);
             a32 = (uint32_t)read8(ptr) | ((uint32_t)read8((uint16_t)(ptr + 1)) << 8) |
                   ((uint32_t)read8((uint16_t)(ptr + 2)) << 16) | ((uint32_t)read8((uint16_t)(ptr + 3)) << 24);
         }
@@ -2184,6 +2234,7 @@ int MOS45GS02::flat32Return() {
     // in the stack page, even with E set); SP adds 4, and SPH carries only
     // with E clear
     const uint16_t at = (uint16_t)(m_state.sp + 1);
+    m_regAddr = (uint16_t)(at + 4);          // counted through Flat32Dereference0-3
     uint32_t a32 = 0;
     for (int i = 0; i < 4; i++) a32 |= (uint32_t)read8((uint16_t)(at + i)) << (8 * i);
     const uint8_t spl = (uint8_t)m_state.sp;
@@ -2407,7 +2458,7 @@ int MOS45GS02::step6502(uint8_t op) {
             break;
         }
     }
-    if (mode != M_IMPL && mode != M_IMM) m_regAddrHi = (uint8_t)(ea >> 8);
+    if (mode != M_IMPL && mode != M_IMM) m_regAddr = ea;
     (void)cross;
 
     // Cycles: the opcode's entry in the speed's table (gs4510.vhdl's
@@ -2479,13 +2530,14 @@ int MOS45GS02::step6502(uint8_t op) {
             return cyc;
         }
         // ARR: ROR of the operand; A is untouched. Its microcode is ROR's
-        // (mcDelayedWrite), so the result goes to reg_addr: the operand in
-        // the low byte, the high byte left by an earlier instruction
+        // (mcDelayedWrite), so the result goes to reg_addr (WriteCommit). An
+        // immediate instruction skips Cycle2, so reg_addr is all what an
+        // earlier instruction left there
         case K_ARR: {
             const uint8_t r = (uint8_t)((imm >> 1) | (carry ? 0x80 : 0));
             setNZ(r);
             setC(imm & 1);
-            write8((uint16_t)((m_regAddrHi << 8) | imm), r);
+            write8(m_regAddr, r);
             return cyc;
         }
         // AXS: only its AND

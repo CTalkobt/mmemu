@@ -92,6 +92,9 @@ struct Flat32State {
  */
 class MOS45GS02 : public ICore {
 public:
+    /** The VHDL's reg_addr (the last operand address, as its states leave it). */
+    uint16_t regAddr() const { return m_regAddr; }
+    void setRegAddr(uint16_t a) { m_regAddr = a; }
     MOS45GS02();
     virtual ~MOS45GS02() { delete[] m_hyperRam; }
 
@@ -261,7 +264,10 @@ private:
     uint32_t        m_hyperRomSize = 0;
 
     Flat32State     m_flat32;
-    uint8_t         m_regAddrHi = 0;   // high byte of the last operand address (the VHDL's reg_addr)
+    uint16_t        m_regAddr = 0;     // the VHDL's reg_addr: what a 6502-personality ARR writes to
+    uint16_t        m_indPtr = 0;      // the last ($nn),Z / [$nn],Z pointer's low 16 bits
+    /** reg_addr after an instruction of the main decode, as gs4510.vhdl's states leave it. */
+    void finishRegAddr(uint8_t op, uint16_t before, bool isQuad, uint8_t zBefore);
     bool            m_nmiPending = false;
     bool            m_internalIrq = false;
     std::function<bool(uint16_t)> m_is6502;

@@ -1041,19 +1041,29 @@ TEST_CASE(mega65_6502_personality_opcodes) {
 }
 
 // ARR #imm runs ROR's microcode (mcDelayedWrite): A stays, the flags are
-// the operand's ROR, and the result is written to reg_addr, the operand in
-// its low byte and the high byte the last instruction's address left
+// the operand's ROR, and the result is written to reg_addr. An immediate
+// instruction skips Cycle2, so reg_addr is all what earlier instructions
+// left: LDA $2500 sets it, SEC leaves it, a branch puts its offset in the
+// low byte
 TEST_CASE(mega65_6502_personality_arr_writes) {
     M65 m;
     MOS45GS02* cpu = m.cpu();
-    personalitySetup(m, false, {0xAD, 0x00, 0x25,    // LDA $2500: reg_addr $25xx
+    personalitySetup(m, false, {0xAD, 0x00, 0x25,    // LDA $2500: reg_addr $2500
                                 0x38,                // SEC
-                                0x6B, 0x31});        // ARR #$31
+                                0x6B, 0x31,          // ARR #$31 -> $2500
+                                0xB0, 0x01,          // BCS +1: reg_addr $2501
+                                0xEA,
+                                0x6B, 0x31});        // ARR #$31 -> $2501
     m.phys()->write8(0x2500, 0x77);
     for (int i = 0; i < 3; i++) cpu->step();
     ASSERT_EQ((int)cpu->regRead(0), 0x77);            // A untouched
-    ASSERT_EQ((int)m.phys()->read8(0x2531), 0x98);    // $31 ROR with C
+    ASSERT_EQ((int)m.phys()->read8(0x2500), 0x98);    // $31 ROR with C
+    ASSERT_EQ((int)m.phys()->read8(0x2531), 0x00);    // not operand-addressed
     ASSERT((cpu->regRead(7) & 0x81) == 0x81);         // C from bit 0, N set
+    cpu->step();                                      // BCS (taken)
+    ASSERT_EQ((int)cpu->regAddr(), 0x2501);
+    cpu->step();
+    ASSERT_EQ((int)m.phys()->read8(0x2501), 0x98);
 }
 
 // With $D67D bit 5 set (the default), the 4502 runs: $AB is LDZ abs

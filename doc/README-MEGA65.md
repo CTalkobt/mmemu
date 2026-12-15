@@ -349,10 +349,21 @@ The 6502's documented opcodes run as the 4502 runs them. The other 106, the 4502
 - **SAX**: stores X, because the VHDL's store of A is overridden.
 - **SLO, RLA, SRE, RRA, DCP, ISC**: only shift, increment or decrement memory; the accumulator half is gated off.
 - **ANC, ALR**: AND, with the shift's flags.
-- **ARR**: only sets ROR's flags.
+- **ARR**: sets ROR's flags and writes the ROR of the operand to `reg_addr`, the CPU's address register, which an immediate instruction doesn't set: the address an earlier instruction left there (see below).
 - **AXS**: only ANDs.
 - **LAS**: loads the byte after the instruction.
 - **`$EB`**: is SBC.
 - **Traps**: XAA, AHX, SHX, SHY and TAS trap to the hypervisor (`$46`), and KIL too (`$47`).
 
-Cycles are the NMOS 6502's. Not emulated: ARR's stray write of its result (to an address left over from an earlier instruction).
+Cycles are the NMOS 6502's.
+
+**`reg_addr`**, where ARR writes, is kept as gs4510.vhdl's states leave it, by every instruction in either personality:
+- the operand's address, for zero page, absolute, indexed and indirect modes (indirect: the final address, after the index);
+- unchanged by implied, accumulator and immediate instructions (they skip `Cycle2`), and by RTS, RTI, BRK and interrupts;
+- the operand byte in the low half, high half unchanged, for 8-bit branches (taken or not), PHW `#` and BBR/BBS (the zero-page address byte);
+- the 16-bit offset for 16-bit branches;
+- the target for JMP, JSR and BSR;
+- the high byte's address for INW, DEW, ASW and ROW;
+- for the flat 32-bit forms: the first operand byte in the low half (absolute), the pointer + 4 (`($nnnn)`), the scaled pointer + 3 (`($nnnn,X)`), SP + 5 (RTS).
+
+So `LDA $2500 : SEC : ARR #$31` writes to `$2500`.
