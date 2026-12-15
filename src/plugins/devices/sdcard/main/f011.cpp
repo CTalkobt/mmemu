@@ -23,6 +23,9 @@ void F011Fdc::reset() {
     m_headSide = 0;
     m_lines = 0xFF;
     m_written.clear();
+    m_fmt = Format{};
+    m_busyHold = false;
+    m_latchedClock = 0xFF;
     m_curCmd = -1;
     m_ptrCpu = m_ptrFdc = 0;
     m_swapMask = 0;
@@ -194,8 +197,9 @@ void F011Fdc::executeCommand() {
 bool F011Fdc::ioRead(IBus*, uint32_t addr, uint8_t* val) {
     if (addr < 0xD080 || addr > 0xD09F) return false;
     refreshMedia();
+    if (m_fmt.phase) advanceFormat(now());
     Drive& v = m_drv[m_drive & 1];
-    if (v.statA & SA_BUSY) executeCommand();
+    if ((v.statA & SA_BUSY) && !holding()) executeCommand();
     switch (addr & 0x1F) {
         case 0x00: *val = m_control; break;
         case 0x01: *val = m_cmd; break;
@@ -244,6 +248,7 @@ bool F011Fdc::ioPeek(IBus*, uint32_t addr, uint8_t* val) {
 bool F011Fdc::ioWrite(IBus*, uint32_t addr, uint8_t val) {
     if (addr < 0xD080 || addr > 0xD09F) return false;
     refreshMedia();
+    if (m_fmt.phase) advanceFormat(now());
     switch (addr & 0x1F) {
         case 0x00: {
             m_control = val;
@@ -263,13 +268,18 @@ bool F011Fdc::ioWrite(IBus*, uint32_t addr, uint8_t val) {
         }
         case 0x01: {
             Drive& v = m_drv[m_drive & 1];
-            if ((v.statA & SA_BUSY) && (val & 0xF8)) return true;   // busy: only cancel is taken
+            if ((v.statA & SA_BUSY) && (val & 0xF8) && !holding()) return true;   // busy: only cancel is taken
+            if (holding()) {                    // a new command ends a format (what it wrote stays)
+                endFormat(now());
+                m_busyHold = false;
+            }
             m_cmd = val;
             m_curCmd = val;
             v.statA |= SA_BUSY;
             v.statB &= ~SB_IRQ;
             v.statA &= ~(SA_CRC | SA_LOST | SA_RNF);
             v.statB &= ~(SB_RDREQ | SB_WTREQ);
+            if ((val & 0xF0) == 0xA0) startFormat(val);
             break;
         }
         case 0x04: m_track = val; break;
@@ -278,17 +288,24 @@ bool F011Fdc::ioWrite(IBus*, uint32_t addr, uint8_t val) {
         case 0x07: {
             Drive& v = m_drv[m_drive & 1];
             v.statA &= ~SA_DRQ;
-            if (v.statA & SA_EQ) v.statA |= SA_LOST;
+            if (m_fmt.phase == 2 && !m_fmt.automatic) {
+                // the byte goes to the MFM encoder (as every $D087 write does)
+                fmtIngest(now(), val);
+                fmtFeed(now());
+            } else {
+                if (v.statA & SA_EQ) v.statA |= SA_LOST;
+                m_latchedClock = m_clock;
+            }
             buffer()[m_ptrCpu ^ m_swapMask] = val;
             m_ptrCpu = (m_ptrCpu + 1) & 511;
             if (m_ptrCpu == m_ptrFdc) v.statA |= SA_EQ; else v.statA &= ~SA_EQ;
             break;
         }
-        case 0x08: m_clock = val; break;
+        case 0x08: setClockReg(now(), val); break;
         case 0x09: m_step = val; break;
         default: break;
     }
-    if (m_drv[m_drive & 1].statA & SA_BUSY) executeCommand();
+    if ((m_drv[m_drive & 1].statA & SA_BUSY) && !holding()) executeCommand();
     return true;
 }
 
@@ -329,6 +346,7 @@ F011Fdc::~F011Fdc() {
 }
 
 void F011Fdc::tick(uint64_t) {
+    if (m_fmt.phase) advanceFormat(now());
     for (Drive& v : m_drv)
         if (v.writeBack.due()) saveImage(v);
 }
@@ -401,6 +419,8 @@ void F011Fdc::buildFlux(int d, int track, int head) {
     };
     auto fill = [&](uint8_t b, int n) { for (int i = 0; i < n; i++) putByte(b); };
 
+    // The 1581 format's sides are swapped: head 1 holds side 0's sectors
+    const int side = head ^ 1;
     fill(0x4E, 80);                        // gap 4a
     fill(0x00, 12);
     fill(0x4E, 50);                        // gap 1
@@ -409,7 +429,7 @@ void F011Fdc::buildFlux(int d, int track, int head) {
         fill(0x00, 12);
         uint16_t crc = 0xFFFF;
         for (int i = 0; i < 3; i++) { putSync(); crc = crc16(crc, 0xA1); }
-        for (uint8_t b : {(uint8_t)0xFE, (uint8_t)track, (uint8_t)head, (uint8_t)sec, (uint8_t)2}) {
+        for (uint8_t b : {(uint8_t)0xFE, (uint8_t)track, (uint8_t)side, (uint8_t)sec, (uint8_t)2}) {
             putByte(b); crc = crc16(crc, b);
         }
         putByte((uint8_t)(crc >> 8)); putByte((uint8_t)crc);
@@ -418,7 +438,7 @@ void F011Fdc::buildFlux(int d, int track, int head) {
         crc = 0xFFFF;
         for (int i = 0; i < 3; i++) { putSync(); crc = crc16(crc, 0xA1); }
         putByte(0xFB); crc = crc16(crc, 0xFB);
-        if (!readDisk(d, (uint32_t)track * 10240 + (uint32_t)head * 5120 + (uint32_t)(sec - 1) * 512, data))
+        if (!readDisk(d, (uint32_t)track * 10240 + (uint32_t)side * 5120 + (uint32_t)(sec - 1) * 512, data))
             std::fill(data, data + 512, 0);
         for (uint8_t b : data) { putByte(b); crc = crc16(crc, b); }
         putByte((uint8_t)(crc >> 8)); putByte((uint8_t)crc);
@@ -514,8 +534,6 @@ void F011Fdc::commitWrite() {
     std::vector<uint64_t> w;
     w.swap(m_written);
     if (w.size() < 2 || !ensureFlux()) return;
-    const int d = m_drive;
-    Drive& v = m_drv[d];
     // The pulses as cells, each interval rounded to whole cells (as the
     // drive's data separator would: odd gaps of 2 x byte + 1 clocks don't
     // drift); the turn's cells they cover lose their old flux
@@ -525,7 +543,12 @@ void F011Fdc::commitWrite() {
         const uint64_t k = (w[i] - w[i - 1] + FLUX_CELL_CLOCKS / 2) / FLUX_CELL_CLOCKS;
         cells.push_back(cells.back() + (k ? k : 1));
     }
-    const uint64_t first = cells.front(), last = cells.back();
+    storeWritten(cells, cells.front(), cells.back());
+}
+
+void F011Fdc::storeWritten(const std::vector<uint64_t>& cells, uint64_t first, uint64_t last) {
+    if (!ensureFlux()) return;
+    const int d = m_drive;
     const bool wholeTurn = last - first >= FLUX_CELLS;
     const uint32_t a = (uint32_t)(first % FLUX_CELLS);
     const uint32_t span = (uint32_t)(last - first);
@@ -541,7 +564,8 @@ void F011Fdc::commitWrite() {
     flux.erase(std::unique(flux.begin(), flux.end()), flux.end());
     // The sectors whose data field was written (a sector write keeps the
     // old ID field), for this track and side, go to the disk
-    const int track = v.headTrack, side = m_headSide;
+    // (head 1 holds side 0's sectors)
+    const int track = m_drv[d].headTrack, side = m_headSide ^ 1;
     for (const FluxSector& s : decodeFlux(flux)) {
         if (!written(s.at)) continue;
         if (s.track != track || s.side != side || s.sector < 1 || s.sector > 10) continue;
@@ -609,4 +633,210 @@ std::vector<F011Fdc::FluxSector> F011Fdc::decodeFlux(const std::vector<uint32_t>
         // syncs of what was written after it)
     }
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// Track format (sdcardio.vhdl $A0-$AF; the MFM writer mfm_bits_to_gaps.vhdl)
+// ---------------------------------------------------------------------------
+
+bool F011Fdc::realDrive(int d) const {
+    return m_sd && m_sd->useRealFloppy(d);
+}
+
+void F011Fdc::startFormat(uint8_t cmd) {
+    Drive& v = m_drv[m_drive & 1];
+    v.statA |= SA_BUSY;
+    m_curCmd = -1;
+    if (m_drive > 1 || !realDrive(m_drive)) {
+        m_fmt = Format{};
+        m_fmt.drive = m_drive & 1;          // (whose BUSY the next command clears)
+        m_busyHold = true;                  // "Ignoring track format, due to using D81 image"
+        return;
+    }
+    m_fmt = Format{};
+    m_fmt.phase = 1;
+    m_fmt.automatic = !(cmd & 1);
+    m_fmt.noGaps = cmd & 8;
+    m_fmt.drive = m_drive;
+    m_fmt.waitFrom = now();
+    m_fmt.clockLog.push_back({now(), m_clock});
+    if (!m_fmt.automatic) v.statA &= ~(SA_LOST | SA_DRQ);
+}
+
+uint8_t F011Fdc::clockAt(uint64_t t) const {
+    for (auto it = m_fmt.clockLog.rbegin(); it != m_fmt.clockLog.rend(); ++it)
+        if (it->first <= t) return it->second;
+    return m_fmt.clockLog.empty() ? m_clock : m_fmt.clockLog.front().second;
+}
+
+void F011Fdc::setClockReg(uint64_t t, uint8_t v) {
+    m_clock = v;
+    if (!m_fmt.phase) return;
+    auto& log = m_fmt.clockLog;
+    log.push_back({t, v});
+    // (latches are at most 62 clocks behind, and advanceFormat ran first)
+    while (log.size() > 2 && log[1].first + 1000 < t) log.erase(log.begin());
+}
+
+// The encoder takes a byte (byte_valid): into its buffer if there is room
+void F011Fdc::fmtIngest(uint64_t t, uint8_t b) {
+    Format& f = m_fmt;
+    if (f.slots >= 2) return;
+    const int k = f.slots;
+    f.slot[k] = b;
+    f.slots = k + 1;
+    f.latches.push_back({t + 62, k});      // clock_latch_timer: $D088 then
+    f.noData = false;
+    if (k == 0) {
+        if (f.queued == 0) fmtLoad();       // straight into the shift register
+        else f.rises++;
+    }
+}
+
+// The next byte goes to the shift register as 16 cells: its clock bits
+// follow MFM (set between two zero data bits), inverted where the latched
+// clock pattern has a 0 ($FB on $A1 gives the sync $4489)
+void F011Fdc::fmtLoad() {
+    Format& f = m_fmt;
+    const uint8_t b = f.slot[0], c = f.latched[0];
+    uint16_t q = 0;
+    bool prev = f.lastBit0;
+    for (int i = 7; i >= 0; i--) {
+        const bool d = (b >> i) & 1;
+        const bool ck = (!(prev || d)) != !((c >> i) & 1);
+        q = (uint16_t)((q << 2) | (ck ? 2 : 0) | (d ? 1 : 0));
+        prev = d;
+    }
+    f.queue = q;
+    f.queued = 16;
+    f.lastBit0 = b & 1;
+    if (f.slots == 2) { f.slot[0] = f.slot[1]; f.latched[0] = f.latched[1]; f.slots = 1; }
+    else f.slots = 0;
+    f.rises++;                              // ready_for_next rises
+}
+
+// ready_for_next rose: an unbuffered format asks the CPU (DRQ); the
+// automatic one hands the encoder its next byte
+void F011Fdc::fmtFeed(uint64_t t) {
+    Format& f = m_fmt;
+    while (f.rises > 0) {
+        f.rises--;
+        if (!f.automatic) { m_drv[f.drive].statA |= SA_DRQ; continue; }
+        const int st = f.state;
+        f.state = st + 1;
+        int out = -1;
+        bool crcFeed = false;
+        auto clk = [&](uint8_t c) { setClockReg(t, c); };
+        if (st <= 12) {                                 // start of track gap
+            out = 0x00; clk(0xFF); f.crc = 0xFFFF;
+            if (st == 12) f.state = 1000;
+        } else if (st <= 15) {                          // ID field syncs
+            out = 0xA1; clk(0xFB); crcFeed = true;
+            if (st == 13) f.sectorNo++;
+        } else if (st == 16) { out = 0xFE; clk(0xFF); crcFeed = true; }
+        else if (st == 17) { out = m_track; crcFeed = true; }
+        else if (st == 18) { out = m_side; crcFeed = true; }
+        else if (st == 19) { out = f.sectorNo & 0xFF; crcFeed = true; }
+        else if (st == 20) { out = 0x02; clk(0xFF); crcFeed = true; }
+        else if (st == 21) { out = f.crc >> 8; }
+        else if (st == 22) {
+            out = f.crc & 0xFF;
+            if (f.noGaps) { f.state = 58; f.crc = 0xFFFF; }
+        } else if (st <= 45) { out = 0x4E; clk(0xFF); }
+        else if (st <= 57) { out = 0x00; clk(0xFF); f.crc = 0xFFFF; }
+        else if (st <= 60) { out = 0xA1; clk(0xFB); crcFeed = true; }   // data field syncs
+        else if (st == 61) { out = 0xFB; clk(0xFF); crcFeed = true; }
+        else if (st <= 573) {                           // the VHDL's fill: zeros on track 39
+            out = m_track != 0x27 ? (st & 0xFF) : 0; crcFeed = true;
+        } else if (st == 574) { out = f.crc >> 8; }
+        else if (st == 575) {
+            out = f.crc & 0xFF;
+            if (f.noGaps) f.state = 599;
+        } else if (st <= 598) { out = 0x4E; clk(0xFF); }
+        else if (st == 599) { out = 0x4E; clk(0xFF); f.state = 13; f.crc = 0xFFFF; }
+        else if (st >= 1000 && st <= 1002) { out = 0xA1; clk(0xFB); crcFeed = true; }   // track info block
+        else if (st == 1003) { out = 0x65; clk(0xFF); crcFeed = true; }
+        else if (st == 1004) { out = m_track; crcFeed = true; }
+        else if (st == 1005) { out = 0x51; crcFeed = true; }             // $D6A2: 81 clocks a cell
+        else if (st == 1006) { out = f.noGaps ? 0x00 : 0x40; crcFeed = true; }   // MFM; gaps
+        else if (st == 1007) { out = m_sector; crcFeed = true; }
+        else if (st == 1008) { out = f.crc >> 8; }
+        else if (st == 1009) { out = f.crc & 0xFF; f.crc = 0xFFFF; }
+        else if (st <= 1013) { out = 0x00; }
+        else if (st == 1014) { f.state = 598; }                          // (no byte)
+        if (out < 0) continue;
+        if (crcFeed) f.crc = crc16(f.crc, (uint8_t)out);
+        fmtIngest(t, (uint8_t)out);
+    }
+}
+
+void F011Fdc::advanceFormat(uint64_t t) {
+    Format& f = m_fmt;
+    if (f.phase == 1) {
+        // wait for the end of an index pulse (the index needs the motor and a disk)
+        if (!(m_motorOn && m_drv[f.drive].haveDisk)) { f.waitFrom = t; return; }
+        const uint64_t turn = (uint64_t)FLUX_CELLS * FLUX_CELL_CLOCKS, idx = 1000ull * FLUX_CELL_CLOCKS;
+        const uint64_t pos = f.waitFrom % turn, base = f.waitFrom - pos;
+        const uint64_t rise = base + (pos < idx ? idx : turn + idx);
+        if (rise > t) return;
+        f.phase = 2;
+        f.start = f.nextShift = rise;
+        f.end = rise + turn;
+        f.latched[0] = f.latched[1] = m_latchedClock;
+        if (f.automatic) {
+            setClockReg(rise, 0xFF);
+            fmtIngest(rise, 0x00);
+            fmtFeed(rise);
+        } else {
+            Drive& v = m_drv[f.drive];
+            if (v.statA & SA_DRQ) v.statA |= SA_LOST;
+            v.statA |= SA_DRQ;
+        }
+    }
+    if (f.phase != 2) return;
+    for (;;) {
+        uint64_t next = std::min(f.nextShift, f.end);
+        size_t li = f.latches.size();
+        for (size_t i = 0; i < f.latches.size(); i++)
+            if (f.latches[i].at <= next && (li == f.latches.size() || f.latches[i].at < f.latches[li].at)) li = i;
+        if (li < f.latches.size()) next = f.latches[li].at;
+        if (next > t) break;
+        if (li < f.latches.size()) {
+            f.latched[f.latches[li].target] = clockAt(next);
+            f.latches.erase(f.latches.begin() + (long)li);
+            continue;
+        }
+        if (next == f.end) { endFormat(f.end); return; }     // the next index: the gate closes
+        // a cell: its bit goes to the disk (a 1 is a flux transition)
+        if (f.queue & 0x8000) f.cells.push_back(f.cell);
+        f.queue = (uint16_t)((f.queue << 1) | (f.queue & 1));   // (bit 0 stays: an idle encoder repeats it)
+        f.cell++;
+        f.nextShift += FLUX_CELL_CLOCKS;
+        if (f.queued && --f.queued == 0) {
+            if (f.slots) fmtLoad();
+            else if (!f.noData) {
+                f.noData = true;
+                if (!f.automatic) m_drv[f.drive].statA |= SA_LOST;   // the CPU was too late
+            }
+        }
+        fmtFeed(next);
+    }
+}
+
+void F011Fdc::endFormat(uint64_t t) {
+    Format& f = m_fmt;
+    if (f.phase == 2) {
+        advanceFormat(t < f.end ? t : f.end - 1);
+        if (f.phase != 2) return;                            // (it reached the index)
+        const uint64_t c0 = f.start / FLUX_CELL_CLOCKS;
+        std::vector<uint64_t> cells;
+        cells.reserve(f.cells.size());
+        for (uint64_t c : f.cells) cells.push_back(c0 + c);
+        if (f.cell && f.drive == m_drive && m_drv[f.drive].canWrite)
+            storeWritten(cells, c0, c0 + f.cell - 1);
+        m_latchedClock = f.latched[0];
+    }
+    m_drv[f.drive].statA &= ~SA_BUSY;
+    m_curCmd = -1;
+    f = Format{};
 }

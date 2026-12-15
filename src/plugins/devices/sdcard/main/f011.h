@@ -30,6 +30,17 @@ class SdCardDevice;
  * A host file takes precedence. Physical track 0-79, side 0-1 and sector
  * 1-10 map to offset track*10240 + side*5120 + (sector-1)*512.
  *
+ * Formatting ($A0-$AF, sdcardio.vhdl) works only on a drive $D6A1 sets as
+ * the real floppy drive: its disk is the one mounted here. After the next
+ * index pulse it writes one turn of MFM through the VHDL's encoder (16 cells
+ * a byte, a two-byte buffer): $A0/$A4/$A8/$AC lay down the track itself
+ * (gaps, a track info block, sectors numbered from 1 holding the VHDL's
+ * fill bytes; $A8 without gaps), $A1/$A5/$A9/$AD take each byte from $D087
+ * (DRQ asks for one, LOST when the encoder ran dry) with $D088's clock
+ * pattern. On a D81 image the VHDL ignores the command and BUSY stays set
+ * until the next command. The read loopback ($D1) cannot be turned on:
+ * the VHDL decodes commands with their low two bits cleared.
+ *
  * Registers: $D080 CONTROL, $D081 COMMAND, $D082 STATUS A, $D083 STATUS B,
  * $D084 TRACK, $D085 SECTOR, $D086 SIDE, $D087 DATA, $D088 CLOCK, $D089 STEP,
  * $D08A P CODE.
@@ -157,4 +168,42 @@ private:
     std::vector<uint64_t> m_written;    // write pulses since the gate opened
     std::function<uint64_t()> m_now;
     void commitWrite();
+    /** Written cells (absolute cell numbers, ascending) over cells first..last
+     *  replace the track under the head; its good sectors go to the disk. */
+    void storeWritten(const std::vector<uint64_t>& cells, uint64_t first, uint64_t last);
+
+    // Track format (sdcardio.vhdl FDC(Auto)FormatTrack, mfm_bits_to_gaps.vhdl)
+    struct Format {
+        int      phase = 0;             // 0 none, 1 waiting for the index, 2 writing
+        bool     automatic = true, noGaps = false;
+        int      drive = 0;
+        uint64_t waitFrom = 0, start = 0, end = 0, nextShift = 0, cell = 0;
+        uint16_t queue = 0;             // the encoder's 16 cells
+        int      queued = 0;
+        bool     lastBit0 = false, noData = true;
+        uint8_t  slot[2] = {0, 0};      // its byte buffer
+        int      slots = 0;
+        uint8_t  latched[2] = {0xFF, 0xFF};
+        struct Latch { uint64_t at; int target; };
+        std::vector<Latch> latches;     // clock patterns latched 62 clocks after a byte
+        std::vector<std::pair<uint64_t, uint8_t>> clockLog;   // $D088 as time went
+        int      rises = 0;             // ready_for_next rising edges to act on
+        // the automatic format's state machine
+        int      state = 0, sectorNo = 0;
+        uint16_t crc = 0xFFFF;
+        std::vector<uint64_t> cells;    // cells (from start) with a flux transition
+    } m_fmt;
+    bool     m_busyHold = false;        // BUSY left set (a format on an image)
+    uint8_t  m_latchedClock = 0xFF;     // the encoder's clock latch between formats
+    uint64_t now() const { return m_now ? m_now() : 0; }
+    bool holding() const { return m_fmt.phase != 0 || m_busyHold; }
+    bool realDrive(int d) const;
+    void startFormat(uint8_t cmd);
+    void advanceFormat(uint64_t t);
+    void endFormat(uint64_t t);
+    void fmtIngest(uint64_t t, uint8_t b);
+    void fmtLoad();
+    void fmtFeed(uint64_t t);
+    uint8_t clockAt(uint64_t t) const;
+    void setClockReg(uint64_t t, uint8_t v);
 };

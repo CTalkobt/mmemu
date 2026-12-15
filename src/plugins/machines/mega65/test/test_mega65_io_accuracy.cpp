@@ -1303,3 +1303,53 @@ TEST_CASE(mega65_ethernet_etherload_trap) {
     ASSERT(cpu->isHypervisor());
     ASSERT(cpu->hyperState().pc >= 0x1000 && cpu->hyperState().pc <= 0x1002);
 }
+
+// A keycode frame's other codes are PS/2 scan codes (ps2_to_matrix.vhdl):
+// $1C is A, typed through the scanner; bit 12 releases it. NUM LOCK's
+// joystick lock puts W on joystick A ($DC01 bit 0). $D612 bit 1 clear
+// ignores them.
+TEST_CASE(mega65_ethernet_keycodes_reach_keyboard) {
+    M65 m;
+    auto* eth = dynamic_cast<Mega65Ethernet*>(m.d->namedDevices["ethernet"]);
+    ASSERT(eth != nullptr);
+    eth->setRemoteControl(true);
+    auto send = [&](uint16_t code) {
+        std::vector<uint8_t> f(120, 0);
+        for (int i = 0; i < 6; ++i) f[i] = 0xFF;
+        const uint8_t magic[10] = {0x65, 0x47, 0x53, 0x4B, 0x45, 0x59, 0x43, 0x4F, 0x44, 0x45};
+        for (int i = 0; i < 10; ++i) f[98 + i] = magic[i];
+        f[108] = (uint8_t)code; f[109] = (uint8_t)(code >> 8);
+        eth->receiveFrame(f.data(), f.size());
+        for (int i = 0; i < 3000; ++i) m.d->schedulerStep(*m.d);   // its time on the wire
+        m.wr(0xD6E1, 0x00); m.wr(0xD6E1, 0x02);              // ack the buffer
+        m.wait(1000);
+    };
+    flatSetup(m, {0x4C, 0x00, 0x10});                       // JMP $1000
+    ASSERT_EQ((int)m.rd(0xD612), 0x1F);
+    send(0x001C);
+    ASSERT(m.kbd()->isKeyDown(10));
+    ASSERT_EQ(m.next().first, 0x61);
+    send(0x101C);
+    ASSERT(!m.kbd()->isKeyDown(10));
+    send(0x0077); send(0x1077);                               // NUM LOCK: joystick lock
+    m.wr(0xDC02, 0xFF); m.wr(0xDC03, 0x00); m.wr(0xDC00, 0xFF);
+    send(0x001D);                                             // W
+    ASSERT_EQ((int)(m.rd(0xDC01) & 0x1F), 0x1E);
+    send(0x101D);
+    ASSERT_EQ((int)(m.rd(0xDC01) & 0x1F), 0x1F);
+    m.wr(0xD612, 0x1D);                                       // PS/2 off
+    send(0x0077); send(0x1077);
+    send(0x001C);
+    ASSERT(!m.kbd()->isKeyDown(10));
+}
+
+// $D6A0 and $D6A1 are the SD card controller's (sdcardio.vhdl), not the
+// catch-all I/O registers': $D6A1 reads its real-drive bits (drive 1 from
+// power-on) and a set bit sticks
+TEST_CASE(mega65_d6a1_reaches_sd_controller) {
+    M65 m;
+    ASSERT_EQ((int)(m.rd(0xD6A1) & 0x05), 0x04);
+    m.wr(0xD6A1, 0x05);
+    ASSERT_EQ((int)(m.rd(0xD6A1) & 0x05), 0x05);
+    ASSERT_EQ((int)(m.rd(0xD6A0) & 0x18), 0x18);      // read data and disk changed high
+}

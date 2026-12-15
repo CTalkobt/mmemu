@@ -315,7 +315,8 @@ std::vector<FluxSector> decodeTurn(F011Fdc& f, uint64_t start) {
 
 // The drive's read line: with the motor on, the track under the head turns
 // as MFM (C65 / 1581: 10 sectors of 512 bytes, CRCs), every edge 2, 3 or 4
-// cells (81 clocks) after the last
+// cells (81 clocks) after the last. The 1581's sides are swapped: head 1
+// holds the sectors whose ID field says side 0
 TEST_CASE(f011_flux_track_decodes) {
     std::string path = makeD81("flux");
     F011Fdc fdc(nullptr);
@@ -333,9 +334,9 @@ TEST_CASE(f011_flux_track_decodes) {
     for (const auto& s : secs) {
         ASSERT(s.crcOk);
         ASSERT_EQ((int)s.track, 5);
-        ASSERT_EQ((int)s.side, 1);
+        ASSERT_EQ((int)s.side, 0);
         ASSERT_EQ((int)s.data[0], 5);                       // the image's own tag
-        ASSERT_EQ((int)s.data[1], 1);
+        ASSERT_EQ((int)s.data[1], 0);
         ASSERT_EQ((int)s.data[2], (int)s.sector);
         ASSERT_EQ((int)s.data[511], 0xA5);
     }
@@ -486,8 +487,8 @@ TEST_CASE(f011_flux_dma_writes_sector) {
     for (int i = 0; i < 5; i++) { fdc.writeLines(0xA6); fdc.writeLines(0xAE); }   // track 5
     uint8_t data[512];
     for (int i = 0; i < 512; i++) data[i] = (uint8_t)(i * 7 + 3);
-    const auto gaps = sectorWriteGaps(5, 1, 3, data);
-    const size_t off = 5 * 10240 + 5120 + 2 * 512;
+    const auto gaps = sectorWriteGaps(5, 0, 3, data);      // head 1: side 0's sectors
+    const size_t off = 5 * 10240 + 2 * 512;
 
     dmaWriteFlux(dma, bus, clocks, gaps);                   // gate closed: nothing
     fdc.writeLines(0xAE);
@@ -502,4 +503,163 @@ TEST_CASE(f011_flux_dma_writes_sector) {
     ASSERT_EQ((int)readFile(path, off + 512, 1)[0], 5);     // sector 4 as it was
     ASSERT_EQ((int)readFile(path, off + 512 + 2, 1)[0], 4);
     unlink(path.c_str());
+}
+
+// $D6A1 (sdcardio.vhdl): bit 0 / bit 2 put drive 0 / 1 on the real floppy
+// drive (power-on: drive 1). Outside the hypervisor a bit can only be set.
+TEST_CASE(f011_d6a1_real_drive_select) {
+    SdCardDevice sd(0xD680);
+    bool hyp = false;
+    sd.setHypervisorQuery([&]() { return hyp; });
+    auto rd1 = [&]() { uint8_t v = 0; sd.ioRead(nullptr, 0xD6A1, &v); return (int)v; };
+    ASSERT_EQ(rd1(), 0x04);
+    ASSERT(!sd.useRealFloppy(0));
+    ASSERT(sd.useRealFloppy(1));
+    sd.ioWrite(nullptr, 0xD6A1, 0x00);                      // can't clear bit 2
+    ASSERT_EQ(rd1(), 0x04);
+    sd.ioWrite(nullptr, 0xD6A1, 0x0B);                      // set bit 0, TARGANY, SILENT
+    ASSERT_EQ(rd1(), 0x0F);
+    ASSERT(sd.useRealFloppy(0));
+    hyp = true;
+    sd.ioWrite(nullptr, 0xD6A1, 0x00);
+    ASSERT_EQ(rd1(), 0x00);
+}
+
+namespace {
+constexpr uint64_t TURN = (uint64_t)F011Fdc::FLUX_CELLS * F011Fdc::FLUX_CELL_CLOCKS;
+constexpr uint64_t INDEX_END = 1000ull * F011Fdc::FLUX_CELL_CLOCKS;     // the index pulse's rising edge
+
+/** Drive 0 with a host D81, the motor on, head 1, at `track`. */
+struct FormatRig {
+    std::string path;
+    SdCardDevice sd{0xD680};
+    F011Fdc fdc{&sd};
+    uint64_t now = 5000;
+    FormatRig(const char* tag, int track, bool real) {
+        path = makeD81(tag);
+        fdc.setClock([this]() { return now; });
+        ASSERT(fdc.mountDisk(8, path));
+        if (real) sd.ioWrite(nullptr, 0xD6A1, 0x01);
+        wr(fdc, 0xD080, 0x28);                              // drive 0, motor, head 1 (side 0)
+        for (int i = 0; i < track; i++) wr(fdc, 0xD081, 0x18);
+    }
+    ~FormatRig() { unlink(path.c_str()); }
+    bool busy() { return rd(fdc, 0xD082) & 0x80; }
+};
+}
+
+// $A4 on the real drive: after the index pulse one turn of the VHDL's
+// automatic format goes down (sectors 1-10 with ID fields from $D084/$D086,
+// data the state machine's counter: byte i = (62 + i) & $FF); BUSY until
+// the next index. The sectors with good CRCs reach the D81.
+TEST_CASE(f011_format_track_automatic) {
+    FormatRig r("fmtauto", 5, true);
+    wr(r.fdc, 0xD084, 5);
+    wr(r.fdc, 0xD086, 0);
+    wr(r.fdc, 0xD085, 10);
+    wr(r.fdc, 0xD081, 0xA4);
+    ASSERT(r.busy());
+    r.now = INDEX_END + TURN - 100;
+    ASSERT(r.busy());
+    r.now = INDEX_END + TURN + 10;
+    ASSERT(!r.busy());
+    for (int s = 1; s <= 10; s++) {
+        auto got = readFile(r.path, 5 * 10240 + (s - 1) * 512, 512);
+        for (int i = 0; i < 512; i++) ASSERT_EQ((int)got[i], (62 + i) & 0xFF);
+        auto other = readFile(r.path, 5 * 10240 + 5120 + (s - 1) * 512, 3);   // side 1: untouched
+        ASSERT_EQ((int)other[1], 1);
+        ASSERT_EQ((int)other[2], s);
+    }
+    ASSERT_EQ((int)readFile(r.path, 4 * 10240, 1)[0], 4);  // track 4 too
+    // what is under the head now decodes as the new track
+    auto secs = decodeTurn(r.fdc, 2 * TURN);
+    ASSERT_EQ((int)secs.size(), 10);
+    for (const auto& s : secs) {
+        ASSERT(s.crcOk);
+        ASSERT_EQ((int)s.track, 5);
+        ASSERT_EQ((int)s.side, 0);
+        ASSERT_EQ((int)s.data[0], 62);
+    }
+}
+
+// $A8: no gaps (track at once); on track 39 ($27, the directory) the
+// sectors are zeros
+TEST_CASE(f011_format_track_no_gaps_directory) {
+    FormatRig r("fmtdir", 39, true);
+    wr(r.fdc, 0xD084, 0x27);
+    wr(r.fdc, 0xD086, 0);
+    wr(r.fdc, 0xD081, 0xA8);
+    r.now = INDEX_END + TURN + 10;
+    ASSERT(!r.busy());
+    for (int s = 1; s <= 10; s++) {
+        auto got = readFile(r.path, 39 * 10240 + (s - 1) * 512, 512);
+        for (int i = 0; i < 512; i++) ASSERT_EQ((int)got[i], 0);
+    }
+}
+
+// On a D81 image (the drive not the real one) the VHDL ignores the format
+// but leaves BUSY set; the next command clears it
+TEST_CASE(f011_format_on_image_stays_busy) {
+    FormatRig r("fmtimg", 5, false);
+    wr(r.fdc, 0xD084, 5);
+    wr(r.fdc, 0xD081, 0xA4);
+    r.now += 3 * TURN;
+    ASSERT(r.busy());
+    ASSERT_EQ((int)readFile(r.path, 5 * 10240, 1)[0], 5);  // nothing written
+    wr(r.fdc, 0xD081, 0x00);                                // cancel
+    ASSERT(!r.busy());
+}
+
+// $A1: unbuffered. DRQ asks for each byte, which goes to the MFM encoder with
+// $D088's clock pattern ($FB on $A1: the sync). A CPU that keeps up writes a
+// whole track; when it stops the encoder runs dry: LOST.
+TEST_CASE(f011_format_track_unbuffered) {
+    FormatRig r("fmtcpu", 7, true);
+    auto crc16 = [](uint16_t crc, uint8_t b) {
+        crc ^= (uint16_t)(b << 8);
+        for (int i = 0; i < 8; i++) crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+        return crc;
+    };
+    std::vector<std::pair<uint8_t, uint8_t>> stream;      // (byte, clock pattern)
+    auto put = [&](uint8_t b, int n = 1, uint8_t clk = 0xFF) { for (int i = 0; i < n; i++) stream.push_back({b, clk}); };
+    put(0x4E, 40);
+    for (int s = 1; s <= 10; s++) {
+        put(0x00, 12);
+        uint16_t crc = 0xFFFF;
+        for (int i = 0; i < 3; i++) { put(0xA1, 1, 0xFB); crc = crc16(crc, 0xA1); }
+        for (uint8_t b : {(uint8_t)0xFE, (uint8_t)7, (uint8_t)0, (uint8_t)s, (uint8_t)2}) { put(b); crc = crc16(crc, b); }
+        put((uint8_t)(crc >> 8)); put((uint8_t)crc);
+        put(0x4E, 22);
+        put(0x00, 12);
+        crc = 0xFFFF;
+        for (int i = 0; i < 3; i++) { put(0xA1, 1, 0xFB); crc = crc16(crc, 0xA1); }
+        put(0xFB); crc = crc16(crc, 0xFB);
+        for (int i = 0; i < 512; i++) { const uint8_t b = (uint8_t)(s * 3 + i); put(b); crc = crc16(crc, b); }
+        put((uint8_t)(crc >> 8)); put((uint8_t)crc);
+        put(0x4E, 24);
+    }
+    ASSERT(stream.size() < 6250);                           // a turn holds 6250 bytes
+    wr(r.fdc, 0xD081, 0xA1);
+    ASSERT(r.busy());
+    ASSERT_EQ((int)(rd(r.fdc, 0xD082) & 0x40), 0);          // no DRQ before the index
+    size_t next = 0;
+    uint8_t clk = 0xFF;
+    bool lostWhileFeeding = false;
+    while (r.busy() && r.now < 4 * TURN) {
+        r.now += 300;
+        const uint8_t st = rd(r.fdc, 0xD082);
+        if (next < stream.size() && (st & 0x04)) lostWhileFeeding = true;
+        if (!(st & 0x40) || next >= stream.size()) continue;
+        if (stream[next].second != clk) { clk = stream[next].second; wr(r.fdc, 0xD088, clk); }
+        wr(r.fdc, 0xD087, stream[next].first);
+        ++next;
+    }
+    ASSERT(!r.busy());
+    ASSERT(!lostWhileFeeding);
+    ASSERT_EQ((int)next, (int)stream.size());
+    ASSERT((rd(r.fdc, 0xD082) & 0x04) != 0);                // ran dry after the stream
+    for (int s = 1; s <= 10; s++) {
+        auto got = readFile(r.path, 7 * 10240 + (s - 1) * 512, 512);
+        for (int i = 0; i < 512; i++) ASSERT_EQ((int)got[i], (s * 3 + i) & 0xFF);
+    }
 }

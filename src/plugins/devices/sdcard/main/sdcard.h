@@ -99,6 +99,13 @@ public:
         m_floppyLinesRead = std::move(read); m_floppyLinesWrite = std::move(write);
     }
     bool isBufferMapped() const { return m_bufferMapped; }
+    /**
+     * $D6A1 (sdcardio.vhdl use_real_floppy0/2): bit 0 drive 0, bit 2 drive 1
+     * read the real floppy drive instead of a D81 image (power-on: drive 1
+     * real). Outside the hypervisor a bit can be set but not cleared. Bit 1
+     * TARGANY and bit 3 SILENT are kept; bits 4-7 (FDC debug) read 0.
+     */
+    bool useRealFloppy(int drive) const { return m_fdcSelect & (drive ? 0x04 : 0x01); }
 
     // Buffer I/O handler for $DE00-$DFFF region
     bool bufferRead(uint32_t addr, uint8_t* val) const;
@@ -118,6 +125,7 @@ private:
     uint8_t m_diskBuf[4096];    // $FFD6000: F011 buffer at +$C00, SD buffer at +$E00
     bool    m_bufferMapped;     // Buffer visible to CPU at $DE00
     bool    m_sdhcMode;         // SDHC addressing (sector-based, not byte-based)
+    uint8_t m_fdcSelect = 0x04; // $D6A1 bits 0-3
 
     // SD card image
     std::fstream m_imageFile;

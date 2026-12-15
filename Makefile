@@ -450,6 +450,7 @@ PLUGIN_X16_SRCS = src/plugins/machines/x16/main/machine_x16.cpp \
 
 PLUGIN_MEGA65_SRCS = src/plugins/machines/mega65/main/machine_mega65.cpp \
 	src/plugins/devices/keyboard/main/keyboard_matrix_mega65.cpp \
+	src/plugins/devices/keyboard/main/mega65_ps2_keys.cpp \
 	src/plugins/devices/mega65_hypervisor/main/hypervisor_regs.cpp \
 	src/plugins/devices/mega65_hypervisor/main/hdos_handler.cpp \
 	src/plugins/devices/sdcard/main/sdcard.cpp \
@@ -461,6 +462,7 @@ PLUGIN_MEGA65_SRCS = src/plugins/machines/mega65/main/machine_mega65.cpp \
 	src/plugins/devices/mega65_audio_mixer/main/audio_mixer.cpp \
 	src/plugins/devices/mega65_vdc/main/vdc_sim.cpp \
 	src/plugins/devices/mega65_ethernet/main/mega65_ethernet.cpp \
+	src/plugins/devices/mega65_ethernet/main/user_net.cpp \
 	src/plugins/machines/mega65/main/plugin_init.cpp
 
 PLUGIN_EXIT_TRAP_SRCS = src/plugins/devices/exit_trap/main/exit_trap.cpp \
@@ -568,6 +570,7 @@ TEST_SRCS = tests/src/test_main.cpp \
 	src/plugins/devices/ieee488/test/test_ieee488_bus.cpp \
 	src/plugins/devices/ieee488/test/test_cbm_image_dos.cpp \
 	src/plugins/devices/keyboard/test/test_keyboard_matrix_pet.cpp \
+	src/plugins/devices/keyboard/test/test_mega65_ps2_keys.cpp \
 	src/plugins/machines/plus4/test/test_plus4_machine.cpp \
 	src/plugins/machines/c128/test/test_c128_machine.cpp \
 	src/plugins/z80/test/test_z80.cpp \
@@ -685,6 +688,7 @@ TEST_SRCS = tests/src/test_main.cpp \
 	src/plugins/devices/mega65_audio_mixer/test/test_audio_mixer.cpp \
 	src/plugins/devices/mega65_vdc/test/test_vdc_sim.cpp \
 	src/plugins/devices/mega65_ethernet/test/test_mega65_ethernet.cpp \
+	src/plugins/devices/mega65_ethernet/test/test_user_net.cpp \
 	src/plugins/devices/map_mmu/test/test_map_mmu.cpp \
 	src/plugins/devices/map_mmu/test/test_key_register.cpp \
 	src/plugins/devices/map_mmu/test/test_c64_bank_controller.cpp \
@@ -938,6 +942,7 @@ ALL_PLUGIN_OBJS = src/plugins/6502/main/cpu6502.o \
 	src/plugins/devices/pet_video/main/pet_video.o \
 	src/plugins/devices/keyboard/main/keyboard_matrix_pet.o \
 	src/plugins/devices/keyboard/main/keyboard_matrix_mega65.o \
+	src/plugins/devices/keyboard/main/mega65_ps2_keys.o \
 	src/plugins/devices/antic/main/antic.o \
 	src/plugins/devices/gtia/main/gtia.o \
 	src/plugins/devices/pokey/main/pokey.o \
@@ -972,6 +977,7 @@ ALL_PLUGIN_OBJS = src/plugins/6502/main/cpu6502.o \
 	src/plugins/devices/mega65_audio_mixer/main/audio_mixer.o \
 	src/plugins/devices/mega65_vdc/main/vdc_sim.o \
 	src/plugins/devices/mega65_ethernet/main/mega65_ethernet.o \
+	src/plugins/devices/mega65_ethernet/main/user_net.o \
 	src/plugins/devices/hyper_serial/main/hyper_serial.o \
 	src/plugins/devices/exit_trap/main/exit_trap.o \
 	src/plugins/machines/mega65/main/machine_mega65.o \
