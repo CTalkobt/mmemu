@@ -7,6 +7,14 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: flat 32-bit JMP/JSR/RTS as a real MEGA65 runs them (issue #9)
+
+- `JSR ($nnnn)` and `JMP ($nnnn)` take the address's low byte from the byte after the instruction, and bytes 1-3 from `$nnnn`+1..3. Before, they read all four from `$nnnn`. (`JSR ($nnnn,X)` already worked this way.)
+- A far `RTS` takes the low byte from the second byte after its `$60`, and bytes 1-3 from SP+2..4. Before, it read SP+1..4.
+- A far `JSR $nnnnnnnn` pushes the next instruction's address + 1. Before, it pushed the next instruction's address.
+- The far JSR's first push, the top byte, is never written: SP drops by 4, but that byte of the stack keeps what was there (checked by leaving `$A5`/`$5A` there with PHA/PLA). Before, mmsim wrote the page number's top bits.
+- Tests: `mega65_flat32_hardware_cases` (the three hardware runs that disagreed), plus updated `mega65_flat32_jsr_rts`, `_jmp_indirect`, `_rts_stack_page`.
+
 ### MEGA65: `reg_addr` as the VHDL keeps it (6502 personality ARR)
 
 - The 45GS02 keeps the VHDL's 16-bit `reg_addr` for every instruction: the operand's address; unchanged by implied, accumulator and immediate instructions (which skip `Cycle2`); Cycle2's operand byte in the low half for 8-bit branches, BBR/BBS and PHW `#`; the offset for 16-bit branches; the target for jumps; the high byte's address for the word read-modify-writes; and the flat 32-bit forms' counts.

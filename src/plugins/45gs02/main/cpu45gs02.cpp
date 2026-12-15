@@ -2196,11 +2196,12 @@ int MOS45GS02::flat32Jump(uint8_t op) {
         a32 = ptr | (b2 << 16) | (b3 << 24);
         extra = 4;
     } else {
-        // ($nnnn): four bytes at $nnnn (Flat32Dereference0-4).
-        // ($nnnn,X) scales X by 4 (reg_addr(15 downto 2) <= ($nnnn >> 2) + X)
-        // and enters at Flat32Dereference1, skipping the first read: its low
-        // byte is what the bus read last, the byte after the instruction
-        // (Flat32Got2ndArgument's PC fetch), then three bytes at the address
+        // The dereference latches each byte one read late (real MEGA65,
+        // issue #9): the address's low byte is what the bus read before, the
+        // byte after the instruction (Flat32Got2ndArgument's PC fetch).
+        // ($nnnn) then takes bytes 1-3 from $nnnn+1..+3 (Flat32Dereference0-4);
+        // ($nnnn,X) scales X by 4 (reg_addr(15 downto 2) <= ($nnnn >> 2) + X),
+        // enters at Flat32Dereference1 and takes them from the address +0..+2
         if (op == 0x23) {
             ptr = (uint16_t)(((((ptr >> 2) + m_state.x) & 0x3FFF) << 2) | (ptr & 3));
             a32 = (uint32_t)read8(m_state.pc) | ((uint32_t)read8(ptr) << 8) |
@@ -2208,7 +2209,7 @@ int MOS45GS02::flat32Jump(uint8_t op) {
             m_regAddr = (uint16_t)(ptr + 3);
         } else {
             m_regAddr = (uint16_t)(ptr + 4);
-            a32 = (uint32_t)read8(ptr) | ((uint32_t)read8((uint16_t)(ptr + 1)) << 8) |
+            a32 = (uint32_t)read8(m_state.pc) | ((uint32_t)read8((uint16_t)(ptr + 1)) << 8) |
                   ((uint32_t)read8((uint16_t)(ptr + 2)) << 16) | ((uint32_t)read8((uint16_t)(ptr + 3)) << 24);
         }
         extra = 6;
@@ -2216,10 +2217,16 @@ int MOS45GS02::flat32Jump(uint8_t op) {
     // Only JSR absolute saves a return address (Flat32Byte4 -> SaveAddress;
     // the indirect forms go straight to Flat32Translate): the page number of
     // the last far jump and the low 14 bits of the PC, most significant byte
-    // pushed first, so a far RTS pulls it LSB first
+    // pushed first, so a far RTS pulls it LSB first. The PC is one past the
+    // next instruction (Flat32Byte4's pc_inc; a real MEGA65 pushes $2511 for
+    // a JSR whose next instruction is at $2510, issue #9). The first push,
+    // the top byte, is never written: SP moves past it, and the stack keeps
+    // what was there (the memory process has no write data for
+    // Flat32SaveAddress; a real MEGA65 leaves a byte put there by PHA/PLA)
     if (op == 0x20) {
-        uint32_t save = (m_flat32.pageNumber << 14) | (m_state.pc & 0x3FFF);
-        push8((uint8_t)(save >> 24));
+        uint32_t save = (m_flat32.pageNumber << 14) | ((uint16_t)(m_state.pc + 1) & 0x3FFF);
+        m_state.sp = (m_state.p & FLAG_E) ? (uint16_t)((m_state.sp & 0xFF00) | (uint8_t)(m_state.sp - 1))
+                                          : (uint16_t)(m_state.sp - 1);
         push8((uint8_t)(save >> 16));
         push8((uint8_t)(save >> 8));
         push8((uint8_t)save);
@@ -2230,13 +2237,15 @@ int MOS45GS02::flat32Jump(uint8_t op) {
 }
 
 int MOS45GS02::flat32Return() {
-    // Flat32RTS: the four bytes from SP + 1 as one 16-bit address (no wrap
+    // Flat32RTS: the address from SP + 1 on, as one 16-bit address (no wrap
     // in the stack page, even with E set); SP adds 4, and SPH carries only
-    // with E clear
+    // with E clear. Each byte is latched one read late (real MEGA65, issue
+    // #9): the low byte is the second byte after the $60 (the PC fetch
+    // before the dereference), bytes 1-3 come from SP + 2..4
     const uint16_t at = (uint16_t)(m_state.sp + 1);
     m_regAddr = (uint16_t)(at + 4);          // counted through Flat32Dereference0-3
-    uint32_t a32 = 0;
-    for (int i = 0; i < 4; i++) a32 |= (uint32_t)read8((uint16_t)(at + i)) << (8 * i);
+    uint32_t a32 = read8((uint16_t)(m_state.pc + 1));
+    for (int i = 1; i < 4; i++) a32 |= (uint32_t)read8((uint16_t)(at + i)) << (8 * i);
     const uint8_t spl = (uint8_t)m_state.sp;
     uint16_t sph = m_state.sp & 0xFF00;
     if (!(m_state.p & FLAG_E) && spl >= 0xFC) sph = (uint16_t)(sph + 0x100);

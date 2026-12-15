@@ -466,8 +466,9 @@ TEST_CASE(mega65_flat32_needs_cld_cld_and_jmp32en) {
 }
 
 // CLD CLD JSR pushes the page number of the last far jump and the low 14
-// bits of the PC (MSB first); CLD CLD RTS pulls them, LSB first. RTS does
-// not check JMP32EN.
+// bits of the PC, one past the next instruction (MSB first); CLD CLD RTS
+// pulls them, LSB first, each byte a read late: the low byte is the second
+// byte after its $60. RTS does not check JMP32EN. (Real MEGA65, issue #9.)
 TEST_CASE(mega65_flat32_jsr_rts) {
     M65 m;
     MOS45GS02* cpu = m.cpu();
@@ -475,17 +476,22 @@ TEST_CASE(mega65_flat32_jsr_rts) {
     m.phys()->write8(0x54000, 0xD8);
     m.phys()->write8(0x54001, 0xD8);
     m.phys()->write8(0x54002, 0x60);
+    m.phys()->write8(0x54003, 0xEA);
+    m.phys()->write8(0x54004, 0x33);          // the RTS's low byte
     uint16_t sp0 = (uint16_t)cpu->sp();
+    m.phys()->write8(sp0, 0x00);              // the first push doesn't write it: $00
+                                              // there lets the RTS return (see K1)
     for (int i = 0; i < 3; i++) cpu->step();
     ASSERT_EQ((int)cpu->pc(), 0x4000);
     ASSERT_EQ((int)cpu->sp(), (int)(uint16_t)(sp0 - 4));
-    // pushed: page 0 << 14 | $1007, MSB first
+    // pushed: page 0 << 14 | $1008 (the next instruction is at $1007), MSB
+    // first; the top byte is left as it was
     ASSERT_EQ((int)m.phys()->peek8(sp0), 0x00);
     ASSERT_EQ((int)m.phys()->peek8((uint16_t)(sp0 - 2)), 0x10);
-    ASSERT_EQ((int)m.phys()->peek8((uint16_t)(sp0 - 3)), 0x07);
+    ASSERT_EQ((int)m.phys()->peek8((uint16_t)(sp0 - 3)), 0x08);
     for (int i = 0; i < 3; i++) cpu->step();
     ASSERT_EQ((int)cpu->sp(), (int)sp0);
-    ASSERT_EQ((int)cpu->pc(), 0x5007);        // $1007 + the VHDL's $4000
+    ASSERT_EQ((int)cpu->pc(), 0x5033);        // $1033 (low byte from the stream) + $4000
 }
 
 // JSR ($nnnn,X) scales X by 4 and enters the dereference a read late
@@ -506,12 +512,14 @@ TEST_CASE(mega65_flat32_indirect) {
     ASSERT_EQ((int)cpu->getMapMmu()->getMapState().offsets[3], 0x60000);
 }
 
-// JMP ($nnnn) reads the four bytes at $nnnn
+// JMP ($nnnn) reads the address a read late: the low byte is the byte after
+// the instruction, bytes 1-3 come from $nnnn + 1..3 (as JSR ($nnnn) on a
+// real MEGA65, issue #9)
 TEST_CASE(mega65_flat32_jmp_indirect) {
     M65 m;
     MOS45GS02* cpu = m.cpu();
-    flatSetup(m, {0xD8, 0xD8, 0x6C, 0x00, 0x30});
-    m.phys()->write8(0x3000, 0x20);
+    flatSetup(m, {0xD8, 0xD8, 0x6C, 0x00, 0x30, 0x20});
+    m.phys()->write8(0x3000, 0x99);           // not used
     m.phys()->write8(0x3001, 0x00);
     m.phys()->write8(0x3002, 0x07);
     m.phys()->write8(0x3003, 0x00);           // $00070020
@@ -520,12 +528,13 @@ TEST_CASE(mega65_flat32_jmp_indirect) {
     ASSERT_EQ((int)cpu->getMapMmu()->getMapState().offsets[2], 0x70000);
 }
 
-// A far RTS (Flat32RTS) reads SP + 1 .. SP + 4 as one 16-bit address: with E
-// set it runs past the stack page, and SP wraps in it
+// A far RTS (Flat32RTS) reads from SP + 1 on as one 16-bit address: with E
+// set it runs past the stack page, and SP wraps in it. The low byte is the
+// second byte after the $60; bytes 1-3 come from SP + 2..4
 TEST_CASE(mega65_flat32_rts_stack_page) {
     M65 m;
     MOS45GS02* cpu = m.cpu();
-    flatSetup(m, {0xD8, 0xD8, 0x60});
+    flatSetup(m, {0xD8, 0xD8, 0x60, 0xEA, 0x30});
     cpu->regWrite(5, 0x01FE);
     cpu->regWrite(7, cpu->regRead(7) | 0x20); // E: an 8-bit stack
     m.phys()->write8(0x01FF, 0x30);
@@ -536,6 +545,49 @@ TEST_CASE(mega65_flat32_rts_stack_page) {
     for (int i = 0; i < 3; i++) cpu->step();
     ASSERT_EQ((int)cpu->pc(), 0x4030);
     ASSERT_EQ((int)cpu->sp(), 0x0102);
+}
+
+// The issue #9 runs on a real MEGA65 where the VHDL reading differed
+TEST_CASE(mega65_flat32_hardware_cases) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    auto at = [&](uint16_t a, std::initializer_list<uint8_t> code) {
+        for (uint8_t b : code) m.phys()->write8(a++, b);
+    };
+    // 2. JSR $00050200 at $250B (next instruction $2510): SP $BFF7 -> $BFF3,
+    //    SP+1..4 = 11 25 00 30: the top byte is whatever the stack held
+    flatSetup(m, {});
+    at(0x2509, {0xD8, 0xD8, 0x20, 0x00, 0x02, 0x05, 0x00});
+    cpu->setPc(0x2509);
+    cpu->regWrite(5, 0xBFF7);
+    m.phys()->write8(0xBFF7, 0x30);
+    for (int i = 0; i < 3; i++) cpu->step();
+    ASSERT_EQ((int)cpu->sp(), 0xBFF3);
+    ASSERT_EQ((int)m.phys()->peek8(0xBFF7), 0x30);
+    ASSERT_EQ((int)m.phys()->peek8(0xBFF4), 0x11);
+    ASSERT_EQ((int)m.phys()->peek8(0xBFF5), 0x25);
+    ASSERT_EQ((int)m.phys()->peek8(0xBFF6), 0x00);
+    ASSERT_EQ((int)cpu->pc(), 0x4200);
+    // K1: PHA/PLA leave $A5 at SP; the far JSR leaves it as the top byte
+    flatSetup(m, {0xA9, 0xA5, 0x48, 0x68, 0xD8, 0xD8, 0x20, 0x00, 0x02, 0x05, 0x00});
+    cpu->regWrite(5, 0xBFF5);
+    for (int i = 0; i < 6; i++) cpu->step();
+    ASSERT_EQ((int)cpu->sp(), 0xBFF1);
+    ASSERT_EQ((int)m.phys()->peek8(0xBFF5), 0xA5);
+    ASSERT_EQ((int)m.phys()->peek8(0xBFF2), 0x0C);         // $100B + 1
+    // 4. JSR ($3000) with 06 06 05 00 there and $4C after it: $464C
+    flatSetup(m, {0xD8, 0xD8, 0x22, 0x00, 0x30, 0x4C});
+    at(0x3000, {0x06, 0x06, 0x05, 0x00});
+    const uint16_t sp4 = (uint16_t)cpu->sp();
+    for (int i = 0; i < 3; i++) cpu->step();
+    ASSERT_EQ((int)cpu->pc(), 0x464C);
+    ASSERT_EQ((int)cpu->sp(), (int)sp4);      // pushes nothing
+    // 6. RTS with SP+1..4 = 08 08 05 00, then JMP $256F: $486F
+    flatSetup(m, {0xD8, 0xD8, 0x60, 0x4C, 0x6F, 0x25});
+    cpu->regWrite(5, 0xBFEF);
+    at(0xBFF0, {0x08, 0x08, 0x05, 0x00});
+    for (int i = 0; i < 3; i++) cpu->step();
+    ASSERT_EQ((int)cpu->pc(), 0x486F);
 }
 
 // Bit 31 set: a virtual address, looked up in the page registers
