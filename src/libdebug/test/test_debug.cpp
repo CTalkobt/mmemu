@@ -39,6 +39,59 @@ TEST_CASE(debug_breakpoints) {
     ASSERT(dbg.breakpoints().breakpoints()[2].hitCount == 1); // READ wp hit
 }
 
+// #438: Continue from a breakpoint skips it for the next instruction only;
+// the skip never survives a reset/reload or a pause somewhere else.
+TEST_CASE(debug_resume_skip_is_one_instruction) {
+    FlatMemoryBus bus("system", 16);
+    MOS6502 cpu;
+    cpu.setDataBus(&bus);
+    DebugContext dbg(&cpu, &bus);
+    cpu.setObserver(&dbg);
+
+    // $1000: NOP; NOP; JMP $1000   ($2000: NOP; JMP $1000)
+    const uint8_t prog[] = {0xEA, 0xEA, 0x4C, 0x00, 0x10};
+    for (int i = 0; i < 5; ++i) bus.write8(0x1000 + i, prog[i]);
+    const uint8_t other[] = {0xEA, 0x4C, 0x00, 0x10};
+    for (int i = 0; i < 4; ++i) bus.write8(0x2000 + i, other[i]);
+    dbg.breakpoints().add(0x1000, BreakpointType::EXEC);
+
+    // Continue from the breakpoint: runs past it once, stops on the next pass
+    cpu.setPc(0x1000);
+    cpu.step();
+    ASSERT(dbg.isPaused());
+    ASSERT_EQ(cpu.pc(), 0x1000u);
+    dbg.resume();
+    cpu.step();
+    ASSERT(!dbg.isPaused());
+    ASSERT_EQ(cpu.pc(), 0x1001u);
+    for (int i = 0; i < 3 && !dbg.isPaused(); ++i) cpu.step();
+    ASSERT(dbg.isPaused());
+    ASSERT_EQ(cpu.pc(), 0x1000u);
+
+    // A: paused at the breakpoint, the PC moves (reload + reset) before Continue
+    cpu.setPc(0x2000);
+    dbg.resume();
+    for (int i = 0; i < 3 && !dbg.isPaused(); ++i) cpu.step();
+    ASSERT(dbg.isPaused());
+    ASSERT_EQ(cpu.pc(), 0x1000u);
+
+    // Continue armed at the breakpoint, then the PC moves before the next instruction
+    dbg.resume();
+    cpu.setPc(0x2000);
+    for (int i = 0; i < 3 && !dbg.isPaused(); ++i) cpu.step();
+    ASSERT(dbg.isPaused());
+    ASSERT_EQ(cpu.pc(), 0x1000u);
+
+    // B: Continue, a pause elsewhere (step), Continue: the old stop skips nothing
+    dbg.resume();
+    cpu.step();                  // past the breakpoint
+    ASSERT_EQ(cpu.pc(), 0x1001u);
+    dbg.resume();                // "paused" by hand at $1001
+    for (int i = 0; i < 3 && !dbg.isPaused(); ++i) cpu.step();
+    ASSERT(dbg.isPaused());
+    ASSERT_EQ(cpu.pc(), 0x1000u);
+}
+
 TEST_CASE(debug_trace) {
     FlatMemoryBus bus("system", 16);
     MOS6502 cpu;
