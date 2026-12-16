@@ -1,0 +1,67 @@
+name,kind,slien,arm,after,entry_40mhz,charged_1mhz,aborted_1mhz,cycles_1mhz,charged_3_5mhz,aborted_3_5mhz,cycles_3_5mhz
+"IRQ entry",IRQ,1,1024,1026,8,9,2,9,9,2,9
+"NMI entry",NMI,1,103B,103D,8,9,2,9,9,2,9
+"NMI entry, I clear",NMI,1,1053,1055,8,9,2,9,9,2,9
+"IRQ after CLC",IRQ,1,106B,106C,8,9,2,9,9,2,9
+"IRQ after LDA zp",IRQ,1,1082,1084,8,9,2,9,9,2,9
+"IRQ after LDA abs",IRQ,1,109A,109D,8,9,2,9,9,2,9
+"IRQ after STA abs",IRQ,1,10B3,10B6,8,9,2,9,9,2,9
+"IRQ after INC abs",IRQ,1,10CC,10CC,8,9,2,9,9,2,9
+"IRQ after BEQ taken",IRQ,1,10E5,10E5,8,9,2,9,9,2,9
+"IRQ after BNE not taken",IRQ,1,10FD,10FF,8,9,2,9,9,2,9
+"IRQ after JMP abs",IRQ,1,1115,1115,8,9,2,9,9,2,9
+"IRQ after CLI",IRQ,1,112E,112E,8,7,0,7,7,0,7
+"IRQ after PHA",IRQ,1,1145,1145,8,7,0,7,7,0,7
+"IRQ after LDA (zp),Z",IRQ,1,115D,115F,8,9,2,10,9,2,9
+"IRQ after LDQ abs",IRQ,1,1175,117A,8,9,2,10,9,2,9
+"IRQ after CLC CLC CLC",IRQ,1,1190,1193,8,9,2,9,9,2,9
+"NMI after CLC CLC CLC",NMI,1,11A8,11AB,8,9,2,9,9,2,9
+"IRQ during CLC, then LDA abs",IRQ,1,11BF,11C8,8,9,2,9,8,1,8
+"IRQ during CLC, then LDA zp",IRQ,1,11DC,11E3,8,9,2,9,8,1,8
+"IRQ during CLC, then INC abs",IRQ,1,11F7,11FA,7,9,2,9,8,1,8
+"IRQ during CLC, then JMP abs",IRQ,1,1214,1217,7,9,2,9,8,1,8
+"IRQ during CLC, then PHA PLA",IRQ,1,1231,1234,7,9,2,9,8,1,8
+"IRQ during CLC, then LDA #",IRQ,1,124A,124D,8,9,2,9,8,1,8
+"IRQ during LDA abs",IRQ,1,1265,1267,8,11,4,11,11,4,11
+"IRQ during INC abs",IRQ,1,127E,1280,7,13,6,13,12,5,12
+"IRQ during LDQ abs",IRQ,1,1297,129E,8,7,0,9,9,2,9
+"IRQ during ASLQ zp",IRQ,1,12B2,12B4,7,7,0,9,9,2,10
+"IRQ during LDA [zp],Z",IRQ,1,12CC,12D1,8,9,2,9,8,1,8
+"IRQ during LDA (zp),Z",IRQ,1,12E5,12E7,8,7,0,9,12,5,12
+"IRQ during BEQ taken",IRQ,1,12FD,12FF,7,9,2,9,9,2,9
+"IRQ during PLA",IRQ,1,1316,1318,7,11,4,11,10,3,10
+"IRQ pending, then CLI",IRQ,1,132A,132E,8,7,0,7,7,0,7
+"IRQ pending, CLI SEI",IRQ,1,1340,1344,8,7,0,7,7,0,7
+"IRQ entry",IRQ,0,1399,139B,8,2,2,2,2,2,2
+"NMI entry",NMI,0,13B0,13B2,8,2,2,2,2,2,2
+"NMI entry, I clear",NMI,0,13C8,13CA,8,2,2,2,2,2,2
+"IRQ after CLC",IRQ,0,13E0,13E1,8,2,2,2,2,2,2
+"IRQ after LDA zp",IRQ,0,13F7,13F9,8,2,2,2,2,2,2
+"IRQ after LDA abs",IRQ,0,140F,1412,8,2,2,2,2,2,2
+"IRQ after STA abs",IRQ,0,1428,142B,8,2,2,2,2,2,2
+"IRQ after INC abs",IRQ,0,1441,1441,8,2,2,2,2,2,2
+"IRQ after BEQ taken",IRQ,0,145A,145A,8,2,2,2,2,2,2
+"IRQ after BNE not taken",IRQ,0,1472,1474,8,2,2,2,2,2,2
+"IRQ after JMP abs",IRQ,0,148A,148A,8,2,2,2,2,2,2
+"IRQ after CLI",IRQ,0,14A3,14A3,8,0,0,0,0,0,0
+"IRQ after PHA",IRQ,0,14BA,14BA,8,0,0,0,0,0,0
+"IRQ after LDA (zp),Z",IRQ,0,14D2,14D4,8,2,2,3,2,2,2
+"IRQ after LDQ abs",IRQ,0,14EA,14EF,8,2,2,3,2,2,2
+"IRQ after CLC CLC CLC",IRQ,0,1505,1508,8,2,2,2,2,2,2
+"NMI after CLC CLC CLC",NMI,0,151D,1520,8,2,2,2,2,2,2
+"IRQ during CLC, then LDA abs",IRQ,0,1534,153D,8,2,2,2,1,1,1
+"IRQ during CLC, then LDA zp",IRQ,0,1551,1558,8,2,2,2,1,1,1
+"IRQ during CLC, then INC abs",IRQ,0,156C,156F,7,2,2,2,1,1,1
+"IRQ during CLC, then JMP abs",IRQ,0,1589,158C,7,2,2,2,1,1,1
+"IRQ during CLC, then PHA PLA",IRQ,0,15A6,15A9,7,2,2,2,1,1,1
+"IRQ during CLC, then LDA #",IRQ,0,15BF,15C2,8,2,2,2,1,1,1
+"IRQ during LDA abs",IRQ,0,15DA,15DC,8,4,4,4,4,4,4
+"IRQ during INC abs",IRQ,0,15F3,15F5,7,6,6,6,5,5,5
+"IRQ during LDQ abs",IRQ,0,160C,1613,8,0,0,2,2,2,2
+"IRQ during ASLQ zp",IRQ,0,1627,1629,7,0,0,2,2,2,3
+"IRQ during LDA [zp],Z",IRQ,0,1641,1646,8,2,2,2,1,1,1
+"IRQ during LDA (zp),Z",IRQ,0,165A,165C,8,0,0,2,5,5,5
+"IRQ during BEQ taken",IRQ,0,1672,1674,7,2,2,2,2,2,2
+"IRQ during PLA",IRQ,0,168B,168D,7,4,4,4,3,3,3
+"IRQ pending, then CLI",IRQ,0,169F,16A3,8,0,0,0,0,0,0
+"IRQ pending, CLI SEI",IRQ,0,16B5,16B9,8,0,0,0,0,0,0

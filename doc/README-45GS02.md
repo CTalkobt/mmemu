@@ -108,7 +108,7 @@ Each instruction's cycle count comes from a table chosen by the CPU speed (`timi
 
 - **Prefixes:** at 40.5 MHz the 32-bit forms have their own counts. Below it, each prefix byte costs its own table entry.
 - **Branches:** no speed charges an indexed page crossing. At 40.5 MHz a taken 8-bit branch costs 2 more, and BBR/BBS and 16-bit branches 1 more (BRA's are in the table). At 1 and 2 MHz a taken 8-bit branch costs 1 more, plus 1 if the target's page differs from the next instruction's; a taken 16-bit branch (BRA included, BSR not) costs 1 more.
-- **Interrupts:** below 40.5 MHz, BRK, IRQ and NMI cost 7 cycles more while `$D710` bit 1 is set.
+- **Interrupts** (GHDL, [README-45GS02-TIMING.md](README-45GS02-TIMING.md) section 3): an IRQ or NMI is taken at a decode or in `InstructionFetch`, never at the decode just after a single-cycle instruction (prefixes included) until an implied or immediate one has run. Its entry takes 8 clocks at 40.5 MHz, 7 straight after an instruction that ends in `InstructionFetch`. Below 40.5 MHz it costs 7 cycles while `$D710` bit 1 is set (BRK 7 more than its own), plus the cycles of the opcode it pre-empts at a decode, which runs in full after the `RTI`.
 
 The MEGA65 sets the timing from the speed select (`$D031`/`$D054`, POKE 0) on every step, warp or not. The hypervisor always runs at 40.5 MHz. Not modelled: the extra cycle the book gives read-modify-write instructions on `$D019`.
 
