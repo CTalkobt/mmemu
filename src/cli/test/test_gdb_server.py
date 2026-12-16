@@ -294,11 +294,56 @@ def run_8085_tests():
         proc.wait(timeout=3)
 
 
+def run_scheduler_tests(machine, port):
+    """Step and continue go through the machine's scheduler, so the VIC keeps
+    counting raster lines under GDB: a loop waiting on $D012 ends (#439)."""
+    proc = subprocess.Popen(
+        ['./bin/mmemu-cli', '-m', machine, '--speed', 'max', '--gdb-port', str(port)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+    try:
+        if not wait_for_port(port):
+            raise RuntimeError("GDB server did not start in time")
+        client = GdbRspClient(port=port)
+        client.sock.settimeout(20)
+        print(f"--- GDB RSP Tests ({machine}, scheduler) ---")
+
+        # $2000: LDA $D012 / CMP #$80 / BNE $2000 / NOP
+        assert client.command('M2000,8:ad12d0c980d0f9ea') == 'OK'
+        assert client.command('P4=0020') == 'OK'
+        start = client.command('md012,1')
+        for _ in range(200):
+            assert client.command('s') == 'S05'
+        assert client.command('md012,1') != start, "Stepping should advance the raster ($D012)"
+        print("  ✓ Step advances the raster OK")
+
+        assert client.command('P4=0020') == 'OK'
+        assert client.command('Z0,2007,1') == 'OK'
+        try:
+            assert client.command('c') == 'S05'
+        except socket.timeout:
+            client.sock.sendall(b'\x03')
+            raise AssertionError("Continue never left the $D012 wait: the raster stood still")
+        assert client.command('p4') == '0720', "Continue should stop at $2007 after the wait"
+        assert client.command('md012,1') == '80', "The loop ends on raster line $80"
+        print("  ✓ Continue through a raster wait OK")
+
+        assert client.command('D') == 'OK'
+        client.close()
+        print(f"ALL {machine} SCHEDULER GDB RSP TESTS PASSED")
+    finally:
+        proc.stdin.write('quit\n')
+        proc.stdin.flush()
+        proc.terminate()
+        proc.wait(timeout=3)
+
+
 if __name__ == '__main__':
     try:
         run_tests()
         run_sm83_tests()
         run_8085_tests()
+        run_scheduler_tests('mega65', GDB_PORT + 3)
+        run_scheduler_tests('c64', GDB_PORT + 4)
     except Exception as e:
         print(f"TEST FAILED: {e}")
         import traceback

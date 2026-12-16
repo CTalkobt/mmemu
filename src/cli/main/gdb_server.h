@@ -8,6 +8,7 @@
 class ICore;
 class IBus;
 class DebugContext;
+struct MachineDescriptor;
 
 /**
  * GDB Remote Serial Protocol server.
@@ -21,7 +22,12 @@ class DebugContext;
  */
 class GdbServer {
 public:
-    GdbServer(ICore* cpu, IBus* bus, DebugContext* dbg);
+    /**
+     * @param machine  When given and it has a scheduler, step and continue run
+     *                 the whole machine (video, CIAs, DMA, timers) through
+     *                 schedulerStep; otherwise only the CPU steps (#439).
+     */
+    GdbServer(ICore* cpu, IBus* bus, DebugContext* dbg, MachineDescriptor* machine = nullptr);
     ~GdbServer();
 
     /** Start listening on the given port. Returns false on bind failure. */
@@ -36,6 +42,7 @@ private:
     ICore* m_cpu;
     IBus* m_bus;
     DebugContext* m_dbg;
+    MachineDescriptor* m_machine;
 
     int m_listenFd = -1;
     int m_clientFd = -1;
@@ -59,6 +66,8 @@ private:
     std::string handleWriteRegs(const std::string& data);
     std::string handleReadMem(const std::string& params);
     std::string handleWriteMem(const std::string& params);
+    /** One step: the machine's schedulerStep if it has one, else the CPU's (#439). */
+    void stepOnce();
     std::string handleStep();
     std::string handleContinue(int fd);
     std::string handleInsertBreakpoint(const std::string& params);

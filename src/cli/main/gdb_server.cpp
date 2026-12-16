@@ -1,5 +1,6 @@
 #include "gdb_server.h"
 #include "libcore/main/icore.h"
+#include "libcore/main/machine_desc.h"
 #include "libmem/main/ibus.h"
 #include "libdebug/main/debug_context.h"
 #include "libdebug/main/breakpoint_list.h"
@@ -278,8 +279,15 @@ std::string GdbServer::handleWriteMem(const std::string& params) {
     return "OK";
 }
 
+void GdbServer::stepOnce() {
+    // Through the scheduler, so the machine's other chips keep time with the
+    // CPU under GDB as they do in a normal run (#439).
+    if (m_machine && m_machine->schedulerStep) m_machine->schedulerStep(*m_machine);
+    else m_cpu->step();
+}
+
 std::string GdbServer::handleStep() {
-    m_cpu->step();
+    stepOnce();
     return "S05"; // SIGTRAP
 }
 
@@ -296,7 +304,7 @@ std::string GdbServer::handleContinue(int fd) {
     const bool stopOnBrk = is6502Family() || std::string(m_cpu->isaName()) == "65816";
 
     while (steps < maxSteps && !m_stopRequested) {
-        m_cpu->step();
+        stepOnce();
         ++steps;
 
         // Check for breakpoint hit
@@ -365,8 +373,8 @@ std::string GdbServer::handleRemoveBreakpoint(const std::string& params) {
 // Server lifecycle
 // ---------------------------------------------------------------------------
 
-GdbServer::GdbServer(ICore* cpu, IBus* bus, DebugContext* dbg)
-    : m_cpu(cpu), m_bus(bus), m_dbg(dbg) {}
+GdbServer::GdbServer(ICore* cpu, IBus* bus, DebugContext* dbg, MachineDescriptor* machine)
+    : m_cpu(cpu), m_bus(bus), m_dbg(dbg), m_machine(machine) {}
 
 GdbServer::~GdbServer() {
     stop();
