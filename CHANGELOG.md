@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### Debugger: Continue skips a breakpoint for one instruction only (#438)
+
+- `DebugContext::resume()` skips the breakpoint or BRK the machine stopped on only when the PC is still there, and only for the next instruction. Before, the skip stayed armed until that address next ran: after a reload and reset while paused at a breakpoint, or a pause somewhere else, it swallowed the next real hit there. Loading a machine clears it.
+
 ### 45GS02: IRQ and NMI entry from a GHDL simulation of gs4510.vhdl
 
 - `tests/45gs02/ghdl/` now also runs IRQ and NMI cases (`irqgen.py`) at 40.5, 3.5 and 1 MHz, with `$D710` bit 1 (SLIEN) on and off. `run.sh` writes the results to `interrupts.csv`, and `README-45GS02-TIMING.md` has a new section on interrupts.

@@ -36,7 +36,17 @@ bool DebugContext::needsDisasm() const {
     return true;
 }
 
+void DebugContext::resume() {
+    // Skip only a stop at the current PC made by a breakpoint or BRK: after a
+    // reset, a load or a pause anywhere else the PC has moved on (#438).
+    m_resumeSkipAddr = (m_lastPausedAddr != ~0u && m_cpu && m_cpu->pc() == m_lastPausedAddr)
+                       ? m_lastPausedAddr : ~0u;
+    m_lastPausedAddr = ~0u;
+    m_paused = false;
+}
+
 void DebugContext::onStepLite(ICore* cpu, uint32_t pc) {
+    m_resumeSkipAddr = ~0u;   // the skip covers the next instruction only
     TraceEntry& te = m_trace.pushNew();
     te.addr = pc;
     te.cycles = cpu->cycles();
@@ -81,11 +91,15 @@ bool DebugContext::onStep(ICore* cpu, IBus* bus, const DisasmEntry& entry) {
     // Track cycle count for Lua event system
     m_cycleCounter += cpu->cycles();
 
-    // On resume, skip the breakpoint at the address we just paused on (one step).
-    if (entry.addr == m_resumeSkipAddr) {
+    // On resume, skip the breakpoint we just paused on, for the next instruction
+    // only: an armed skip never outlives it (#438).
+    if (m_resumeSkipAddr != ~0u) {
+        const bool skip = entry.addr == m_resumeSkipAddr;
         m_resumeSkipAddr = ~0u;
-        trackStack(cpu, entry);
-        return true;
+        if (skip) {
+            trackStack(cpu, entry);
+            return true;
+        }
     }
 
     if (auto* bp = m_breakpoints.checkExec(entry.addr, this)) {
@@ -251,6 +265,7 @@ void DebugContext::onMemoryRead(IBus* bus, uint32_t addr, uint8_t val) {
 }
 
 void DebugContext::onMachineLoad(MachineDescriptor* desc) {
+    m_lastPausedAddr = m_resumeSkipAddr = ~0u;   // a stop on the old machine skips nothing (#438)
     for (auto* obs : ObserverRegistry::instance().observers()) {
         obs->onMachineLoad(desc);
     }

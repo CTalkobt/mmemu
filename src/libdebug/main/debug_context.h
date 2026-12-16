@@ -70,7 +70,12 @@ public:
     bool reverseStep() { return m_trace.reverseStep(m_cpu, m_bus); }
 
     bool isPaused() const { return m_paused; }
-    void resume() { m_resumeSkipAddr = m_lastPausedAddr; m_paused = false; }
+    /**
+     * Leave the pause. When the CPU still sits on the breakpoint or BRK that
+     * paused it, the next instruction runs without stopping there again; the
+     * skip covers that one instruction only (#438).
+     */
+    void resume();
     const std::string& lastHitMessage() const { return m_lastHitMessage; }
 
     ICore* cpu() const { return m_cpu; }
