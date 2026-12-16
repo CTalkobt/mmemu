@@ -51,6 +51,7 @@ void MOS45GS02::reset() {
     memset(&m_hyperState, 0, sizeof(m_hyperState));
     m_nmiPending = false;
     m_internalIrq = false;
+    m_noInterrupt = m_endedViaFetch = m_iJustCleared = false;
     m_flat32.prime = m_flat32.armed = false;
 
     if (m_hyperRom) {
@@ -384,7 +385,11 @@ int MOS45GS02::step() {
         if (m_state.mapInterruptInhibit || (m_state.p & FLAG_I) || deferred) m_internalIrq = false;
         else irqPending = true;
     }
-    if (m_nmiPending && !m_state.hypervisor) {
+    // Taken only where gs4510.vhdl checks: at a decode not just after a
+    // single-cycle instruction (no_interrupt), or in InstructionFetch
+    const bool window = !m_noInterrupt || m_endedViaFetch;
+    if (m_nmiPending && !m_state.hypervisor && window) {
+        const int c = interruptCycles();   // (reads the opcode it pre-empts)
         m_nmiPending = false;
         m_flat32.prime = m_flat32.armed = false;
         push8((uint8_t)(m_state.pc >> 8));
@@ -394,13 +399,15 @@ int MOS45GS02::step() {
         uint8_t lo = read8(0xFFFA);
         uint8_t hi = read8(0xFFFB);
         m_state.pc = (uint16_t)lo | ((uint16_t)hi << 8);
-        m_state.cycles += 7;
+        m_endedViaFetch = false;
+        m_state.cycles += c;
         m_lastStepKind = StepKind::Interrupt;
-        return 7;
+        return c;
     }
 
     // IRQ (level-sensitive: while the line is held and I is clear)
-    if (irqPending && !m_state.hypervisor) {
+    if (irqPending && !m_state.hypervisor && window) {
+        const int c = interruptCycles();
         m_internalIrq = false;
         m_flat32.prime = m_flat32.armed = false;
         push8((uint8_t)(m_state.pc >> 8));
@@ -413,9 +420,10 @@ int MOS45GS02::step() {
         _ensureLogger();
         if (m_logger) m_logger->trace("IRQ taken at PC=${:04X} -> handler=${:04X}", m_state.pc, irqHandler);
         m_state.pc = irqHandler;
-        m_state.cycles += 7;
+        m_endedViaFetch = false;
+        m_state.cycles += c;
         m_lastStepKind = StepKind::Interrupt;
-        return 7;
+        return c;
     }
 
     // Configured intercepts (e.g. a KERNAL routine served from the host)
@@ -425,6 +433,7 @@ int MOS45GS02::step() {
     }
 
     uint16_t startPc = m_state.pc;
+    m_pAtStart = m_state.p;
     const uint64_t cyclesAtStart = m_state.cycles;
     bool isQuad = false;
     bool is32BitInd = false;
@@ -448,6 +457,7 @@ int MOS45GS02::step() {
         const int c = step6502(read8(m_state.pc));
         m_accessCycle = 0;
         if (c) {
+            m_noInterrupt = m_endedViaFetch = false;   // its decode checks regardless
             m_flat32.prime = m_flat32.armed = false;
             m_state.cycles = cyclesAtStart + c;
             return c;
@@ -648,6 +658,7 @@ int MOS45GS02::step() {
                      (op == 0x4C || op == 0x6C || op == 0x20 || op == 0x22 || op == 0x23))
                 extra = flat32Jump(op);
             if (extra >= 0) {
+                noteInterruptWindow(op, false);
                 if (!m_state.haltLine)
                     m_state.cycles = cyclesAtStart + extra +
                         instructionCycles(op, opPc, isQuad, is32BitInd, negNegPrefixes, nopPrefixes, false);
@@ -1527,6 +1538,8 @@ int MOS45GS02::step() {
 
     finishRegAddr(op, regAddrBefore, isQuad, zBefore);
 
+    noteInterruptWindow(op, isQuad || is32BitInd);
+
     // Cycles this instruction took (the scheduler advances the devices by it)
     if (!m_state.haltLine)
         m_state.cycles = cyclesAtStart + instructionCycles(op, opPc, isQuad, is32BitInd,
@@ -1600,6 +1613,56 @@ int MOS45GS02::instructionCycles(uint8_t op, uint16_t opPc, bool quad, bool ind3
     }
     (void)pageCrossed;   // the VHDL charges no indexed page crossing
     return cyc;
+}
+
+void MOS45GS02::noteInterruptWindow(uint8_t op, bool prefixed) {
+    // gs4510.vhdl op_is_single_cycle, and the non-single-cycle opcodes whose
+    // mode_lut entry is M_impl, M_A or M_immnn (they clear no_interrupt)
+    static const uint8_t SINGLE[] = { 0x03, 0x0A, 0x0B, 0x18, 0x1A, 0x1B, 0x2A, 0x2B, 0x38, 0x3A, 0x3B,
+        0x42, 0x43, 0x4A, 0x4B, 0x5B, 0x6A, 0x6B, 0x78, 0x7B, 0x88, 0x8A, 0x98, 0x9A, 0xA8, 0xAA,
+        0xB8, 0xBA, 0xC8, 0xCA, 0xD8, 0xE8, 0xEA, 0xF8 };
+    static const uint8_t CLEARS[] = { 0x00, 0x02, 0x08, 0x09, 0x28, 0x29, 0x40, 0x48, 0x49, 0x58, 0x5A,
+        0x5C, 0x60, 0x62, 0x68, 0x69, 0x7A, 0x89, 0xA0, 0xA2, 0xA3, 0xA9, 0xC0, 0xC2, 0xC9, 0xDA,
+        0xDB, 0xE0, 0xE9, 0xFA, 0xFB };
+    auto in = [op](const uint8_t* t, size_t n) { for (size_t i = 0; i < n; i++) if (t[i] == op) return true; return false; };
+    m_iJustCleared = (m_pAtStart & FLAG_I) && !(m_state.p & FLAG_I);
+    if (prefixed || in(SINGLE, sizeof SINGLE)) m_noInterrupt = true;   // a prefix is a single-cycle instruction
+    else if (in(CLEARS, sizeof CLEARS)) m_noInterrupt = false;
+
+    // The instructions that end in InstructionFetch (a GHDL run of every
+    // form): read-modify-writes in memory (Q ones too), TSB/TRB, RMB/SMB,
+    // BBR/BBS, taken 8-bit and all 16-bit branches (not BSR), CLE, CLI,
+    // JMP, MAP, pushes and pulls
+    static const uint8_t VIA_FETCH[] = { 0x02, 0x04, 0x06, 0x08, 0x0C, 0x0E, 0x14, 0x16, 0x1C, 0x1E,
+        0x26, 0x28, 0x2E, 0x36, 0x3E, 0x44, 0x46, 0x48, 0x4C, 0x4E, 0x54, 0x56, 0x58, 0x5A, 0x5C,
+        0x5E, 0x66, 0x68, 0x6C, 0x6E, 0x76, 0x7A, 0x7C, 0x7E, 0xC3, 0xC6, 0xCB, 0xCE, 0xD6, 0xDA,
+        0xDB, 0xDE, 0xE3, 0xE6, 0xEB, 0xEE, 0xF4, 0xF6, 0xFA, 0xFB, 0xFC, 0xFE };
+    static const uint8_t flag[4] = { FLAG_N, FLAG_V, FLAG_C, FLAG_Z };
+    const bool cond = ((m_state.p & flag[op >> 6]) != 0) == ((op & 0x20) != 0);
+    m_endedViaFetch = in(VIA_FETCH, sizeof VIA_FETCH)
+        || (op & 0x0F) == 0x07 || (op & 0x0F) == 0x0F          // RMB/SMB, BBR/BBS
+        || op == 0x80 || ((op & 0x1F) == 0x10 && cond)          // taken 8-bit branches
+        || op == 0x83 || (op & 0x1F) == 0x13;                   // 16-bit branches
+}
+
+int MOS45GS02::interruptCycles() {
+    // An IRQ latches (irq_pending) only on a clock with I clear: after CLI,
+    // PLP or RTI cleared it, InstructionFetch is a clock too early for it
+    // at 40.5 MHz, and the next decode takes it (below, the CPU is waiting
+    // on the backlog by then)
+    if (m_timing == Timing::Fast)
+        return m_endedViaFetch && !(m_iJustCleared && !m_nmiPending) ? 7 : 8;
+    // Below 40.5 MHz (GHDL at 1 and 3.5 MHz) only the phi backlog counts:
+    // InterruptPushPCL's 7 with SLIEN, and an interrupt taken at a decode
+    // has already charged that opcode's cycles (at least 1, as a zero entry
+    // measures), charged again when it runs after the RTI
+    namespace T = timings45gs02;
+    int c = m_slowInterrupts ? 7 : 0;
+    if (!m_endedViaFetch && m_bus) {
+        const int a = (m_timing == Timing::Slow ? T::SLOW : T::C65)[m_bus->peek8(translate(m_state.pc))];
+        c += a ? a : 1;
+    }
+    return c;
 }
 
 void MOS45GS02::triggerIrq() {

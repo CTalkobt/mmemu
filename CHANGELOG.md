@@ -7,6 +7,14 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### 45GS02: IRQ and NMI entry from a GHDL simulation of gs4510.vhdl
+
+- `tests/45gs02/ghdl/` now also runs IRQ and NMI cases (`irqgen.py`) at 40.5, 3.5 and 1 MHz, with `$D710` bit 1 (SLIEN) on and off. `run.sh` writes the results to `interrupts.csv`, and `README-45GS02-TIMING.md` has a new section on interrupts.
+- When: an interrupt is no longer taken at the decode just after a single-cycle instruction (`CLC`, `TAX`, `NOP`, a `NEG` prefix, ...) until an implied, accumulator or immediate instruction has run, unless the instruction ends in `InstructionFetch` (read-modify-writes, pushes and pulls, jumps, taken branches and others). An interrupt no longer follows a Q or far instruction directly. Before, one was taken after any instruction.
+- 40.5 MHz: an entry takes 8 clocks (the next opcode's decode, which is thrown away, then 7), or 7 straight after an instruction that ends in `InstructionFetch`, unless that instruction cleared `I` (the IRQ latch fills a clock later). Before, every entry took 7.
+- 1, 2 and 3.5 MHz: an interrupt taken at a decode now also charges the opcode it pre-empts, at least 1 cycle, on top of SLIEN's 7. The CPU charges it (`setSlowInterrupts`). Before, an interrupt without SLIEN cost 7 40.5 MHz clocks.
+- Tests: `gs02_interrupts_ghdl` (the simulated program, each interrupt taken after the same instruction in the same clocks), `gs02_interrupt_slow_charges`. `mega65_slow_interrupts` now expects exactly 7 cycles a SLIEN interrupt. Two MEGA65 tests stepped over `NOP`s before an interrupt and now use `LDA #`.
+
 ### Docs: how the 45GS02 timing was measured
 
 - `doc/README-45GS02-GHDL.md`: how the GHDL simulation of `gs4510.vhdl` is set up, how to reproduce it, and how each instruction's clocks, bus pattern and slow-speed cycles are worked out, with what the figures don't cover.

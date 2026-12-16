@@ -565,6 +565,123 @@ TEST_CASE(gs02_timing_every_form_ghdl) {
     ASSERT_EQ(bad, 0);
 }
 
+// IRQ and NMI entry as gs4510.vhdl takes them, from a GHDL simulation
+// (tests/45gs02/ghdl, irqgen.py): its program run here at 40.5 MHz with the
+// line asserted where its test bench asserted it (as the armed instruction
+// ends: latched for the next decode if that instruction ended in
+// InstructionFetch, else for the one after), each interrupt taken after the
+// same instruction, in the same clocks (8 from a decode, 7 from
+// InstructionFetch). A single-cycle instruction, prefixes included, keeps
+// the next decode from taking one until an implied or immediate one runs.
+// A line that falls on an InstructionFetch clock itself is latched too late
+// for it and costs the decode path's 8; mmsim decides per instruction, takes
+// any line seen by then as pending in InstructionFetch, and gives 7.
+TEST_CASE(gs02_interrupts_ghdl) {
+    struct Row { std::string name; bool nmi; uint16_t after; int entry; };
+    std::map<uint16_t, Row> rows;                   // by armed PC
+    std::ifstream csv("tests/45gs02/ghdl/interrupts.csv");
+    ASSERT(csv.good());
+    std::string line;
+    std::getline(csv, line);
+    while (std::getline(csv, line)) {
+        const size_t q = line.find('"', 1);
+        Row r; r.name = line.substr(1, q - 1);
+        std::vector<std::string> f;
+        std::stringstream ss(line.substr(q + 2));
+        for (std::string x; std::getline(ss, x, ',');) f.push_back(x);
+        ASSERT_EQ((int)f.size(), 11);
+        r.nmi = f[0] == "NMI";
+        r.after = (uint16_t)std::stoul(f[3], nullptr, 16);
+        r.entry = std::stoi(f[4]);
+        rows[(uint16_t)std::stoul(f[2], nullptr, 16)] = r;
+    }
+    ASSERT_EQ((int)rows.size(), 66);
+    TestFixture t;
+    std::ifstream hex("tests/45gs02/ghdl/irqprogram.hex");
+    ASSERT(hex.good());
+    while (std::getline(hex, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::stringstream ss(line);
+        std::string a; ss >> a;
+        uint32_t addr = (uint32_t)std::stoul(a, nullptr, 16);
+        for (std::string b; ss >> b;) t.poke((uint16_t)addr++, (uint8_t)std::stoul(b, nullptr, 16));
+    }
+    t.cpu.setTiming(MOS45GS02::Timing::Fast);
+    for (int r = 0; r < 4; r++) t.cpu.regWrite(r, 0);
+    t.cpu.regWrite(4, 0); t.cpu.regWrite(5, 0x01F0); t.cpu.regWrite(7, 0x04); t.cpu.regWrite(6, 0x1000);
+    const Row* armed = nullptr;     // waiting to assert
+    const Row* active = nullptr;    // asserted, not yet taken
+    bool onFetchClock = false;      // asserted on the armed instruction's InstructionFetch clock
+    uint16_t lastPc = 0;
+    int seen = 0, bad = 0;
+    for (int i = 0; i < 20000; i++) {
+        const uint16_t pc = (uint16_t)t.cpu.regRead(6);
+        const int cyc = t.cpu.step();
+        if (t.cpu.lastStepKind() == MOS45GS02::StepKind::Interrupt) {
+            if (!active) { printf("    unexpected interrupt at $%04X\n", pc); bad++; continue; }
+            seen++;
+            const int want = active->entry - (onFetchClock && lastPc == active->after ? 1 : 0);
+            if (lastPc != active->after || cyc != want) {
+                printf("    %s: after $%04X in %d, GHDL after $%04X in %d\n", active->name.c_str(),
+                       lastPc, cyc, active->after, active->entry);
+                bad++;
+            }
+            t.cpu.setIrqLine(false);
+            active = nullptr;
+            continue;
+        }
+        if ((uint16_t)t.cpu.regRead(6) == pc) break;          // the closing JMP *
+        lastPc = pc;
+        t.cpu.setNmiLine(false);                               // (an 8-clock pulse: one edge)
+        if (armed) {
+            (armed->nmi ? (void)t.cpu.setNmiLine(true) : (void)t.cpu.setIrqLine(true));
+            active = armed; armed = nullptr;
+        }
+        auto it = rows.find(pc);
+        if (it != rows.end()) {
+            if (t.cpu.endedInFetch()) {
+                (it->second.nmi ? (void)t.cpu.setNmiLine(true) : (void)t.cpu.setIrqLine(true));
+                active = &it->second;
+                onFetchClock = true;
+            } else {
+                armed = &it->second;
+                onFetchClock = false;
+            }
+        }
+    }
+    ASSERT_EQ(seen, 66);
+    ASSERT_EQ(bad, 0);
+}
+
+// Below 40.5 MHz an IRQ/NMI is charged 7 cycles with SLIEN ($D710 bit 1), and
+// one taken at a decode charges the opcode it pre-empts as well (a GHDL run
+// at 1 and 3.5 MHz: interrupts.csv's aborted_ columns), at least 1; one taken
+// in InstructionFetch charges no opcode
+TEST_CASE(gs02_interrupt_slow_charges) {
+    auto irq = [](MOS45GS02::Timing timing, bool slien, std::initializer_list<uint8_t> prog) {
+        TestFixture t;
+        t.pokeProgram(0x1000, prog);
+        t.poke(0xFFFE, 0x00); t.poke(0xFFFF, 0x60);
+        t.cpu.regWrite(6, 0x1000); t.cpu.regWrite(5, 0x01F0); t.cpu.regWrite(7, 0x00);
+        t.cpu.setTiming(timing);
+        t.cpu.setSlowInterrupts(slien);
+        t.cpu.step();                                // the first instruction
+        t.cpu.setIrqLine(true);
+        const int c = t.cpu.step();                  // the interrupt, before the second
+        ASSERT(t.cpu.lastStepKind() == MOS45GS02::StepKind::Interrupt);
+        return c;
+    };
+    using T = MOS45GS02::Timing;
+    ASSERT_EQ(irq(T::Slow, true, { 0xA9, 0x00, 0xAD, 0x00, 0x30 }), 11);   // LDA # | LDA abs: 7 + 4
+    ASSERT_EQ(irq(T::Slow, true, { 0xA9, 0x00, 0xEE, 0x00, 0x30 }), 13);   // | INC abs: 7 + 6
+    ASSERT_EQ(irq(T::C65, true, { 0xA9, 0x00, 0xEE, 0x00, 0x30 }), 12);    // 3.5 MHz: 7 + 5
+    ASSERT_EQ(irq(T::Slow, false, { 0xA9, 0x00, 0xA9, 0x00 }), 2);          // no SLIEN: LDA # only
+    ASSERT_EQ(irq(T::Slow, true, { 0xA9, 0x00, 0x42, 0x42, 0xAD, 0x00, 0x30 }), 8);  // NEG (0): 7 + 1
+    ASSERT_EQ(irq(T::Slow, true, { 0x48, 0xA9, 0x00 }), 7);                  // after PHA (InstructionFetch)
+    ASSERT_EQ(irq(T::Fast, true, { 0x48, 0xA9, 0x00 }), 7);                  // 40.5 MHz: clocks
+    ASSERT_EQ(irq(T::Fast, true, { 0xA9, 0x00, 0xA9, 0x00 }), 8);
+}
+
 // reg_addr after each 4502 opcode, as gs4510.vhdl's states leave it (mode_lut,
 // 4502 half): the operand's address; unchanged for implied and immediate
 // (no Cycle2); Cycle2's operand byte in the low half for 8-bit branches,

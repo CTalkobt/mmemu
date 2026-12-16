@@ -18,7 +18,7 @@ Run:
 tests/45gs02/ghdl/run.sh ~/m65/mega65-core [workdir]
 ```
 
-The work directory defaults to `$TMPDIR/gs4510-timing`. The traces take about 60 MB. The four simulations run in parallel and take about 5 minutes with four cores. The 1 MHz run takes the longest.
+The work directory defaults to `$TMPDIR/gs4510-timing`. The traces take about 170 MB. The seven simulations run in parallel and take about 13 minutes on a machine with seven or more cores. The two 1 MHz runs take the longest.
 
 `run.sh` writes:
 
@@ -26,12 +26,14 @@ The work directory defaults to `$TMPDIR/gs4510-timing`. The traces take about 60
 |---|---|
 | `tests/45gs02/ghdl/timings.csv` | One row per instruction form: 40.5 MHz clocks, 3.5 and 1 MHz cycles measured and charged, and the 40.5 MHz bus pattern |
 | `tests/45gs02/ghdl/program.hex` | The test program, for the mmsim unit test |
+| `tests/45gs02/ghdl/interrupts.csv` | One row per IRQ/NMI case: where it was taken, its 40.5 MHz clocks, and its 1 and 3.5 MHz cycles charged and measured |
+| `tests/45gs02/ghdl/irqprogram.hex` | The interrupt test program, for the mmsim unit test |
 | `src/plugins/45gs02/main/bus_45gs02.h` | The bus patterns as bit masks, which mmsim's audio DMA uses |
-| `doc/README-45GS02-TIMING.md` | The timing table |
+| `doc/README-45GS02-TIMING.md` | The timing tables |
 
 It also prints the audio DMA check (section 6), which should read `548 clocks, 56 fetches` for every pass.
 
-To check a rerun, compare the files with git: `git diff --stat` should show no change. The rerun of December 2026 gave byte-identical files. To confirm that mmsim still agrees, run `bin/mmemu-test "gs02_timing_every_form_ghdl"`. It runs `program.hex` at each speed and compares every instruction's cycles, and at 40.5 MHz its idle clocks, against `timings.csv`.
+To check a rerun, compare the files with git: `git diff --stat` should show no change. The rerun of December 2026 gave byte-identical files. To confirm that mmsim still agrees, run `bin/mmemu-test "gs02_timing_every_form_ghdl"`. It runs `program.hex` at each speed and compares every instruction's cycles, and at 40.5 MHz its idle clocks, against `timings.csv`. `bin/mmemu-test "gs02_interrupt*"` does the same for the interrupt cases (section 7).
 
 **2 MHz.** `run.sh` doesn't simulate 2 MHz. A one-off run gave exactly the 1 MHz figures, because both speeds use the same timing table. To repeat it, make a work directory with `setup.py` and `gen.py` as `run.sh` does, then run the simulation with `-gSPEED=2 --stop-time=2200us`, and `effective.py . 2`.
 
@@ -54,6 +56,7 @@ To check a rerun, compare the files with git: `git diff --stat` should show no c
   - **HYPPO RAM:** loaded from `hyppo.bin`.
   - **Phi pulses:** one every 41, 20 or 12 clocks, about 0.99, 2.03 and 3.4 MHz. A real MEGA65 takes them from the video clock (984,375 Hz in PAL for 1 MHz). Cycle counts are measured in phi cycles, so the rate doesn't change them.
   - **Trace:** each clock, the bench writes the CPU's instruction strobe, PC and opcode to `tbtrace.txt`.
+  - **IRQ and NMI** (only with `setup.py ... irq`, for section 7): the bench reads `irq.txt`, lines of `arm kind release`. When the instruction strobe shows PC `arm`, kind 0 pulls IRQ low until the strobe shows PC `release` (the handler's first instruction), and kind 1 pulls NMI low for 8 clocks.
 - **Chip RAM:** `shadowram-sim.vhdl`, 384 KB loaded from `chipram.bin`, with the same ports as the core's generated `shadowram`. It has no wait states, which is what chip RAM has on the hardware.
 - **The rest:** the core's dividers, multiplier, shifter, TRNG and register files. There is no VIC-IV, so there are no badlines.
 
@@ -159,7 +162,50 @@ Lining the fetches up with the bus patterns gave the rule mmsim uses:
 
 The mmsim test `audio_dma_fetches_between_cpu_accesses_ghdl` runs the same loop and expects the same 548 and 56.
 
-## 7. What these figures don't cover
+## 7. Interrupts
+
+`irqgen.py` builds a third program, run at 40.5, 1 and 3.5 MHz in work directories set up with `setup.py ... 11 irq` (MEGA65 I/O, so the program can clear `$D710` bit 1).
+
+**The program.** The IRQ vector points at `$6000` and the NMI vector at `$6100`. Each handler is `LDA #$00`, `LDA #$00`, `RTI`. Each case is:
+
+```
+SEI SEI  [CLI]  F F X  F F F F F F  SEI
+```
+
+`F` is the filler `LDA #$00`. Unlike `SEI` it isn't a single-cycle instruction, so an interrupt can follow it. The test bench asserts the line at one instruction of the case, the armed one:
+
+- **"after X" cases** arm `X` itself;
+- **"during X" cases** arm the filler before `X`, so the line is low while `X` runs;
+- **"during CLC, then ..." cases** put `CLC` and two other instructions after the armed filler, to show how long a single-cycle instruction blocks the check;
+- **"pending, then CLI" cases** assert the IRQ with `I` set, then run `CLI` (and `CLI SEI`).
+
+The NMI cases run with `I` set and clear. A control case with no interrupt starts each pass, and an `end` case closes it. The whole list runs twice: with `$D710` bit 1 (SLIEN) as at reset, then with it clear (`LDA $D710`, `AND #$FD`, `STA $D710`).
+
+**A strobe marks the end of an instruction.** The bench's instruction strobe for PC `p` comes on the clock after `p` finishes. That is the next instruction's decode, or `InstructionFetch` for instructions that end there. A line asserted on a decode clock is latched too late for that decode, so the CPU takes the interrupt one instruction later. A line asserted on an `InstructionFetch` clock is latched in time for the decode that follows.
+
+**40.5 MHz** (`irqan.py 40`). For each case the script finds the handler's first strobe and the strobe before it, which belongs to the last instruction that ran. It reads the states between them in `cputrace.txt`. The entry is the clocks from that instruction's end to the handler's first decode:
+
+- the thrown-away decode of the next opcode (`InstructionDecode`, then `Interrupt`), if there is one;
+- `Interrupt`, `InterruptPushPCL`, `InterruptPushP`;
+- three `VectorRead` states;
+- the handler's `InstructionFetch`.
+
+That is 8 clocks, or 7 when the interrupt is taken in `InstructionFetch` with no decode to throw away. The bus pattern shows three writes and no idle clock.
+
+Which instructions end in `InstructionFetch` comes from the main 40.5 MHz run: `ends.py`, run in its work directory, prints those whose last strobe falls on an `InstructionFetch` clock. They are the ones listed in [README-45GS02-TIMING.md](README-45GS02-TIMING.md) section 3. Every other instruction ends in `InstructionDecode`.
+
+**1 and 3.5 MHz** (`irqan.py 1`, `irqan.py 3`). As in section 5, each case's window runs from the waited strobe before its start to the waited strobe before the next case's start. The script subtracts every backlog addition in the window except the interrupt's own, and divides the rest of the time by the phi period. What is left is the interrupt's measured cost. The interrupt's own additions show one row after the state that makes them:
+
+- in the row with state `interruptpushp`: the 7 cycles that `InterruptPushPCL` adds with SLIEN;
+- in the row with state `interrupt`: the thrown-away decode's charge, the `cycle_count_lut` entry of the opcode it was decoding.
+
+The measured cost equals those two charges in every case, except where the instruction around it is a form that measures a cycle more anyway (the Q and `($nn),Z` forms at 1 MHz), and where the pre-empted opcode's entry is 0, which still costs 1. At the slow speeds the CPU spends most of its time waiting on the backlog, so a line that goes low during an instruction is usually latched before that instruction's decode: the "during" cases pre-empt `X` itself.
+
+**Results.** `irqexport.py` writes `interrupts.csv` and `irqprogram.hex`. The unit test `gs02_interrupts_ghdl` runs `irqprogram.hex` at 40.5 MHz, asserts the line where the test bench did, and checks that each interrupt is taken after the same instruction in the same clocks. `gs02_interrupt_slow_charges` checks the slow-speed charges.
+
+mmsim decides per instruction, so it can't tell when within an instruction a line went low. It treats any line seen by the end of an instruction that ends in `InstructionFetch` as latched in time, and gives 7 clocks. In the "after X" cases where `X` ends there, the test bench pulled the line low on that `InstructionFetch` clock itself, and the core took 8. The unit test expects mmsim's 7 for those cases. After an instruction that clears `I` (`CLI`, `PLP`), the IRQ latch fills a clock late, and mmsim gives the 8 the core takes.
+
+## 8. What these figures don't cover
 
 - **Badlines.** There is no VIC-IV in the simulation. Below 40.5 MHz, a badline adds 40 to 43 cycles to the CPU's phi backlog (`$D710` bit 0 and the BADEXTRA bits). At 40.5 MHz the backlog isn't used, so badlines don't affect it.
 - **Memory other than chip RAM.** There are no wait states for attic RAM, I/O or the ROM areas. No instruction had an I/O operand, so the `$D019` extra write of read-modify-write instructions wasn't measured.
@@ -168,9 +214,9 @@ The mmsim test `audio_dma_fetches_between_cpu_accesses_ghdl` runs the same loop 
   - Undocumented quad forms (other opcodes after `$42 $42`) weren't run.
   - Index registers were 0, so no indexed access crossed a page. The core has no page-crossing cost for indexed accesses in any case.
   - `$D710` had its reset value: BRCOST and the slow-interrupt cost on.
-- **Interrupts.** Only `BRK` was run. At the slow speeds its row includes the 7 cycles that `$D710` bit 1 adds to every interrupt. IRQ and NMI weren't measured separately.
+- **Interrupts.** The IRQ and NMI cases assert the line at instruction boundaries chosen by PC. A real interrupt can arrive on any clock, so which instruction it follows can differ by one from the cases here. The internal IRQs (audio DMA, `$D67D` traps) and interrupts in the 6502 personality weren't run.
 
-## 8. Files
+## 9. Files
 
 | File | Purpose |
 |---|---|
@@ -184,6 +230,10 @@ The mmsim test `audio_dma_fetches_between_cpu_accesses_ghdl` runs the same loop 
 | `mkbus.py` | `bus_45gs02.h` |
 | `mkdoc.py` | `doc/README-45GS02-TIMING.md` |
 | `dma_rate.py` | The audio DMA program and its count |
+| `irqgen.py` | The interrupt program, its manifest and `irq.txt` |
+| `irqan.py` | Where each interrupt was taken and what it cost, at one speed |
+| `irqexport.py` | `interrupts.csv` and `irqprogram.hex` |
+| `ends.py` | The instructions that end in `InstructionFetch` (from the main 40.5 MHz run) |
 
 ## See also
 

@@ -1283,20 +1283,22 @@ MachineDescriptor* Mega65MachineFactory::create() {
             *ethTrap = false;
             cpu45->enterHypervisor((uint16_t)(0x8000 + Mega65Ethernet::TRAP_ETHERNET * 4));
         }
+        const bool slien = math->cpuControl() & 0x02;
+        cpu45->setSlowInterrupts(slien);
         int cycles = cpu->step();
         // The clocks the CPU used chip RAM in hold off an audio fetch (at
         // 40.5 MHz a cycle is a clock; below it fetches wait anyway)
         if (real == 81) audio->addCpuBus((uint32_t)cycles, cpu45->busFree());
         // Interrupts below full speed (gs4510.vhdl InterruptPushPCL): with
         // $D710 bit 1 (SLIEN) they are charged 7 cycles at the CPU's speed,
-        // a BRK on top of its own; without it they cost only their states'
-        // 40.5 MHz clocks
+        // a BRK on top of its own (an IRQ/NMI's charge is the CPU's,
+        // interruptCycles). One that charges nothing costs only its states'
+        // 40.5 MHz clocks.
         if (real != 81) {
-            const bool slien = math->cpuControl() & 0x02;
             const auto kind = cpu45->lastStepKind();
-            if (kind == MOS45GS02::StepKind::Interrupt && !slien) {
-                advance((uint64_t)cycles, speed->warp ? ratio : 81, 81);
-                return cycles;
+            if (kind == MOS45GS02::StepKind::Interrupt && cycles == 0) {
+                advance(8, speed->warp ? ratio : 81, 81);
+                return 8;
             }
             if (kind == MOS45GS02::StepKind::Brk && slien) cycles += 7;
         }

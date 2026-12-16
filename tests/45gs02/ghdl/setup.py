@@ -4,10 +4,12 @@ gs4510_trace.vhdl  gs4510.vhdl plus a process that logs every clock to cputrace.
 tb.vhdl            cpu_only.vhdl's top level with generic SPEED (1, 2, 3 = 3.5 MHz, 40),
                    HYPPO RAM from hyppo.bin, the real HYPPO entry, a phi clock and
                    tbtrace.txt (instruction strobe, PC, opcode) every clock
-usage: setup.py MEGA65_CORE WORKDIR [iomode]   (iomode 11 for MEGA65 I/O)"""
+                   with "irq": IRQ and NMI driven from irq.txt (see irqgen.py)
+usage: setup.py MEGA65_CORE WORKDIR [iomode] [irq]   (iomode 11 for MEGA65 I/O)"""
 import os, shutil, sys
 core, work = sys.argv[1], sys.argv[2]
 iomode = sys.argv[3] if len(sys.argv) > 3 else None
+irq = len(sys.argv) > 4 and sys.argv[4] == "irq"
 V = os.path.join(core, "src/vhdl")
 here = os.path.dirname(os.path.abspath(__file__))
 os.makedirs(work, exist_ok=True)
@@ -92,8 +94,8 @@ t = t[:i] + '''  hyppo_p : process(clock41)
     file tf : text open write_mode is "tbtrace.txt";
     variable l : line;
     variable n : integer := 0;
-  begin
-    loop
+@IRQDECL@  begin
+@IRQINIT@    loop
       clock162 <= not clock162;
       if clock162 = '1' then
         clock81 <= not clock81;
@@ -111,7 +113,7 @@ t = t[:i] + '''  hyppo_p : process(clock41)
             write(l, string'(" ")); write(l, integer'image(to_integer(monitor_opcode)));
             write(l, string'(" ")); write(l, integer'image(to_integer(cpuspeed)));
             writeline(tf, l);
-          end if;
+@IRQCLK@          end if;
         end if;
       end if;
       wait for 1 ns;
@@ -119,6 +121,39 @@ t = t[:i] + '''  hyppo_p : process(clock41)
   end process;
 
 ''' + t[j:]
+irqdecl = """    -- irq.txt: lines "arm kind release": at the instruction strobe of PC arm,
+    -- kind 0 holds IRQ low until the strobe of PC release, kind 1 pulls NMI
+    -- low for 8 clocks
+    type pcs_t is array(0 to 255) of integer;
+    variable arm, kind, rel : pcs_t := (others => -1);
+    variable cnt : integer := 0;
+    variable nmi_n : integer := 0;
+    variable il : line;
+    variable v : integer;
+    file irqf : text;
+"""
+irqinit = """    file_open(irqf, "irq.txt", read_mode);
+    while not endfile(irqf) loop
+      readline(irqf, il);
+      read(il, v); arm(cnt) := v; read(il, v); kind(cnt) := v; read(il, v); rel(cnt) := v;
+      cnt := cnt + 1;
+    end loop;
+"""
+irqclk = """            if nmi_n > 0 then
+              nmi_n := nmi_n - 1;
+              if nmi_n = 0 then nmi <= '1'; end if;
+            end if;
+            if monitor_instruction_strobe = '1' then
+              for k in 0 to cnt - 1 loop
+                if to_integer(monitor_instructionpc) = arm(k) then
+                  if kind(k) = 0 then irq <= '0'; else nmi <= '0'; nmi_n := 8; end if;
+                end if;
+                if kind(k) = 0 and to_integer(monitor_instructionpc) = rel(k) then irq <= '1'; end if;
+              end loop;
+            end if;
+"""
+for k, v in (("@IRQDECL@", irqdecl), ("@IRQINIT@", irqinit), ("@IRQCLK@", irqclk)):
+    t = t.replace(k, v if irq else "")
 open(os.path.join(work, "tb.vhdl"), "w").write(t)
 srcs = ["gs4510_trace.vhdl"] + [os.path.join(V, f) for f in ("neotrng.vhdl", "fast_divide.vhdl",
         "multiply32.vhdl", "shifter32.vhdl", "divider32.vhdl")] + ["shadowram-sim.vhdl",

@@ -362,12 +362,12 @@ TEST_CASE(mega65_nmi_waits_for_hypervisor_exit) {
     MOS45GS02* cpu = m.cpu();
     IBus* phys = m.phys();
     cpu->enterHypervisor(0x8000);
-    cpu->hyperRam()[0] = 0xEA;                // NOP at $8000
-    cpu->hyperRam()[1] = 0xEA;
+    cpu->hyperRam()[0] = 0xA9;                // LDA #$00 at $8000 (not single-cycle:
+    cpu->hyperRam()[1] = 0x00;                // an interrupt may follow it)
     cpu->setNmiLine(true);
     cpu->step();
     ASSERT(cpu->isHypervisor());
-    ASSERT_EQ((int)cpu->pc(), 0x8001);        // not taken
+    ASSERT_EQ((int)cpu->pc(), 0x8002);        // not taken
     ASSERT(cpu->nmiPending());
     ASSERT_EQ((int)(m.rd(0xD67D) & 0x80), 0x80);
     cpu->hyperState().pc = 0x1000;            // return to $1000
@@ -854,13 +854,13 @@ int irqPhi(uint8_t ctl) {
 } // namespace
 
 // Below full speed an interrupt is charged 7 cycles with $D710 bit 1 (SLIEN)
-// set; without it, only its few 40.5 MHz clocks (gs4510.vhdl InterruptPushPCL)
+// set (gs4510.vhdl InterruptPushPCL). Either way, one taken at a decode
+// charges the opcode it pre-empts (here the NOP after each RTI) as well:
+// a GHDL run at 1 and 3.5 MHz.
 TEST_CASE(mega65_slow_interrupts) {
     const int slow = irqPhi(0x3B);
     const int fast = irqPhi(0x39);
-    // 200 interrupts: 1400 phi cycles more, less the 1400 40.5 MHz clocks
-    // they take without SLIEN (~34 phi)
-    ASSERT(slow - fast >= 1362 && slow - fast <= 1370);
+    ASSERT(slow - fast >= 1398 && slow - fast <= 1402);   // 200 interrupts x 7
 }
 
 // The VDC simulation answers at $D600 only with $D710 bit 2 set, in the
@@ -993,12 +993,12 @@ TEST_CASE(mega65_opl2_access_and_mix) {
 TEST_CASE(mega65_internal_irq_is_one_shot) {
     M65 m;
     MOS45GS02* cpu = m.cpu();
-    flatSetup(m, {0xEA, 0xEA, 0xEA, 0xEA});
+    flatSetup(m, {0xA9, 0x00, 0xA9, 0x00});        // LDA #$00 (not single-cycle)
     cpu->regWrite(7, cpu->regRead(7) | 0x04);      // SEI
     cpu->raiseInternalIrq();
     cpu->step();
     ASSERT(!cpu->internalIrqPending());
-    ASSERT_EQ((int)cpu->pc(), 0x1001);
+    ASSERT_EQ((int)cpu->pc(), 0x1002);
     cpu->regWrite(7, cpu->regRead(7) & ~0x04);     // CLI
     cpu->raiseInternalIrq();
     cpu->step();

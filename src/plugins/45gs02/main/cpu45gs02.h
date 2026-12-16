@@ -238,8 +238,14 @@ public:
     /** $D710 bit 3 (BRCOST): at 1 and 2 MHz taken branches cost their extra
      *  cycles (gs4510.vhdl charge_for_branches_taken, reset on). */
     void setChargeBranches(bool on) { m_chargeBranches = on; }
+    /** Whether the last instruction ended in gs4510.vhdl's InstructionFetch
+     *  (an interrupt pending by then is taken straight after it). */
+    bool endedInFetch() const { return m_endedViaFetch; }
+    /** $D710 bit 1 (SLIEN): below 40.5 MHz an IRQ/NMI is charged 7 cycles. */
+    void setSlowInterrupts(bool on) { m_slowInterrupts = on; }
     /** What the last step() ran: an instruction, a hardware interrupt (IRQ
-     *  or NMI) or a BRK. The machine charges interrupts by $D710 bit 1. */
+     *  or NMI) or a BRK. An IRQ/NMI's slow-speed charge is the CPU's
+     *  (setSlowInterrupts); the machine adds BRK's 7 by $D710 bit 1. */
     enum class StepKind { Instruction, Interrupt, Brk };
     StepKind lastStepKind() const { return m_lastStepKind; }
     Timing timing() const { return m_timing; }
@@ -297,6 +303,21 @@ private:
     int m_accessCycle = 0;
     bool m_chargeBranches = true;
     StepKind m_lastStepKind = StepKind::Instruction;
+    bool m_slowInterrupts = true;   // $D710 bit 1 (SLIEN), set by the machine
+    // gs4510.vhdl no_interrupt: set by a single-cycle instruction (prefixes
+    // included), cleared by an implied/accumulator/immediate one; while set
+    // the interrupt check at the next decode is skipped. The check in
+    // InstructionFetch (after the instructions that end there) ignores it.
+    bool m_noInterrupt = false;
+    bool m_endedViaFetch = false;
+    bool m_iJustCleared = false;    // the last instruction cleared I (irq_pending latches a clock later)
+    uint8_t m_pAtStart = 0;
+    /** After an instruction: no_interrupt and whether it ended in InstructionFetch. */
+    void noteInterruptWindow(uint8_t op, bool prefixed);
+    /** An IRQ/NMI entry: at 40.5 MHz its clocks (7 straight from
+     *  InstructionFetch, else 8 with the aborted decode); below, its phi
+     *  backlog charge (7 with SLIEN, plus the aborted decode's opcode). */
+    int interruptCycles();
     int instructionCycles(uint8_t op, uint16_t opPc, bool quad, bool ind32,
                           int negNegs, int nops, bool pageCrossed) const;
 
