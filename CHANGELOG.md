@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### GDB server: step and continue run the whole machine (#439)
+
+- The GDB remote server steps through the machine's scheduler (`schedulerStep`) when it has one, as the source stepper does, instead of only the CPU. Under GDB the VIC, CIAs, DMA, timers and their interrupts now keep time with the CPU: a loop waiting on `$D012` ends, and raster and timer IRQs fire. `test-gdb` checks a raster wait on the MEGA65 and the C64.
+
 ### Debugger: Continue skips a breakpoint for one instruction only (#438)
 
 - `DebugContext::resume()` skips the breakpoint or BRK the machine stopped on only when the PC is still there, and only for the next instruction. Before, the skip stayed armed until that address next ran: after a reload and reset while paused at a breakpoint, or a pause somewhere else, it swallowed the next real hit there. Loading a machine clears it.
