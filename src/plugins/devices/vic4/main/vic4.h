@@ -167,6 +167,8 @@ private:
 
     bool m_c128Fast = false;  // C128 2 MHz bit ($D030.0 in VIC-II I/O mode)
     void interpretLegacyRegisters();
+    /** Sprite n's data address from the sprite pointer address $D06C-$D06E (viciv.vhdl). */
+    uint32_t spriteDataAddr(int n) const;
     /** The legacy registers' text position, borders and rows (viciv.vhdl
      *  viciv_interpret_legacy_mode_registers): $D04C-$D04F, $D048-$D04B, $D07B. */
     void legacyGeometry();

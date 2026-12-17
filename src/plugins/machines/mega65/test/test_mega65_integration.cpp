@@ -1038,6 +1038,56 @@ TEST_CASE(mega65_ready_prompt_inject_and_default_drive) {
 // applies not-bits to bits 15-14 of the screen, character set and sprite
 // pointers, re-deriving them with hot registers), in either order with $D018,
 // unlocked or locked (cc45's raster_split_hw part 4; #457)
+// VIC-IV sprites fetch from the $DD00 bank: the legacy registers set the
+// sprite pointer address $D06C-$D06E to bank | screen | $3F8, and an 8-bit
+// pointer's data takes bits 15-14 from it (viciv.vhdl, #461). CharsetInfo
+// reports the screen in both personalities.
+TEST_CASE(mega65_vic4_sprites_and_screen_follow_bank) {
+    ensureMega65Registered();
+    auto* desc = MachineRegistry::instance().createMachine("mega65");
+    ASSERT(desc != nullptr);
+    auto* vic = dynamic_cast<VIC4*>(desc->ioRegistry->findHandler("VIC-IV"));
+    IOHandler* cia2 = desc->namedDevices["cia2"];
+    IBus* physBus = nullptr;
+    for (auto& b : desc->buses) if (b.busName == "phys_bus") physBus = b.bus;
+    ASSERT(vic != nullptr && cia2 != nullptr && physBus != nullptr);
+    IBus* bus = desc->buses[0].bus;
+    vic->setLocked(false);
+
+    ASSERT(cia2->ioWrite(bus, 0xDD02, 0x3F));
+    ASSERT(cia2->ioWrite(bus, 0xDD00, 0x02));          // bank 1
+    ASSERT(vic->ioWrite(bus, 0xD018, 0x2E));           // screen $4800
+    physBus->write8(0x4BF8, 0x40);                     // sprite 0's pointer
+    physBus->write8(0x4BF9, 0x41);
+    IVideoInspect::SpriteInfo si;
+    ASSERT(vic->spriteInfo(0, si));
+    ASSERT_EQ(si.dataAddr, 0x5000u);
+    ASSERT(vic->spriteInfo(1, si));
+    ASSERT_EQ(si.dataAddr, 0x5040u);
+    uint8_t lo = 0, hi = 0, bk = 0xFF;                 // $D06C-$D06E read back
+    ASSERT(vic->ioRead(bus, 0xD06C, &lo) && vic->ioRead(bus, 0xD06D, &hi) && vic->ioRead(bus, 0xD06E, &bk));
+    ASSERT_EQ((unsigned)(lo | hi << 8 | bk << 16), 0x4BF8u);
+
+    IVideoInspect::CharsetInfo ci;
+    ASSERT(vic->charsetInfo(ci));
+    ASSERT_EQ(ci.screenAddr, 0x4800u);
+
+    // 16-bit pointers at $6000: LSB * 64 | (MSB bits 5-0) << 14
+    ASSERT(vic->ioWrite(bus, 0xD06C, 0x00) && vic->ioWrite(bus, 0xD06D, 0x60) && vic->ioWrite(bus, 0xD06E, 0x80));
+    physBus->write8(0x6000, 0x10);
+    physBus->write8(0x6001, 0x05);
+    ASSERT(vic->spriteInfo(0, si));
+    ASSERT_EQ(si.dataAddr, 0x14400u);
+
+    // Locked (VIC-II personality): the screen is still reported
+    vic->setLocked(true);
+    ASSERT(vic->charsetInfo(ci));
+    ASSERT_EQ(ci.screenAddr, 0x4800u);
+    ASSERT(vic->spriteInfo(0, si));
+    ASSERT_EQ(si.dataAddr, 0x5000u);
+    delete desc;
+}
+
 TEST_CASE(mega65_cia2_selects_vic_bank) {
     ensureMega65Registered();
     auto* desc = MachineRegistry::instance().createMachine("mega65");

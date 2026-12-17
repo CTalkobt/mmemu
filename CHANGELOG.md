@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: VIC-IV sprites in the `$DD00` bank; `IVideoInspect` reports the screen (#461)
+
+- The VIC-IV's sprite pointer address `$D06C-$D06E` now works as in viciv.vhdl. It resets to `$0013F8`, and the legacy registers (hot registers) set it to the bank, the `$D018` screen bits and `$3F8` (bit 10 set in H640 or V400), which also clears 16-bit pointers. Each 8-bit pointer is read from `(address & ~7) + n`, and its data address takes bits 15-14 from that address: bank 1 with pointer `$40` reads `$5000`, not `$1000`. 16-bit pointers give LSB × 64 | MSB bits 5-0 << 14. Before, `$D06C-$D06E` = 0 meant "screen + `$3F8`", and no data address included the bank.
+- `IVideoInspect::CharsetInfo::screenAddr`: the text screen the chip fetches from, in every mode (VIC-II: the bank + `$D018`; VIC-IV: SCRNPTR, or as the VIC-II when locked; TED: the video matrix; VERA: the layer's tile map). `NO_SCREEN` for ANTIC.
+
 ### CLI: the serial and VICE monitor servers follow machine switches (#459)
 
 - `--serial-monitor-port` and `--vice-monitor-port` copied the CPU, bus and debugger pointers once, at startup, and kept using them after a `create` or `cpu` freed them, as the GDB server did before #453. Each command now takes `CliContext::machineLock` and serves the CLI's current machine; a switch waits for the command in progress. New `make test-monitor` (part of `make test`), which also runs `tests/serial_monitor_integration_test.py` against a MEGA65; its `Z` check now steps an instruction first, since the history is empty until one has run.

@@ -32,6 +32,13 @@ public:
 
     struct CharsetInfo {
         uint32_t addr = 0;              ///< character set (or bitmap) base
+        /** The text screen (screen RAM, VERA tile map) the chip fetches from,
+         *  in the same address space as addr; NO_SCREEN if it has none (ANTIC
+         *  follows its display list). VIC-II: the $DD00 bank + the $D018
+         *  screen bits; VIC-IV: SCRNPTR ($D060-$D063), or as the VIC-II when
+         *  locked. */
+        uint32_t screenAddr = NO_SCREEN;
+        static constexpr uint32_t NO_SCREEN = 0xFFFFFFFFu;
         bool     multicolor = false;
         bool     bitmap = false;
         bool     fullColor = false;     ///< VIC-IV FCM for characters <= $FF
