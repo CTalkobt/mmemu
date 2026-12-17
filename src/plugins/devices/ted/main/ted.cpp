@@ -645,6 +645,7 @@ bool Ted::charsetInfo(CharsetInfo& out) const {
     out.bitmap = mode == 2 || mode == 3;
     out.multicolor = mode == 1 || mode == 3;
     out.addr = out.bitmap ? bitmapBase() : charBase();
+    out.screenAddr = screenBase();
     for (int i = 0; i < 4; ++i) out.bg[i] = m_regs[0x15 + i] & 0x7F;
     // The colours of the first screen cell, as drawGraphics() forms them
     // (screen and attribute fetches see ROM only at $8000 and up while ROM

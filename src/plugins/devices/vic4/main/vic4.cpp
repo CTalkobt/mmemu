@@ -42,6 +42,12 @@ void VIC4::reset() {
     m_extRegs[0x29] = 0xD0; // CHARPTRMSB
     m_extRegs[0x2A] = 0x02; // CHARPTRBNK
 
+    // $D06C-$D06E: sprite pointer address (viciv.vhdl vicii_sprite_pointer_address
+    // reset x"00013F8"); re-derived by the legacy registers below
+    m_extRegs[0x2C] = 0xF8;
+    m_extRegs[0x2D] = 0x13;
+    m_extRegs[0x2E] = 0x00;
+
     // $D05D.7 HOTREG: VIC-II hot registers enabled by default; .6 RST_DELEN
     // (raster delay) on (viciv.vhdl enable_raster_delay = '1')
     m_extRegs[0x1D] = 0xC0;
@@ -97,6 +103,14 @@ void VIC4::interpretLegacyRegisters() {
 
     // Character set: only the VIC-II bank bits 15-14 follow $DD00
     m_extRegs[0x29] = (m_extRegs[0x29] & 0x3F) | ((m_bankBase >> 8) & 0xC0);
+
+    // Sprite pointers: bank | $D018 screen bits 13-10 (bit 10 set in H640 or
+    // V400) | $3F8; bits 27-16 clear, so 16-bit pointers ($D06E.7) go off
+    uint32_t spr = m_bankBase | ((uint32_t)scr << 10) | 0x3F8;
+    if (h640 || (d031() & D031_V400)) spr |= 0x400;
+    m_extRegs[0x2C] = spr & 0xFF;
+    m_extRegs[0x2D] = (spr >> 8) & 0xFF;
+    m_extRegs[0x2E] = 0;
 
     legacyGeometry();
     updateSideBorders();
@@ -336,24 +350,32 @@ bool VIC4::spriteInfo(int n, SpriteInfo& out) const {
     out.mc1         = m_regs[SPMC1];
     out.paletteBase = n * 16;
 
-    uint32_t sprPtrBase = (uint32_t)m_extRegs[0x2C] | ((uint32_t)m_extRegs[0x2D] << 8)
-                        | ((uint32_t)(m_extRegs[0x2E] & 0x7F) << 16);
-    bool sprPtr16 = (m_extRegs[0x2E] & 0x80) != 0;
-    if (sprPtrBase == 0 && !sprPtr16) {
-        out.dataAddr = (uint32_t)dmaPeek(screenBase() + 0x03F8 + n) * 64;
-    } else if (m_dmaBus && sprPtr16) {
-        uint32_t p = sprPtrBase + n * 2;
-        out.dataAddr = ((uint32_t)m_dmaBus->peek8(p) | ((uint32_t)m_dmaBus->peek8(p + 1) << 8)) * 64;
-    } else if (m_dmaBus) {
-        out.dataAddr = (uint32_t)m_dmaBus->peek8(sprPtrBase + n) * 64;
-    }
+    out.dataAddr = spriteDataAddr(n);
     return true;
+}
+
+// viciv.vhdl SpritePointerFetch..SpritePointerComputeMSB. The pointer comes
+// from RAM at $D06C-$D06E (bits 19-0) with the sprite number in its low bits.
+// 8-bit pointers: bits 15-14 of the data address are the pointer address's
+// (the $DD00 bank for the default pointers), bits 13-0 the pointer * 64,
+// bit 16 and up clear. 16-bit pointers: LSB * 64 | (MSB bits 5-0) << 14.
+uint32_t VIC4::spriteDataAddr(int n) const {
+    if (!m_dmaBus) return 0;
+    const uint32_t ptrBase = ((uint32_t)m_extRegs[0x2C] | ((uint32_t)m_extRegs[0x2D] << 8)
+                            | ((uint32_t)m_extRegs[0x2E] << 16)) & 0xFFFFF;
+    if (m_extRegs[0x2E] & 0x80) {
+        const uint32_t p = (ptrBase & ~0xFu) | (uint32_t)(n * 2);
+        return ((uint32_t)m_dmaBus->peek8(p) << 6) | ((uint32_t)(m_dmaBus->peek8(p + 1) & 0x3F) << 14);
+    }
+    const uint32_t p = (ptrBase & ~0x7u) | (uint32_t)n;
+    return (p & 0xC000) | ((uint32_t)m_dmaBus->peek8(p) << 6);
 }
 
 bool VIC4::charsetInfo(CharsetInfo& out) const {
     if (isLocked()) return VIC2::charsetInfo(out);
     out = CharsetInfo{};
     out.addr       = charBitmapBase();
+    out.screenAddr = screenBase();
     out.multicolor = (m_regs[SCR2] & SCR2_MCM) != 0;
     out.bitmap     = (m_regs[SCR1] & SCR1_BMM) != 0;
     out.fullColor  = (d054() & D054_FCLRLO) != 0;
@@ -738,12 +760,6 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
     int  xStart = spr640 ? 0 : (int)m_extRegs[0x27] + 1;
     const Geometry geo = geometry();       // the border covers sprites
 
-    // Sprite pointer base: $D06C-$D06E (24-bit, bottom 7 bits of $D06E)
-    uint32_t sprPtrBase = (uint32_t)m_extRegs[0x2C]
-                        | ((uint32_t)m_extRegs[0x2D] << 8)
-                        | ((uint32_t)(m_extRegs[0x2E] & 0x7F) << 16);
-    bool sprPtr16 = (m_extRegs[0x2E] & 0x80) != 0;
-    bool useDefaultPtrs = (sprPtrBase == 0 && !sprPtr16);   // VIC-II: screen + $3F8
 
     uint32_t mc0 = getPaletteRGBA(m_regs[SPMC0], sprPalBank);
     uint32_t mc1 = getPaletteRGBA(m_regs[SPMC1], sprPalBank);
@@ -776,15 +792,7 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
         int pxW = xScale * (xExp ? 2 : 1);                   // physical pixels per sprite pixel
         int pxH = yExp ? 4 : 2;                              // frame lines per sprite row
 
-        uint32_t dataAddr;
-        if (useDefaultPtrs) {
-            dataAddr = (uint32_t)dmaPeek(screenBase() + 0x03F8 + sp) * 64;
-        } else if (sprPtr16) {
-            uint32_t ptrAddr = sprPtrBase + sp * 2;
-            dataAddr = ((uint32_t)m_dmaBus->peek8(ptrAddr) | ((uint32_t)m_dmaBus->peek8(ptrAddr + 1) << 8)) * 64;
-        } else {
-            dataAddr = (uint32_t)m_dmaBus->peek8(sprPtrBase + sp) * 64;
-        }
+        const uint32_t dataAddr = spriteDataAddr(sp);   // $D06C-$D06E, the $DD00 bank (#461)
 
         uint32_t spColor = getPaletteRGBA(m_regs[SP0COL + sp], sprPalBank);
         const uint32_t mcCols[4] = {0, mc0, spColor, mc1};

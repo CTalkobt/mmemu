@@ -1613,6 +1613,7 @@ bool Vera::layerCharsetInfo(int layer, CharsetInfo& out) const {
     out = CharsetInfo{};
     out.bitsPerPixel = 1 << (config & 3);
     out.addr = (uint32_t)(tileBase & 0xFC) << 9;        // bits 16:11
+    out.screenAddr = (uint32_t)mapBase << 9;            // the tile map, bits 16:9
     out.tileW = (tileBase & 0x01) ? 16 : 8;
     out.tileH = (tileBase & 0x02) ? 16 : 8;
     if (out.bitsPerPixel == 1) {

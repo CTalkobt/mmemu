@@ -123,6 +123,7 @@ bool VIC2::spriteInfo(int n, SpriteInfo& out) const {
 bool VIC2::charsetInfo(CharsetInfo& out) const {
     out = CharsetInfo{};
     out.addr       = videoAddr(charBitmapBase());
+    out.screenAddr = videoAddr(screenBase());
     out.multicolor = (m_regs[SCR2] & SCR2_MCM) != 0;
     out.bitmap     = (m_regs[SCR1] & SCR1_BMM) != 0;
     for (int i = 0; i < 4; ++i) out.bg[i] = m_regs[BGCOL0 + i] & 0x0F;
