@@ -199,3 +199,21 @@ IOHandler* IORegistry::mountDisk(int unit, const std::string& path) {
         if (h->mountDisk(unit, path)) return h;
     return nullptr;
 }
+
+int IORegistry::defaultDiskUnit() {
+    std::vector<IOHandler*> handlers;
+    enumerate(handlers);
+    int best = -1;
+    for (IOHandler* h : handlers) {
+        const int u = h->defaultDiskUnit();
+        if (u >= 0 && (best < 0 || u < best)) best = u;
+    }
+    return best;
+}
+
+IOHandler* IORegistry::mountDiskDefault(const std::string& path, int* unit) {
+    const int def = defaultDiskUnit();
+    const int u = def >= 0 ? def : 1;
+    if (unit) *unit = u;
+    return mountDisk(u, path);
+}

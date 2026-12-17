@@ -44,6 +44,16 @@ public:
     IOHandler* mountDisk(int unit, const std::string& path);
 
     /**
+     * Mount a disk image on the machine's default drive: the lowest
+     * defaultDiskUnit() of its devices (8 on the CBM machines), as
+     * `disk mount 8` does. Without such a device, unit 1. `unit` (optional)
+     * receives the unit used. The device that took it, or nullptr (#455).
+     */
+    IOHandler* mountDiskDefault(const std::string& path, int* unit = nullptr);
+    /** The lowest defaultDiskUnit() of the devices, or -1. */
+    int defaultDiskUnit();
+
+    /**
      * Dispatch a read to the first handler that matches the address.
      */
     bool dispatchRead(IBus* bus, uint32_t addr, uint8_t* val);

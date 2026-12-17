@@ -218,6 +218,9 @@ public:
 
     // Disk/Image management (optional overrides)
     virtual bool mountDisk(int unit, const std::string& path) { return false; }
+    /** The unit a disk goes to when none is named (a CBM drive's device
+     *  number, 8), or -1 for a device without one (#455). */
+    virtual int defaultDiskUnit() const { return -1; }
     virtual void ejectDisk(int unit)                          {}
     virtual bool getDiskStatus(int unit, int& track, int& sector, bool& led) { return false; }
     virtual std::string getMountedDiskPath(int unit) { return ""; }

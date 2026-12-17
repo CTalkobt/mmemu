@@ -80,6 +80,7 @@ public:
 
     /** Units 8 and 9 are drives 0 and 1: attach a host .d81 (800 KB). */
     bool mountDisk(int unit, const std::string& path) override;
+    int defaultDiskUnit() const override { return 8; }   // the internal drive; 9 the second
     void ejectDisk(int unit) override;
     bool getDiskStatus(int unit, int& track, int& sector, bool& led) override;
     std::string getMountedDiskPath(int unit) override;

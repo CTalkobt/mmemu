@@ -54,6 +54,7 @@ public:
     void getDeviceInfo(DeviceInfo& out) const override;
 
     bool mountDisk(int unit, const std::string& path) override;
+    int defaultDiskUnit() const override;
     void ejectDisk(int unit) override;
     bool getDiskStatus(int unit, int& track, int& sector, bool& led) override;
     std::string getMountedDiskPath(int unit) override;

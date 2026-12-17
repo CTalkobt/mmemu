@@ -981,6 +981,58 @@ TEST_CASE(mega65_dload_from_host_d81) {
     delete desc;
 }
 
+// What the GUI's -i needs (#455): READY detection (the boot clears a program
+// loaded before it), a PRG put in at READY with BASIC's pointers set, and a
+// disk image on the default drive, unit 8. Skipped without HICKUP.M65 and an
+// SD card image.
+TEST_CASE(mega65_ready_prompt_inject_and_default_drive) {
+    ensureMega65Registered();
+    auto* desc = MachineRegistry::instance().createMachine("mega65");
+    ASSERT(desc != nullptr);
+    if (!desc->warnings.empty()) {
+        printf("  (skipped: %s)\n", desc->warnings[0].c_str());
+        delete desc;
+        return;
+    }
+    ASSERT(desc->atReadyPrompt && desc->injectPrg);
+    if (desc->onReset) desc->onReset(*desc);
+    ASSERT(!desc->atReadyPrompt());
+    auto* phys = desc->buses[0].bus;
+    long steps = 0;
+    while (steps < 15000000 && !desc->atReadyPrompt()) {
+        for (int i = 0; i < 10000; ++i) desc->schedulerStep(*desc);
+        steps += 10000;
+    }
+    ASSERT(desc->atReadyPrompt());
+    ASSERT(screenHas(phys, { 0x12, 0x05, 0x01, 0x04, 0x19, 0x2E }));   // READY.
+
+    ASSERT_EQ(desc->ioRegistry->defaultDiskUnit(), 8);
+    std::string d81 = makeTestD81();
+    int unit = 0;
+    IOHandler* drive = desc->ioRegistry->mountDiskDefault(d81, &unit);
+    ASSERT(drive != nullptr && dynamic_cast<F011Fdc*>(drive) != nullptr);
+    ASSERT_EQ(unit, 8);
+
+    // 10 PRINT "INJ OK"
+    const std::vector<uint8_t> prg = { 0x01, 0x20, 0x10, 0x20, 0x0A, 0x00, 0x99, 0x20, '"', 'I', 'N', 'J', ' ', 'O', 'K', '"', 0x00, 0x00, 0x00 };
+    bool basic = false;
+    std::string err;
+    ASSERT(desc->injectPrg(prg, &basic, err));
+    ASSERT(basic);
+    ASSERT_EQ((int)phys->peek8(0x2001), 0x10);
+    ASSERT_EQ((int)(phys->peek8(0x82) | phys->peek8(0x83) << 8), 0x2001 + (int)prg.size() - 2);
+    std::vector<IOHandler*> hs;
+    desc->ioRegistry->enumerate(hs);
+    IKeyboardMatrix* kbd = nullptr;
+    for (auto* h : hs) if (!kbd) kbd = dynamic_cast<IKeyboardMatrix*>(h);
+    ASSERT(kbd != nullptr);
+    kbd->enqueueText("RUN\n");
+    for (long s = 0; s < 3000000; s++) desc->schedulerStep(*desc);
+    ASSERT(screenHas(phys, { 0x09, 0x0E, 0x0A, 0x20, 0x0F, 0x0B }));   // "INJ OK"
+    unlink(d81.c_str());
+    delete desc;
+}
+
 #include "libcore/main/intercept.h"
 // machines/mega65.json installs the HYPPO DOS call intercept ("mega65.hdos")
 TEST_CASE(mega65_installs_hdos_intercept_from_config) {

@@ -184,6 +184,20 @@ struct MachineDescriptor {
     std::function<uint8_t(uint16_t addr)> readRam;
 
     /**
+     * True once the ROM has booted and BASIC waits at READY. A front end
+     * holds a program back until then, since the boot clears memory (#455).
+     * Unset: the machine has no such boot, and a program loads at once.
+     */
+    std::function<bool()> atReadyPrompt;
+    /**
+     * Put a PRG (load address first) into memory at READY, setting BASIC's
+     * end-of-program pointers when it loads at BASIC's start. Returns
+     * false with `err` set if it can't. `basicProgram` (optional) receives
+     * whether it is a BASIC program, which `RUN` starts (#455).
+     */
+    std::function<bool(const std::vector<uint8_t>& prg, bool* basicProgram, std::string& err)> injectPrg;
+
+    /**
      * Debugger panes that depend on this machine's hardware, by GUI pane id:
      * "graphics-vic" (VIC-I/II/IV sprites and characters), "sidscope",
      * "cartridge", "tape", "drive", "mega65". Panes
