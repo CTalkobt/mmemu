@@ -118,6 +118,10 @@ private:
     const uint64_t* m_clocks = nullptr;
     std::function<uint8_t()> m_sidSample;
     bool m_listMapped = false;     // $D706/$D707: list read through the CPU's view
+    /** The list format (gs4510.vhdl job_is_f018b): $D703 bit 0 at the trigger,
+     *  then enhanced options $0A (F018A, 11 bytes) / $0B (F018B, 12 bytes);
+     *  chained jobs keep it (#447). */
+    bool m_jobIsF018b = false;
     bool m_inline = false;         // $D707: PC follows the list
     // Options $0D-$0F and $10 (reset at the end of a chain)
     bool m_floppyMode = false, m_floppyIgnoreFF = false, m_sidMode = false;
@@ -158,7 +162,6 @@ private:
         uint8_t dstMB;          // Enhanced: destination megabyte (option $81)
         bool srcMBset;          // True if srcMB was explicitly set via option $80
         bool dstMBset;          // True if dstMB was explicitly set via option $81
-        bool useF018A;          // Enhanced: per-job F018A revision flag (option $0A)
     };
 
     // Read one job from m_dmaListAddr, set up execution state.
