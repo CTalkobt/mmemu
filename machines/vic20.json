@@ -3,6 +3,7 @@
 
     {
       "id": "vic20",
+      "readyPrompt": { "linePtr": "0xD1", "column": "0xD3", "blink": "0xCC", "keys": "0xC6", "lineLength": 22, "txtTab": "0x2B", "varTab": "0x2D" },
       "vendor": "Commodore",
       "ui": { "panes": ["tape", "cartridge", "graphics-vic"],
               "graphicsFormats": ["char", "char-mc", "char16", "char16-mc"],
@@ -79,6 +80,7 @@
 
     {
       "id": "vic20+3k",
+      "readyPrompt": { "linePtr": "0xD1", "column": "0xD3", "blink": "0xCC", "keys": "0xC6", "lineLength": 22, "txtTab": "0x2B", "varTab": "0x2D" },
       "vendor": "Commodore",
       "ui": { "panes": ["tape", "cartridge", "graphics-vic"],
               "graphicsFormats": ["char", "char-mc", "char16", "char16-mc"],
@@ -155,6 +157,7 @@
 
     {
       "id": "vic20+8k",
+      "readyPrompt": { "linePtr": "0xD1", "column": "0xD3", "blink": "0xCC", "keys": "0xC6", "lineLength": 22, "txtTab": "0x2B", "varTab": "0x2D" },
       "vendor": "Commodore",
       "ui": { "panes": ["tape", "cartridge", "graphics-vic"],
               "graphicsFormats": ["char", "char-mc", "char16", "char16-mc"],
@@ -231,6 +234,7 @@
 
     {
       "id": "vic20+16k",
+      "readyPrompt": { "linePtr": "0xD1", "column": "0xD3", "blink": "0xCC", "keys": "0xC6", "lineLength": 22, "txtTab": "0x2B", "varTab": "0x2D" },
       "vendor": "Commodore",
       "ui": { "panes": ["tape", "cartridge", "graphics-vic"],
               "graphicsFormats": ["char", "char-mc", "char16", "char16-mc"],
@@ -307,6 +311,7 @@
 
     {
       "id": "vic20+32k",
+      "readyPrompt": { "linePtr": "0xD1", "column": "0xD3", "blink": "0xCC", "keys": "0xC6", "lineLength": 22, "txtTab": "0x2B", "varTab": "0x2D" },
       "vendor": "Commodore",
       "ui": { "panes": ["tape", "cartridge", "graphics-vic"],
               "graphicsFormats": ["char", "char-mc", "char16", "char16-mc"],

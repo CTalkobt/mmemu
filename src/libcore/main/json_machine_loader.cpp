@@ -3,6 +3,7 @@
 #include <memory>
 #include <algorithm>
 #include "json_machine_loader.h"
+#include "cbm_ready_prompt.h"
 #include "util/path_util.h"
 #include "libcore/main/machine_desc.h"
 #include "libcore/main/machines/machine_registry.h"
@@ -1383,6 +1384,36 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
             desc->expansionSlots.push_back(std::move(slot));
             desc->deleters.push_back([fitted]() { delete fitted->dev; fitted->dev = nullptr; });
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Step 9c — READY detection for a Commodore KERNAL (CbmReadyPrompt)
+    // -----------------------------------------------------------------------
+    //   "readyPrompt": { "linePtr": "0xD1", "column": "0xD3", "blink": "0xCC",
+    //                    "keys": "0xC6", "lineLength": 40 | "lineLengthAddr": "0xD5",
+    //                    "txtTab": "0x2B", "varTab": "0x2D" }
+    // A front end holds -t text and a PRG until it is true, then injects the
+    // PRG with BASIC's end pointer set (#455).
+    if (spec.contains("readyPrompt") && !desc->cpus.empty()) {
+        const auto& rp = spec["readyPrompt"];
+        auto addr = [&rp](const char* key) -> int {
+            return rp.contains(key) ? (int)hexStrToU32(rp[key].get<std::string>()) : -1;
+        };
+        CbmReadyPrompt ready;
+        ready.linePtr = (uint16_t)addr("linePtr");
+        ready.column = (uint16_t)addr("column");
+        ready.blink = addr("blink");
+        ready.keys = addr("keys");
+        ready.lineLength = rp.value("lineLength", 40);
+        ready.lineLengthAddr = addr("lineLengthAddr");
+        ready.txtTab = addr("txtTab");
+        ready.varTab = addr("varTab");
+        IBus* bus = desc->cpus[0].dataBus;
+        desc->atReadyPrompt = [ready, bus]() { return ready.atReady(bus); };
+        if (ready.canInject())
+            desc->injectPrg = [ready, bus](const std::vector<uint8_t>& prg, bool* basic, std::string& err) {
+                return ready.inject(bus, prg, basic, err);
+            };
     }
 
     // -----------------------------------------------------------------------

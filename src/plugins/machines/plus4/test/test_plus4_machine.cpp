@@ -40,6 +40,28 @@ IKeyboardMatrix* keyboard(MachineDescriptor* m) {
 }
 }
 
+// atReadyPrompt (CbmReadyPrompt with the TED cursor): false at power-on, true
+// at READY, on the Plus/4 and the C16
+TEST_CASE(plus4_c16_ready_prompt) {
+    for (plus4::Model model : {plus4::Model::Plus4, plus4::Model::C16}) {
+        std::string err;
+        MachineDescriptor* m = plus4::create(model, false, &err);
+        if (!m) { printf("  (skipped: %s)\n", err.c_str()); return; }
+        ASSERT(m->atReadyPrompt != nullptr);
+        m->onReset(*m);
+        ASSERT(!m->atReadyPrompt());
+        run(m, 6000000);
+        ASSERT(m->atReadyPrompt());
+        // injectPrg at BASIC 3.5's start $1001 sets VARTAB ($2D)
+        std::vector<uint8_t> prg = {0x01, 0x10, 0x07, 0x10, 0x0A, 0x00, 0x80, 0x00, 0x00, 0x00};
+        bool basic = false;
+        ASSERT(m->injectPrg && m->injectPrg(prg, &basic, err) && basic);
+        IBus* bus = m->cpus[0].dataBus;
+        ASSERT_EQ((unsigned)(bus->peek8(0x2D) | (bus->peek8(0x2E) << 8)), 0x1009u);
+        delete m;
+    }
+}
+
 // The Plus/4 boots BASIC 3.5 to READY.
 TEST_CASE(plus4_boots_to_ready) {
     std::string err;

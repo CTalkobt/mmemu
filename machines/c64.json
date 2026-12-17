@@ -3,6 +3,7 @@
 
     {
       "id": "c64",
+      "readyPrompt": { "linePtr": "0xD1", "column": "0xD3", "blink": "0xCC", "keys": "0xC6", "lineLength": 40, "txtTab": "0x2B", "varTab": "0x2D" },
       "vendor": "Commodore",
       "ui": { "panes": ["tape", "drive", "cartridge", "sidscope", "graphics-vic"],
               "graphicsFormats": ["sprite", "sprite-mc", "char", "char-mc"],

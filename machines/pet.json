@@ -3,6 +3,7 @@
 
     {
       "id": "pet2001",
+      "readyPrompt": { "linePtr": "0xC4", "column": "0xC6", "blink": "0xA7", "keys": "0x9E", "lineLengthAddr": "0xD5", "txtTab": "0x28", "varTab": "0x2A" },
       "vendor": "Commodore",
       "ui": { "panes": ["tape", "drive"],
               "screenButtons": [
@@ -87,6 +88,7 @@
 
     {
       "id": "pet4032",
+      "readyPrompt": { "linePtr": "0xC4", "column": "0xC6", "blink": "0xA7", "keys": "0x9E", "lineLengthAddr": "0xD5", "txtTab": "0x28", "varTab": "0x2A" },
       "vendor": "Commodore",
       "ui": { "panes": ["tape", "drive"],
               "screenButtons": [
@@ -173,6 +175,7 @@
 
     {
       "id": "pet8032",
+      "readyPrompt": { "linePtr": "0xC4", "column": "0xC6", "blink": "0xA7", "keys": "0x9E", "lineLengthAddr": "0xD5", "txtTab": "0x28", "varTab": "0x2A" },
       "vendor": "Commodore",
       "ui": { "panes": ["tape", "drive"],
               "screenButtons": [
