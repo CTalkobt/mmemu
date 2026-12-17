@@ -15,6 +15,7 @@
 
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -68,6 +69,12 @@ std::vector<GdbServer::GdbReg> GdbServer::regLayout() const {
     if (is6502Family()) {
         for (const char* n : {"A", "X", "Y", "SP", "PC", "P"})
             out.push_back({n, findCoreReg(n), std::strcmp(n, "PC") == 0 ? 2 : 1});
+        if (isa == "45GS02") {
+            // After GDB's 6502 registers, so clients of that layout still read it (#446)
+            out.push_back({"Z", findCoreReg("Z"), 1});
+            out.push_back({"B", findCoreReg("B"), 1});
+            out.push_back({"SPH", findCoreReg("SP"), 1, 8});
+        }
     } else if (isa == "sm83" || isa == "8085") {
         for (const char* n : {"AF", "BC", "DE", "HL", "SP", "PC"}) out.push_back({n, findCoreReg(n), 2});
     } else {
@@ -87,8 +94,8 @@ std::string GdbServer::targetXml() const {
     for (const auto& r : regLayout()) {
         std::string name = r.name;
         for (auto& c : name) c = (char)std::tolower((unsigned char)c);
-        const bool pc = r.coreIdx >= 0 && (m_cpu->regDescriptor(r.coreIdx)->flags & REGFLAG_PC);
-        const bool sp = r.coreIdx >= 0 && (m_cpu->regDescriptor(r.coreIdx)->flags & REGFLAG_SP);
+        const bool pc = r.coreIdx >= 0 && r.shift == 0 && (m_cpu->regDescriptor(r.coreIdx)->flags & REGFLAG_PC);
+        const bool sp = r.coreIdx >= 0 && r.shift == 0 && (m_cpu->regDescriptor(r.coreIdx)->flags & REGFLAG_SP);
         x += "<reg name=\"" + name + "\" bitsize=\"" + std::to_string(r.bytes * 8) + "\"" +
              (pc ? " type=\"code_ptr\"" : sp ? " type=\"data_ptr\"" : "") + "/>";
     }
@@ -98,6 +105,16 @@ std::string GdbServer::targetXml() const {
 // ---------------------------------------------------------------------------
 // RSP packet framing
 // ---------------------------------------------------------------------------
+
+void GdbServer::quickAck(int fd) {
+#ifdef TCP_QUICKACK
+    // Linux turns quick ACKs off again by itself: set it before each read
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_QUICKACK, &one, sizeof(one));
+#else
+    (void)fd;
+#endif
+}
 
 std::string GdbServer::recvPacket(int fd) {
     // Read until we get a complete $...#xx packet
@@ -111,6 +128,7 @@ std::string GdbServer::recvPacket(int fd) {
         struct pollfd pfd = {fd, POLLIN, 0};
         int pr = poll(&pfd, 1, 100); // 100ms timeout for stop checking
         if (pr <= 0) continue;
+        quickAck(fd);
         int n = read(fd, &c, 1);
         if (n <= 0) return "";
         if (c == 0x03) return "\x03"; // Interrupt
@@ -132,9 +150,30 @@ std::string GdbServer::recvPacket(int fd) {
 
     // Send ACK
     char ack = '+';
-    if (write(fd, &ack, 1) < 0) return "";
+    if (!m_noAck && write(fd, &ack, 1) < 0) return "";
 
     return buf;
+}
+
+uint32_t GdbServer::readReg(const GdbReg& r) const {
+    return r.coreIdx >= 0 ? m_cpu->regRead(r.coreIdx) >> r.shift : 0;
+}
+
+void GdbServer::writeReg(const GdbReg& r, uint32_t val) {
+    if (r.coreIdx < 0) return;
+    const uint32_t mask = (r.bytes >= 4 ? 0xFFFFFFFFu : ((1u << (8 * r.bytes)) - 1)) << r.shift;
+    const uint32_t old = m_cpu->regRead(r.coreIdx);
+    m_cpu->regWrite(r.coreIdx, (old & ~mask) | ((val << r.shift) & mask));
+}
+
+IBus* GdbServer::busFor(uint32_t& addr) const {
+    if (!(addr & PHYS_FLAG)) return m_bus;
+    addr &= ~PHYS_FLAG;
+    return (m_machine && !m_machine->buses.empty() && m_machine->buses[0].bus) ? m_machine->buses[0].bus : m_bus;
+}
+
+bool GdbServer::hasTargetXml() const {
+    return !is6502Family() || std::string(m_cpu->isaName()) == "45GS02";
 }
 
 void GdbServer::sendPacket(int fd, const std::string& data) {
@@ -144,8 +183,10 @@ void GdbServer::sendPacket(int fd, const std::string& data) {
 
     std::string pkt = "$" + data + "#" + toHexByte(cksum);
     if (write(fd, pkt.c_str(), pkt.size()) < 0) return;
+    if (m_noAck) return;
 
     // Wait for ACK ('+') — non-blocking with timeout
+    quickAck(fd);
     struct pollfd pfd = {fd, POLLIN, 0};
     if (poll(&pfd, 1, 1000) > 0) {
         char ack;
@@ -164,10 +205,11 @@ void GdbServer::sendError(int fd, int code) {
 std::string GdbServer::handleQuery(const std::string& pkt) {
     if (pkt.find("qSupported") == 0) {
         // Advertise mmemu-specific extensions for metadata; a register description for CPUs other than the 6502's
-        return std::string("PacketSize=4096;swbreak+;hwbreak-;mmemu-symbols+;mmemu-variables+;mmemu-frame+") +
-               (is6502Family() ? "" : ";qXfer:features:read+");
+        return std::string("PacketSize=4096;swbreak+;hwbreak-;mmemu-symbols+;mmemu-variables+;mmemu-frame+;"
+                           "mmemu-physical+;QStartNoAckMode+") +
+               (hasTargetXml() ? ";qXfer:features:read+" : "");
     }
-    if (pkt.find("qXfer:features:read:target.xml:") == 0 && !is6502Family()) {
+    if (pkt.find("qXfer:features:read:target.xml:") == 0 && hasTargetXml()) {
         // qXfer:features:read:target.xml:offset,length
         const std::string range = pkt.substr(31);
         const size_t comma = range.find(',');
@@ -178,6 +220,10 @@ std::string GdbServer::handleQuery(const std::string& pkt) {
         if (off >= xml.size()) return "l";
         const std::string part = xml.substr(off, len);
         return (off + part.size() >= xml.size() ? "l" : "m") + part;
+    }
+    if (pkt == "QStartNoAckMode") {
+        m_noAck = true;   // from the next packet on; this OK is still acked
+        return "OK";
     }
     if (pkt == "qAttached") {
         return "1"; // Attached to existing process
@@ -207,7 +253,7 @@ std::string GdbServer::handleQuery(const std::string& pkt) {
 std::string GdbServer::handleReadRegs() {
     std::string result;
     for (const auto& r : regLayout()) {
-        const uint32_t val = r.coreIdx >= 0 ? m_cpu->regRead(r.coreIdx) : 0;
+        const uint32_t val = readReg(r);
         for (int i = 0; i < r.bytes; ++i) result += toHexByte((uint8_t)(val >> (8 * i)));
     }
     return result;
@@ -219,7 +265,7 @@ std::string GdbServer::handleWriteRegs(const std::string& data) {
         if (pos + 2 * r.bytes > data.size()) break;
         uint32_t val = 0;
         for (int i = 0; i < r.bytes; ++i) val |= (uint32_t)fromHex(data[pos + 2 * i], data[pos + 2 * i + 1]) << (8 * i);
-        if (r.coreIdx >= 0) m_cpu->regWrite(r.coreIdx, val);
+        writeReg(r, val);
         pos += 2 * r.bytes;
     }
     return "OK";
@@ -230,7 +276,7 @@ std::string GdbServer::handleReadReg(const std::string& params) {
     const auto layout = regLayout();
     const size_t n = std::stoul(params, nullptr, 16);
     if (n >= layout.size()) return "E01";
-    const uint32_t val = layout[n].coreIdx >= 0 ? m_cpu->regRead(layout[n].coreIdx) : 0;
+    const uint32_t val = readReg(layout[n]);
     std::string result;
     for (int i = 0; i < layout[n].bytes; ++i) result += toHexByte((uint8_t)(val >> (8 * i)));
     return result;
@@ -246,7 +292,7 @@ std::string GdbServer::handleWriteReg(const std::string& params) {
     if (n >= layout.size() || hex.size() < (size_t)(2 * layout[n].bytes)) return "E01";
     uint32_t val = 0;
     for (int i = 0; i < layout[n].bytes; ++i) val |= (uint32_t)fromHex(hex[2 * i], hex[2 * i + 1]) << (8 * i);
-    if (layout[n].coreIdx >= 0) m_cpu->regWrite(layout[n].coreIdx, val);
+    writeReg(layout[n], val);
     return "OK";
 }
 
@@ -257,11 +303,12 @@ std::string GdbServer::handleReadMem(const std::string& params) {
     uint32_t addr = std::stoul(params.substr(0, comma), nullptr, 16);
     uint32_t len = std::stoul(params.substr(comma + 1), nullptr, 16);
     if (len > 0x10000) len = 0x10000;
+    IBus* bus = busFor(addr);
 
     std::string result;
     result.reserve(len * 2);
     for (uint32_t i = 0; i < len; ++i)
-        result += toHexByte(m_bus->peek8(addr + i));
+        result += toHexByte(bus->peek8(addr + i));
     return result;
 }
 
@@ -272,9 +319,10 @@ std::string GdbServer::handleWriteMem(const std::string& params) {
     if (comma == std::string::npos || colon == std::string::npos) return "E01";
     uint32_t addr = std::stoul(params.substr(0, comma), nullptr, 16);
     std::string hexData = params.substr(colon + 1);
+    IBus* bus = busFor(addr);
 
     for (size_t i = 0; i + 1 < hexData.size(); i += 2) {
-        m_bus->write8(addr++, fromHex(hexData[i], hexData[i+1]));
+        bus->write8(addr++, fromHex(hexData[i], hexData[i+1]));
     }
     return "OK";
 }
@@ -287,12 +335,38 @@ void GdbServer::stepOnce() {
 }
 
 std::string GdbServer::handleStep() {
-    stepOnce();
+    stepInstruction();
     return "S05"; // SIGTRAP
 }
 
-std::string GdbServer::handleContinue(int fd) {
+void GdbServer::stepInstruction() {
+    // One instruction, as GDB clients expect (#444). Leaving the pause skips a
+    // breakpoint at PC for this instruction, as `c` does (#438). A scheduler
+    // tick can run only the devices (a DMA byte, a badline), so tick until the
+    // CPU has run: its cycles or PC moved.
     if (m_dbg) m_dbg->resume();
+    const uint32_t pc0 = m_cpu->pc();
+    const uint64_t cycles0 = m_cpu->cycles();
+    bool resumed = false;
+    for (int i = 0; i < MAX_STEP_TICKS && !m_stopRequested; ++i) {
+        stepOnce();
+        if (m_cpu->cycles() != cycles0 || m_cpu->pc() != pc0) break;
+        if (m_dbg && m_dbg->isPaused()) {
+            // A breakpoint at PC set since the stop: it pauses once, then the
+            // resume skips it for the instruction
+            if (resumed) break;
+            m_dbg->resume();
+            resumed = true;
+        }
+    }
+}
+
+std::string GdbServer::handleContinue(int fd) {
+    // The instruction at PC runs first, a breakpoint there or not: the client
+    // continues from where it stopped, however it got there (#444)
+    stepInstruction();
+    const bool stopOnBrk = is6502Family() || std::string(m_cpu->isaName()) == "65816";
+    if ((m_dbg && m_dbg->isPaused()) || (stopOnBrk && m_bus->peek8(m_cpu->pc()) == 0x00)) return "S05";
 
     // Set fd to non-blocking so we can check for interrupt (0x03)
     int flags = fcntl(fd, F_GETFL, 0);
@@ -301,7 +375,6 @@ std::string GdbServer::handleContinue(int fd) {
     int steps = 0;
     const int maxSteps = 100000000;
     bool interrupted = false;
-    const bool stopOnBrk = is6502Family() || std::string(m_cpu->isaName()) == "65816";
 
     while (steps < maxSteps && !m_stopRequested) {
         stepOnce();
@@ -343,7 +416,10 @@ std::string GdbServer::handleInsertBreakpoint(const std::string& params) {
 
     uint32_t addr = std::stoul(params.substr(c1 + 1, c2 - c1 - 1), nullptr, 16);
     if (m_dbg) {
-        m_dbg->breakpoints().add(addr, BreakpointType::EXEC);
+        // With PHYS_FLAG: matches the physical address of the instruction, so
+        // ROM mapped at the same CPU address doesn't fire it (#443)
+        const bool physical = addr & PHYS_FLAG;
+        m_dbg->breakpoints().add(addr & ~PHYS_FLAG, BreakpointType::EXEC, physical);
     }
     return "OK";
 }
@@ -359,8 +435,10 @@ std::string GdbServer::handleRemoveBreakpoint(const std::string& params) {
     uint32_t addr = std::stoul(params.substr(c1 + 1, c2 - c1 - 1), nullptr, 16);
     if (m_dbg) {
         // Find and remove breakpoint at this address
+        const bool physical = addr & PHYS_FLAG;
+        addr &= ~PHYS_FLAG;
         for (const auto& bp : m_dbg->breakpoints().breakpoints()) {
-            if (bp.addr == addr && bp.type == BreakpointType::EXEC) {
+            if (bp.addr == addr && bp.type == BreakpointType::EXEC && bp.physical == physical) {
                 m_dbg->breakpoints().remove(bp.id);
                 break;
             }
@@ -429,6 +507,10 @@ void GdbServer::serverLoop() {
         socklen_t clientLen = sizeof(clientAddr);
         int clientFd = accept(m_listenFd, (struct sockaddr*)&clientAddr, &clientLen);
         if (clientFd < 0) continue;
+        // The ack and the reply are separate writes: without this, Nagle holds
+        // the reply until the client's delayed ACK, 40 ms an exchange (#445)
+        int nodelay = 1;
+        setsockopt(clientFd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
 
         m_clientFd = clientFd;
         handleClient(clientFd);
@@ -438,6 +520,7 @@ void GdbServer::serverLoop() {
 }
 
 void GdbServer::handleClient(int fd) {
+    m_noAck = false;   // each connection starts with acks
     while (!m_stopRequested) {
         std::string pkt = recvPacket(fd);
         if (pkt.empty()) break;

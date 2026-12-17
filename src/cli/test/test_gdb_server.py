@@ -337,6 +337,94 @@ def run_scheduler_tests(machine, port):
         proc.wait(timeout=3)
 
 
+def run_mega65_ide_tests(port):
+    """What an IDE needs from the MEGA65 over GDB: quick exchanges (#445),
+    physical memory (#442) and breakpoints (#443), `s` past a breakpoint
+    (#444) and the 45GS02's Z, B and SPH (#446)."""
+    proc = subprocess.Popen(
+        ['./bin/mmemu-cli', '-m', 'mega65', '--speed', 'max', '--gdb-port', str(port)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+    try:
+        if not wait_for_port(port):
+            raise RuntimeError("GDB server did not start in time")
+        client = GdbRspClient(port=port)
+        client.sock.settimeout(30)
+        print("--- GDB RSP Tests (mega65, IDE) ---")
+
+        features = client.command('qSupported')
+        assert 'mmemu-physical+' in features and 'QStartNoAckMode+' in features, features
+        start = time.time()
+        for _ in range(50):
+            client.command('g')
+        elapsed = time.time() - start
+        assert elapsed < 1.0, f"50 exchanges took {elapsed:.2f} s (Nagle + delayed ACK?)"
+        print(f"  ✓ 50 exchanges in {elapsed * 1000:.0f} ms OK")
+
+        # 45GS02 registers: A X Y SP PC P, then Z B SPH
+        regs = client.command('g')
+        assert len(regs) == 20, regs
+        xml = client.command('qXfer:features:read:target.xml:0,1000')
+        assert '<reg name="z" bitsize="8"/>' in xml and '<reg name="sph" bitsize="8"/>' in xml, xml
+        assert client.command('P6=5a') == 'OK' and client.command('P7=1b') == 'OK'
+        assert client.command('P8=02') == 'OK' and client.command('P3=f0') == 'OK'
+        assert client.command('g')[12:20] == client.command('p5') + '5a1b02', client.command('g')
+        assert client.command('p3') == 'f0' and client.command('p8') == '02', "SP's low byte keeps SPH"
+        assert client.command('G' + regs) == 'OK' and client.command('g') == regs
+        print("  ✓ Z, B and SPH OK")
+
+        # Boot to BASIC 65, which maps its ROM at $2000-$3FFF
+        for _ in range(15):
+            client.send('c')
+            time.sleep(2)
+            client.sock.sendall(b'\x03')
+            client.recv()
+            if client.command('m2003,1') == '4c':
+                break
+        rom = client.command('m2001,8')
+        assert rom == client.command('m80032001,8'), "BASIC's ROM ($32000) should show at $2000"
+        assert client.command('M80002001,4:01020304') == 'OK'
+        assert client.command('m80002001,4') == '01020304', "Physical $2001 is bank 0 RAM"
+        assert client.command('m2001,8') == rom, "The CPU still sees the ROM there"
+        assert client.command('M80010000,2:a55a') == 'OK'
+        assert client.command('m80010000,2') == 'a55a' and client.command('m10000,2') == client.command('m0,2')
+        print("  ✓ Physical memory OK")
+
+        regs = client.command('g')
+        assert client.command('P4=0320') == 'OK'         # the ROM's JMP $2011
+        assert client.command('Z0,80002011,1') == 'OK'   # RAM at $2011: not reached
+        assert client.command('Z0,80032011,1') == 'OK'   # the ROM at $2011
+        assert client.command('c') == 'S05' and client.command('p4') == '1120'
+        assert client.command('z0,80032011,1') == 'OK'
+        assert client.command('G' + regs) == 'OK' and client.command('P4=0320') == 'OK'
+        client.send('c')
+        time.sleep(1)
+        client.sock.sendall(b'\x03')
+        assert client.recv() == 'S02', "A breakpoint on RAM at $2011 fired on BASIC's ROM"
+        assert client.command('z0,80002011,1') == 'OK'
+        print("  ✓ Physical breakpoints OK")
+
+        # INC $D020 / JMP $1800: `s` at a breakpoint runs its instruction
+        assert client.command('M1800,6:ee20d04c0018') == 'OK'
+        assert client.command('P4=0018') == 'OK'
+        assert client.command('Z0,1803,0') == 'OK'
+        assert client.command('c') == 'S05' and client.command('p4') == '0318'
+        assert client.command('s') == 'S05' and client.command('p4') == '0018', "s at a breakpoint should move"
+        assert client.command('Z0,1800,0') == 'OK'      # set at the PC after the stop
+        assert client.command('s') == 'S05' and client.command('p4') == '0318'
+        assert client.command('c') == 'S05' and client.command('p4') == '0018'
+        assert client.command('z0,1800,0') == 'OK' and client.command('z0,1803,0') == 'OK'
+        print("  ✓ Step past a breakpoint OK")
+
+        assert client.command('D') == 'OK'
+        client.close()
+        print("ALL mega65 IDE GDB RSP TESTS PASSED")
+    finally:
+        proc.stdin.write('quit\n')
+        proc.stdin.flush()
+        proc.terminate()
+        proc.wait(timeout=3)
+
+
 if __name__ == '__main__':
     try:
         run_tests()
@@ -344,6 +432,7 @@ if __name__ == '__main__':
         run_8085_tests()
         run_scheduler_tests('mega65', GDB_PORT + 3)
         run_scheduler_tests('c64', GDB_PORT + 4)
+        run_mega65_ide_tests(GDB_PORT + 5)
     except Exception as e:
         print(f"TEST FAILED: {e}")
         import traceback
