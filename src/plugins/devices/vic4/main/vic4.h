@@ -61,6 +61,12 @@ public:
     // Extended register accessors
     uint32_t screenBase() const override;
     uint32_t charBitmapBase() const override;
+    /**
+     * The VIC-II bank from CIA2 $DD00 (viciv.vhdl dd00_bits). A change counts
+     * as a legacy register write: with hot registers ($D05D.7) the screen,
+     * character set and sprite pointers take the new bank at once (#457).
+     */
+    void setBankBase(uint32_t base) override;
     uint16_t getColBase() const;
     uint8_t  d054() const { return m_extRegs[0x14]; }
 

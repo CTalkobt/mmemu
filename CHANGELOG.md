@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: the VIC-II bank from CIA2 `$DD00` (#457)
+
+- CIA2 port A bits 1-0 now select the VIC-IV's 16 KB VIC-II bank, as on the C64; a line set as an input reads 1 (iomapper.vhdl `dd00_bits`). A bank change counts as a legacy register write (viciv.vhdl `last_dd00_bits`): with hot registers (`$D05D` bit 7) the screen and character pointers' bits 15-14 take the new bank at once. Before, the MEGA65 never wired the callback and the VIC always showed bank 0.
+
 ### GUI `-i`: disks on the default drive; a MEGA65 PRG and `-t` text wait for READY (#455)
 
 - `-i` with a disk image (D64, D71, D81, ...) mounts it on the machine's default drive, as `disk mount 8` does: the lowest unit a drive reports (`IOHandler::defaultDiskUnit()`, 8 for the CBM drives, F011 and VERA; `IORegistry::mountDiskDefault`). Before, a loader copied the image's first file into memory, or the disk went to unit 1. The CLI's `-i` fallback uses the same default drive.
