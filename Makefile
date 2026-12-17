@@ -1,6 +1,6 @@
 # mmemu — Multi Machine Emulator
 # Top-level Makefile
-.PHONY: all cli gui mcp libs test test-mcp test-gdb plugins clean man serve cppcheck coverage sdk sdk-cpp sdk-python test-runner
+.PHONY: all cli gui mcp libs test test-mcp test-gdb test-monitor plugins clean man serve cppcheck coverage sdk sdk-cpp sdk-python test-runner
 
 # Default parallel jobs for faster builds (can be overridden with make -j N)
 MAKEFLAGS ?= -j 12
@@ -1483,7 +1483,7 @@ src/mcp/main/main_test.o: src/mcp/main/main.cpp
 %.o: %.c
 	$(CC) $(CFLAGS) $(INCLUDES) -c -o $@ $<
 
-test: $(TEST_BIN) plugins test-mega65 test-mcp test-gdb
+test: $(TEST_BIN) plugins test-mega65 test-mcp test-gdb test-monitor
 	./$(TEST_BIN)
 
 test-performance: $(TEST_BIN) plugins
@@ -1497,6 +1497,10 @@ test-mcp: $(MCP_BIN) plugins
 test-gdb: $(CLI_BIN) plugins
 	@echo "Running GDB RSP integration tests..."
 	python3 src/cli/test/test_gdb_server.py
+
+test-monitor: $(CLI_BIN) plugins
+	@echo "Running serial and VICE monitor server tests..."
+	python3 src/cli/test/test_monitor_servers.py
 
 test-mega65: $(CLI_BIN) plugins
 	@echo "Running 45GS02 Validation Suite..."

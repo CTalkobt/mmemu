@@ -9,6 +9,7 @@ class ICore;
 class IBus;
 class DebugContext;
 class ViceMonitorProtocol;
+struct CliContext;
 
 /**
  * VICE Monitor Server
@@ -25,7 +26,12 @@ class ViceMonitorProtocol;
  */
 class ViceMonitorServer {
 public:
-    ViceMonitorServer(ICore* cpu, IBus* bus, DebugContext* dbg);
+    /**
+     * Serves the CLI's current machine: each command takes ctx.machineLock and
+     * re-reads ctx.cpu/bus/dbg, so a `create` or `cpu` switch is followed
+     * instead of leaving freed pointers behind.
+     */
+    explicit ViceMonitorServer(CliContext& ctx);
     ~ViceMonitorServer();
 
     /**
@@ -53,9 +59,7 @@ public:
     uint16_t getPort() const { return m_port; }
 
 private:
-    ICore* m_cpu;
-    IBus* m_bus;
-    DebugContext* m_dbg;
+    CliContext& m_ctx;
     std::unique_ptr<ViceMonitorProtocol> m_protocol;
 
     uint16_t m_port = 0;

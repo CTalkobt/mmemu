@@ -3,6 +3,9 @@
 #include "libcore/main/icore.h"
 #include "libmem/main/ibus.h"
 #include "libdebug/main/debug_context.h"
+#include "cli_interpreter.h"
+
+#include <mutex>
 
 #include <iostream>
 #include <cstring>
@@ -16,9 +19,9 @@
 #include <fcntl.h>
 #include <poll.h>
 
-ViceMonitorServer::ViceMonitorServer(ICore* cpu, IBus* bus, DebugContext* dbg)
-    : m_cpu(cpu), m_bus(bus), m_dbg(dbg) {
-    m_protocol = std::make_unique<ViceMonitorProtocol>(cpu, bus, dbg);
+ViceMonitorServer::ViceMonitorServer(CliContext& ctx) : m_ctx(ctx) {
+    std::lock_guard<std::recursive_mutex> lock(m_ctx.machineLock);
+    m_protocol = std::make_unique<ViceMonitorProtocol>(m_ctx.cpu, m_ctx.bus, m_ctx.dbg);
 }
 
 ViceMonitorServer::~ViceMonitorServer() {
@@ -27,7 +30,10 @@ ViceMonitorServer::~ViceMonitorServer() {
 
 bool ViceMonitorServer::start(uint16_t port) {
     if (m_running) return false;
-    if (!m_cpu || !m_bus) return false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_ctx.machineLock);
+        if (!m_ctx.cpu || !m_ctx.bus) return false;
+    }
 
     m_port = port;
     m_listenSocket = socket(AF_INET, SOCK_STREAM, 0);
@@ -138,8 +144,14 @@ void ViceMonitorServer::handleClient(int clientSocket) {
             char c = readBuf[i];
             if (c == '\n' || c == '\r') {
                 if (!buffer.empty()) {
-                    // Execute command
-                    std::string response = m_protocol->executeCommand(buffer);
+                    // Execute command on the CLI's current machine; a
+                    // `create` or `cpu` switch waits for it
+                    std::string response;
+                    {
+                        std::lock_guard<std::recursive_mutex> lock(m_ctx.machineLock);
+                        m_protocol->setTarget(m_ctx.cpu, m_ctx.bus, m_ctx.dbg);
+                        response = m_protocol->executeCommand(buffer);
+                    }
 
                     // Handle special responses
                     if (response == "EXIT") {
