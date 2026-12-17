@@ -2,6 +2,7 @@
 // the keyboard after VICE (src/plus4/plus4mem.c, ted-mem.c ted08_store,
 // data/PLUS4/gtk3_sym.vkm), GPL-2.0-or-later, VICE team.
 
+#include "libcore/main/cbm_ready_prompt.h"
 #include "machine_plus4.h"
 #include "libcore/main/intercept.h"
 #include "libcore/main/machine_desc.h"
@@ -549,6 +550,23 @@ MachineDescriptor* create(Model model, bool ntsc, std::string* err) {
     desc->readRam = [bus](uint16_t a) { return bus->ramByte(a); };
     desc->joystickPorts = 2;
     desc->onJoystick = [kbd](int port, uint8_t bits) { kbd->setJoystick(port, bits); };
+
+    // READY (TED KERNAL: PNT $C8, PNTR $CA, NDX $EF; no blink switch, so the
+    // TED's hardware cursor, as VICE's plus4mem.c): -t waits for it (#455)
+    {
+        CbmReadyPrompt ready;
+        ready.linePtr = 0xC8;
+        ready.column = 0xCA;
+        ready.keys = 0xEF;
+        ready.lineLength = 40;
+        ready.tedCursor = true;
+        ready.txtTab = 0x2B;                 // BASIC 3.5: TXTTAB, VARTAB
+        ready.varTab = 0x2D;
+        desc->atReadyPrompt = [ready, bus]() { return ready.atReady(bus); };
+        desc->injectPrg = [ready, bus](const std::vector<uint8_t>& prg, bool* basic, std::string& e) {
+            return ready.inject(bus, prg, basic, e);
+        };
+    }
 
     desc->onReset = [bus, io, cpu](MachineDescriptor&) {
         bus->resetBanks();

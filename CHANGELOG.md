@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### GUI `-t` and `-i` PRG wait for READY on the C64, VIC-20, PET, C128 and C16/Plus/4 (#468)
+
+- `CbmReadyPrompt` (`libcore/main/cbm_ready_prompt.h`) detects READY as VICE's autostart does: "READY." on the screen line above the cursor (the KERNAL's line pointer), the cursor in column 0 and shown (blink switch, or the TED's hardware cursor on the C16/Plus/4), and the keyboard buffer empty. It also injects a PRG, setting BASIC's end pointer (VARTAB; the C128's `$1210`) for a program at BASIC's start. The machine JSON gets a `readyPrompt` block (C64, VIC-20, PET); the C128 and Plus/4 factories set it in code. Addresses checked against each ROM at READY.
+- The GUI therefore holds `-t` text until READY on these machines too (`-t 'LOAD"$",8\n...'` lost its first keys on a C64), and `-i x.prg` is copied in at READY with `--run` typing `RUN` (before, BASIC's start-up emptied the program pointers, so the PRG was invisible).
+
 ### CLI: the serial and VICE monitors step the whole machine (#465)
 
 - The serial monitor's `N` and the VICE monitor's `step`/`next` ran only the CPU (`ICore::step()`), so the VIC, CIAs, SIDs and DMA stood still: a C64's raster never moved. They now step one instruction at a time through the machine's scheduler, with the same code as the GDB server (`machine_step.h`, after #439/#444). The serial monitor's `Z` history prints its cycle counts in decimal (some came out in hex).

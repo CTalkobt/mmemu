@@ -42,6 +42,25 @@ MachineDescriptor* boot(std::string& err) {
 }
 }  // namespace
 
+// atReadyPrompt (CbmReadyPrompt): false at power-on, true at BASIC 7.0's READY
+TEST_CASE(c128_ready_prompt) {
+    std::string err;
+    MachineDescriptor* m = c128::create(false, &err);
+    if (!m) { printf("  (skipped: %s)\n", err.c_str()); return; }
+    ASSERT(m->atReadyPrompt != nullptr);
+    m->onReset(*m);
+    ASSERT(!m->atReadyPrompt());
+    run(m, 3000000);
+    ASSERT(m->atReadyPrompt());
+    // injectPrg at BASIC 7.0's start $1C01 sets TEXT_TOP ($1210)
+    std::vector<uint8_t> prg = {0x01, 0x1C, 0x07, 0x1C, 0x0A, 0x00, 0x80, 0x00, 0x00, 0x00};
+    bool basic = false;
+    ASSERT(m->injectPrg && m->injectPrg(prg, &basic, err) && basic);
+    IBus* bus = m->cpus[0].dataBus;
+    ASSERT_EQ((unsigned)(bus->peek8(0x1210) | (bus->peek8(0x1211) << 8)), 0x1C09u);
+    delete m;
+}
+
 // Boots to BASIC 7.0 READY on the 40-column screen; the editor set up the VDC
 TEST_CASE(c128_boots_to_ready) {
     std::string err;

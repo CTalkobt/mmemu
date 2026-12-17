@@ -2,6 +2,7 @@
 // c128meminit.c, c128mmu.c, data/C128/gtk3_sym.vkm), GPL-2.0-or-later,
 // VICE team.
 
+#include "libcore/main/cbm_ready_prompt.h"
 #include "machine_c128.h"
 #include "c128_carts.h"
 #include "libcore/main/machine_desc.h"
@@ -1050,6 +1051,24 @@ MachineDescriptor* create(bool ntsc, std::string* err) {
     // at its start-up code (VICE's 8502 does the same)
     auto* fresh8502 = new bool(true);
     desc->deleters.push_back([fresh8502]() { delete fresh8502; });
+    // READY (C128 KERNAL: PNT $E0, PNTR $EC, BLNSW $0A27, NDX $D0, MODE $D7):
+    // a front end holds -t text until then (#455)
+    {
+        CbmReadyPrompt ready;
+        ready.linePtr = 0xE0;
+        ready.column = 0xEC;
+        ready.blink = 0x0A27;
+        ready.keys = 0xD0;
+        ready.lineLength = 40;
+        ready.mode80Addr = 0xD7;
+        ready.txtTab = 0x2D;                 // BASIC 7.0: TXTTAB, TEXT_TOP
+        ready.varTab = 0x1210;
+        desc->atReadyPrompt = [ready, bus]() { return ready.atReady(bus); };
+        desc->injectPrg = [ready, bus](const std::vector<uint8_t>& prg, bool* basic, std::string& e) {
+            return ready.inject(bus, prg, basic, e);
+        };
+    }
+
     desc->onReset = [bus, io, cpu, z80, fresh8502, desc](MachineDescriptor&) {
         bus->resetMmu();
         if (bus->cartridge()) bus->cartridge()->reset();

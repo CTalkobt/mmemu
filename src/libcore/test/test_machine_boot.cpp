@@ -310,6 +310,51 @@ TEST_CASE(c64_boot_screen) {
     verifyMachineBoot("c64", 10000000);
 }
 
+// The Commodore KERNALs' READY check (CbmReadyPrompt, machine JSON
+// "readyPrompt"): false through the boot, true once BASIC shows READY with the
+// cursor under it (#455 follow-up).
+TEST_CASE(cbm_ready_prompt_json_machines) {
+    ensureRegistriesAndLoad();
+    for (const char* id : {"c64", "vic20", "vic20+8k", "pet2001", "pet4032", "pet8032"}) {
+        auto* desc = MachineRegistry::instance().createMachine(id);
+        if (!desc) { printf("  (skipped %s: no ROMs)\n", id); continue; }
+        ASSERT(desc->atReadyPrompt != nullptr);
+        desc->onReset(*desc);
+        ASSERT(!desc->atReadyPrompt());
+        uint64_t c = 0, readyAt = 0;
+        while (c < 8000000 && !readyAt) {
+            for (uint64_t n = 0; n < 20000;) n += desc->schedulerStep(*desc);
+            c += 20000;
+            if (desc->atReadyPrompt()) readyAt = c;
+        }
+        printf("  %s: READY after ~%llu cycles\n", id, (unsigned long long)readyAt);
+        ASSERT(readyAt > 0);
+
+        // injectPrg: a program at BASIC's start (TXTTAB, $2B or the PET's
+        // $28) sets VARTAB ($2D, PET $2A) to its end; elsewhere it doesn't
+        ASSERT(desc->injectPrg != nullptr);
+        IBus* bus = desc->cpus[0].dataBus;
+        const bool pet = std::string(id).rfind("pet", 0) == 0;
+        const uint32_t txt = pet ? 0x28 : 0x2B, var = pet ? 0x2A : 0x2D;
+        const uint16_t start = bus->peek8(txt) | (bus->peek8(txt + 1) << 8);
+        std::vector<uint8_t> prg = {(uint8_t)(start & 0xFF), (uint8_t)(start >> 8),
+                                    0x07, (uint8_t)((start + 6) >> 8), 0x0A, 0x00, 0x80, 0x00, 0x00, 0x00};
+        prg[2] = (uint8_t)((start + 6) & 0xFF);                 // 10 END
+        bool basic = false;
+        std::string err;
+        ASSERT(desc->injectPrg(prg, &basic, err));
+        ASSERT(basic);
+        ASSERT_EQ((unsigned)(bus->peek8(var) | (bus->peek8(var + 1) << 8)), (unsigned)(start + 8));
+        ASSERT_EQ(bus->peek8(start + 4), 0x80);
+        std::vector<uint8_t> code = {0x00, 0x03, 0xEA};         // not BASIC: $0300
+        ASSERT(desc->injectPrg(code, &basic, err));
+        ASSERT(!basic);
+        ASSERT_EQ(bus->peek8(0x0300), 0xEA);
+        ASSERT_EQ((unsigned)(bus->peek8(var) | (bus->peek8(var + 1) << 8)), (unsigned)(start + 8));
+        delete desc;
+    }
+}
+
 // The C64's joysticks on CIA1 (control port 1 on port B with the keyboard
 // rows, control port 2 on port A with the columns): a joystick pulls lines
 // low, also the column lines the CIA drives as outputs.
