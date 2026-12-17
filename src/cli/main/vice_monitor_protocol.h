@@ -20,6 +20,7 @@
 class ICore;
 class IBus;
 class DebugContext;
+struct MachineDescriptor;
 
 /**
  * VICE Monitor Protocol Implementation
@@ -46,7 +47,9 @@ public:
     std::string executeCommand(const std::string& cmd);
 
     /** Point the protocol at another CPU, bus and debugger (a CLI machine switch). */
-    void setTarget(ICore* cpu, IBus* bus, DebugContext* dbg) { m_cpu = cpu; m_bus = bus; m_dbg = dbg; }
+    void setTarget(ICore* cpu, IBus* bus, DebugContext* dbg, MachineDescriptor* machine = nullptr) {
+        m_cpu = cpu; m_bus = bus; m_dbg = dbg; m_machine = machine;
+    }
 
     /**
      * Get protocol version string.
@@ -57,6 +60,7 @@ private:
     ICore* m_cpu;
     IBus* m_bus;
     DebugContext* m_dbg;
+    MachineDescriptor* m_machine = nullptr;   ///< steps go through its scheduler
 
     // Command implementations
     std::string cmd_registers(const std::string& args);        // reg [name] [value]

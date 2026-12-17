@@ -1,4 +1,5 @@
 #include "vice_monitor_protocol.h"
+#include "machine_step.h"
 #include "libcore/main/icore.h"
 #include "libmem/main/ibus.h"
 #include "libdebug/main/debug_context.h"
@@ -255,9 +256,9 @@ std::string ViceMonitorProtocol::cmd_step(const std::string& args) {
         return "? No CPU";
     }
 
-    for (int i = 0; i < steps; i++) {
-        m_cpu->step();
-    }
+    // Instructions through the machine's scheduler, so its chips keep time
+    for (int i = 0; i < steps; i++)
+        machine_step::instruction(m_machine, m_cpu, m_dbg);
 
     return cmd_registers("");
 }

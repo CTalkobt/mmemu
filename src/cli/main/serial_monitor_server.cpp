@@ -4,6 +4,7 @@
 #include "libdebug/main/debug_context.h"
 #include "libtoolchain/main/idisasm.h"
 #include "cli_interpreter.h"
+#include "machine_step.h"
 
 #include <mutex>
 
@@ -26,6 +27,7 @@ SerialMonitorServer::SerialMonitorServer(CliContext& ctx) : m_ctx(ctx) {
     m_cpu = m_ctx.cpu;
     m_bus = m_ctx.bus;
     m_dbg = m_ctx.dbg;
+    m_machine = m_ctx.machine;
 }
 
 SerialMonitorServer::~SerialMonitorServer() {
@@ -165,6 +167,7 @@ void SerialMonitorServer::handleClient(int clientSocket) {
                         m_cpu = m_ctx.cpu;
                         m_bus = m_ctx.bus;
                         m_dbg = m_ctx.dbg;
+                        m_machine = m_ctx.machine;
                         response = executeCommand(buffer);
                     }
                     response += "\n";
@@ -412,9 +415,9 @@ std::string SerialMonitorServer::cmd_setpc(uint32_t addr) {
 std::string SerialMonitorServer::cmd_step(uint32_t count) {
     if (!m_cpu) return "ERROR: No CPU";
 
-    for (uint32_t i = 0; i < count; ++i) {
-        m_cpu->step();
-    }
+    // Instructions through the machine's scheduler, so its chips keep time
+    for (uint32_t i = 0; i < count; ++i)
+        machine_step::instruction(m_machine, m_cpu, m_dbg, &m_stopRequested);
 
     std::ostringstream out;
     out << "OK PC=" << std::hex << std::setfill('0') << std::setw(4) << m_cpu->pc();
@@ -507,7 +510,7 @@ std::string SerialMonitorServer::cmd_history() {
 
     for (size_t i = start; i < trace.size(); ++i) {
         const auto& entry = trace.at(i);
-        out << formatAddr(entry.addr) << " " << entry.mnemonic << " Cycles=" << entry.cycles;
+        out << formatAddr(entry.addr) << " " << entry.mnemonic << " Cycles=" << std::dec << entry.cycles;
 
         if (entry.regs.count("A")) {
             out << " A=" << std::hex << std::setfill('0') << std::setw(2)
