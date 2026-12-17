@@ -150,7 +150,7 @@ std::string GdbServer::recvPacket(int fd) {
 
     // Send ACK
     char ack = '+';
-    if (!m_noAck && write(fd, &ack, 1) < 0) return "";
+    if (!m_noAck && send(fd, &ack, 1, MSG_NOSIGNAL) < 0) return "";
 
     return buf;
 }
@@ -182,7 +182,9 @@ void GdbServer::sendPacket(int fd, const std::string& data) {
     for (char c : data) cksum += (uint8_t)c;
 
     std::string pkt = "$" + data + "#" + toHexByte(cksum);
-    if (write(fd, pkt.c_str(), pkt.size()) < 0) return;
+    // MSG_NOSIGNAL: a client that has gone away gets no reply, and the
+    // emulator isn't killed by SIGPIPE (#449)
+    if (send(fd, pkt.c_str(), pkt.size(), MSG_NOSIGNAL) < 0) return;
     if (m_noAck) return;
 
     // Wait for ACK ('+') — non-blocking with timeout
@@ -372,11 +374,13 @@ std::string GdbServer::handleContinue(int fd) {
     int flags = fcntl(fd, F_GETFL, 0);
     fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 
-    int steps = 0;
-    const int maxSteps = 100000000;
+    // No step limit: run until a breakpoint, a BRK, Ctrl-C, the client going
+    // away or the server stopping. A limit stopped long runs with an S05 for a
+    // breakpoint that wasn't there (#449).
+    uint64_t steps = 0;
     bool interrupted = false;
 
-    while (steps < maxSteps && !m_stopRequested) {
+    while (!m_stopRequested) {
         stepOnce();
         ++steps;
 
@@ -394,6 +398,7 @@ std::string GdbServer::handleContinue(int fd) {
                 interrupted = true;
                 break;
             }
+            if (n == 0) break;   // the client closed the connection
         }
     }
 

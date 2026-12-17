@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### GDB server: continue has no step limit; a client leaving can't kill the emulator (#449)
+
+- `c` runs until a breakpoint, a BRK, Ctrl-C, the client disconnecting or the server stopping. Before, it gave up after 100M steps (about 11 s of a raw6502 loop) and replied `S05` as if a breakpoint had been hit.
+- Replies go out with `MSG_NOSIGNAL`: a client that disconnects during `c` no longer kills mmemu with SIGPIPE when the stop reply is sent.
+
 ### GDB server: physical memory and breakpoints, stepping, Z/B/SPH, fast exchanges (#442-#446)
 
 - `m`/`M` with address bit 31 set reach physical memory (the MEGA65's 28-bit bus), such as bank 0 RAM under BASIC 65's ROM (#442).

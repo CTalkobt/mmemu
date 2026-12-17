@@ -425,6 +425,54 @@ def run_mega65_ide_tests(port):
         proc.wait(timeout=3)
 
 
+def run_long_continue_test(port):
+    """`c` runs until something stops it: no step limit that ends a long run
+    with an S05 for a breakpoint that isn't there (#449). The old limit, 100M
+    steps, took about 11 s of a raw6502 JMP loop."""
+    proc = subprocess.Popen(
+        ['./bin/mmemu-cli', '-m', 'raw6502', '--speed', 'max', '--gdb-port', str(port)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+    try:
+        if not wait_for_port(port):
+            raise RuntimeError("GDB server did not start in time")
+        client = GdbRspClient(port=port)
+        print("--- GDB RSP Tests (raw6502, long continue) ---")
+        assert client.command('M1000,3:4c0010') == 'OK'   # JMP $1000
+        assert client.command('P4=0010') == 'OK'
+        client.send('c')
+        client.sock.settimeout(15)
+        try:
+            reply = client.recv()
+            raise AssertionError(f"Continue stopped by itself with {reply}")
+        except socket.timeout:
+            pass
+        client.sock.settimeout(5)
+        client.sock.sendall(b'\x03')
+        assert client.recv() == 'S02', "Ctrl-C should stop it"
+        assert client.command('p4') in ('0010',), client.command('p4')
+        print("  ✓ Continue runs until Ctrl-C (15 s) OK")
+
+        # A client that leaves during `c` neither keeps the server busy nor
+        # kills the emulator with SIGPIPE when the stop reply goes out
+        client.send('c')
+        time.sleep(0.5)
+        client.close()
+        time.sleep(0.5)
+        assert proc.poll() is None, f"mmemu-cli exited ({proc.poll()}) after the client left"
+        client = GdbRspClient(port=port)
+        client.sock.settimeout(5)
+        assert len(client.command('g')) == 14
+        print("  ✓ Client leaving during continue OK")
+        assert client.command('D') == 'OK'
+        client.close()
+        print("ALL LONG CONTINUE GDB RSP TESTS PASSED")
+    finally:
+        proc.stdin.write('quit\n')
+        proc.stdin.flush()
+        proc.terminate()
+        proc.wait(timeout=3)
+
+
 if __name__ == '__main__':
     try:
         run_tests()
@@ -433,6 +481,7 @@ if __name__ == '__main__':
         run_scheduler_tests('mega65', GDB_PORT + 3)
         run_scheduler_tests('c64', GDB_PORT + 4)
         run_mega65_ide_tests(GDB_PORT + 5)
+        run_long_continue_test(GDB_PORT + 6)
     except Exception as e:
         print(f"TEST FAILED: {e}")
         import traceback
