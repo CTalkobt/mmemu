@@ -375,6 +375,8 @@ void IecDrive::received(uint8_t b) {
 // Drive management
 // ---------------------------------------------------------------------------
 
+int IecDrive::defaultDiskUnit() const { return m_dos->unit(); }
+
 bool IecDrive::mountDisk(int unit, const std::string& path) {
     if (unit != m_dos->unit()) return false;
     struct stat st;

@@ -32,6 +32,9 @@
 #include "libcore/main/machines/machine_registry.h"
 #include "libcore/main/json_machine_loader.h"
 #include "libcore/main/image_loader.h"
+#include "libdevices/main/disk_file.h"
+#include <fstream>
+#include <iterator>
 #include "libdevices/main/iaudio_output.h"
 #include "libdevices/main/io_registry.h"
 #include "libdevices/main/ikeyboard_matrix.h"
@@ -116,6 +119,13 @@ private:
     wxMenuItem* m_speedMenuItem = nullptr;   // owned by us while removed from the menu
     wxMenu*     m_speedMenu = nullptr;       // its submenu, rebuilt for each machine
     machine_speed::RealTimePacer m_pacer;    // keeps Run at real time (#169)
+    // A -i PRG for a machine whose boot clears memory: put in at READY (#455)
+    std::vector<uint8_t> m_pendingPrg;
+    std::string          m_pendingPrgPath;
+    bool                 m_pendingPrgRun = false;   // --run: RUN it
+    std::string          m_pendingType;             // -t text, typed at READY after it
+    void injectPendingPrg();
+    void typeText(const std::string& text);
     void rebuildSpeedMenu();
     size_t      m_speedMenuPos = 0;
     bool        m_speedMenuShown = false;
@@ -599,6 +609,7 @@ public:
         if (!m_startMount.empty()) {
             wxCommandEvent evt(wxEVT_MENU, ID_LOAD_IMAGE_DIRECT);
             evt.SetString(m_startMount);
+            evt.SetInt(m_autoRun ? 1 : 0);   // --run also RUNs a held PRG (#455)
             frame->GetEventHandler()->AddPendingEvent(evt);
         }
         if (!m_startType.empty()) {
@@ -1241,8 +1252,37 @@ void MmemuFrame::OnLoadMachineDirect(wxCommandEvent& event) {
 void MmemuFrame::OnLoadImageDirect(wxCommandEvent& event) {
     if (!m_bus || !m_machine) return;
     std::string path = event.GetString().ToStdString();
-    IBus* loadBus = m_machine->buses[0].bus; // physical bus (#79)
+    const bool run = event.GetInt() != 0;   // --run
+    // A disk image goes on the machine's default drive (unit 8 on the CBM
+    // machines), as `disk mount 8` does, not to a loader that copies its first
+    // file into memory (#455)
+    static const char* const kDiskExts[] = {"d64", "d71", "d80", "d81", "d82", "g64", "g71", "p64", "dnp"};
+    const std::string ext = diskfile::imageExt(path);
+    if (m_machine->ioRegistry && m_machine->ioRegistry->defaultDiskUnit() >= 0 &&
+        std::find(std::begin(kDiskExts), std::end(kDiskExts), ext) != std::end(kDiskExts)) {
+        int unit = 0;
+        if (IOHandler* drive = m_machine->ioRegistry->mountDiskDefault(path, &unit)) {
+            SetStatusText("Mounted " + path + " on " + drive->name() + " unit " + std::to_string(unit));
+            return;
+        }
+    }
     auto* loader = ImageLoaderRegistry::instance().findLoader(path);
+    // A PRG for a machine whose boot clears memory (the MEGA65): hold it until
+    // BASIC is at READY, then put it in, and RUN it with --run (#455)
+    if (loader && std::string(loader->name()).find("PRG") != std::string::npos &&
+        m_machine->atReadyPrompt && m_machine->injectPrg) {
+        std::ifstream f(path, std::ios::binary);
+        std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        if (data.size() >= 3) {
+            m_pendingPrg = std::move(data);
+            m_pendingPrgPath = path;
+            m_pendingPrgRun = run;
+            SetStatusText("Loading " + path + " at READY");
+            if (m_machine->atReadyPrompt()) injectPendingPrg();
+            return;
+        }
+    }
+    IBus* loadBus = m_machine->buses[0].bus; // physical bus (#79)
     if (loader && loader->load(path, loadBus, m_machine, 0)) {
         SetStatusText("Loaded " + path);
         for (auto* p : m_memPanes) p->RefreshValues();
@@ -1258,16 +1298,46 @@ void MmemuFrame::OnLoadImageDirect(wxCommandEvent& event) {
         SetStatusText("Attached cartridge " + path);
         return;
     }
-    // A disk for the machine's drives (-i game.dsk)
+    // A disk for the machine's drives (-i game.dsk): the default drive
     if (m_machine->ioRegistry) {
-        if (IOHandler* drive = m_machine->ioRegistry->mountDisk(1, path))
-            SetStatusText("Mounted " + path + " on " + drive->name() + " unit 1");
+        int unit = 0;
+        if (IOHandler* drive = m_machine->ioRegistry->mountDiskDefault(path, &unit))
+            SetStatusText("Mounted " + path + " on " + drive->name() + " unit " + std::to_string(unit));
     }
+}
+
+void MmemuFrame::injectPendingPrg() {
+    if (m_pendingPrg.empty() || !m_machine || !m_machine->injectPrg) return;
+    std::vector<uint8_t> prg;
+    prg.swap(m_pendingPrg);
+    bool basic = false;
+    std::string err;
+    if (!m_machine->injectPrg(prg, &basic, err)) {
+        SetStatusText("Can't load " + m_pendingPrgPath + ": " + err);
+        return;
+    }
+    const uint32_t load = prg[0] | (prg[1] << 8);
+    char range[48];
+    snprintf(range, sizeof range, " at $%04X-$%04X", load, (unsigned)(load + prg.size() - 3));
+    SetStatusText("Loaded " + m_pendingPrgPath + range);
+    for (auto* p : m_memPanes) p->RefreshValues();
+    if (m_pendingPrgRun && basic) typeText("RUN\\n");
 }
 
 void MmemuFrame::OnTypeTextDirect(wxCommandEvent& event) {
     if (!m_machine) return;
     std::string text = event.GetString().ToStdString();
+    // The boot of a machine with a READY check drops keys typed before it:
+    // hold the text until READY (#455)
+    if (m_machine->atReadyPrompt && (!m_machine->atReadyPrompt() || !m_pendingPrg.empty())) {
+        m_pendingType += text;
+        return;
+    }
+    typeText(text);
+}
+
+void MmemuFrame::typeText(const std::string& text) {
+    if (!m_machine) return;
     IKeyboardMatrix* kbd = nullptr;
     if (m_machine->ioRegistry) {
         std::vector<IOHandler*> handlers;
@@ -1289,6 +1359,8 @@ void MmemuFrame::OnLoadMachine(wxCommandEvent& event) {
 
 void MmemuFrame::loadMachineById(const std::string& id) {
     MachineDescriptor* md = MachineRegistry::instance().createMachine(id);
+    m_pendingPrg.clear();   // a PRG or text held for the old machine (#455)
+    m_pendingType.clear();
     if (!md) {
         SetStatusText("Unknown machine: " + id);
         return;
@@ -2524,6 +2596,15 @@ void MmemuFrame::OnTimer(wxTimerEvent& event) {
             if ((iters & 255) == 0) {
                 auto now = std::chrono::steady_clock::now();
                 if (now >= deadline || m_pacer.ahead(*m_machine, now)) break;
+            }
+        }
+        // A held -i PRG goes in once BASIC is at READY, then held -t text (#455)
+        if ((!m_pendingPrg.empty() || !m_pendingType.empty()) && m_machine->atReadyPrompt &&
+            m_machine->atReadyPrompt()) {
+            injectPendingPrg();
+            if (!m_pendingType.empty()) {
+                typeText(m_pendingType);
+                m_pendingType.clear();
             }
         }
     }

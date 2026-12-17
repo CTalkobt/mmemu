@@ -52,6 +52,7 @@ public:
 
     // The drive: unit 8 serves a host folder or a disk image (CLI `disk mount 8 <folder or image>`)
     bool mountDisk(int unit, const std::string& path) override;
+    int defaultDiskUnit() const override;
     void ejectDisk(int unit) override;
     bool getDiskStatus(int unit, int& track, int& sector, bool& led) override;
     std::string getMountedDiskPath(int unit) override;

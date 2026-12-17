@@ -120,6 +120,7 @@ public:
 
     /** The SD card on VERA's SPI port, as disk unit 8: a raw image (e.g. FAT32). */
     bool mountDisk(int unit, const std::string& path) override;
+    int defaultDiskUnit() const override { return 8; }   // the SD card
     void ejectDisk(int unit) override;
     bool getDiskStatus(int unit, int& track, int& sector, bool& led) override;
     std::string getMountedDiskPath(int unit) override;

@@ -213,6 +213,8 @@ void Ieee488Bus::command(uint8_t b) {
 // Drive management
 // ---------------------------------------------------------------------------
 
+int Ieee488Bus::defaultDiskUnit() const { return m_dos->unit(); }
+
 bool Ieee488Bus::mountDisk(int unit, const std::string& path) {
     if (unit != m_dos->unit()) return false;
     struct stat st;

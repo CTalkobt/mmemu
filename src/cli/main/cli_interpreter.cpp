@@ -715,10 +715,10 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
                 } else {
                     m_output("Failed to load '" + path + "'\n");
                 }
-            } else if (IOHandler* drive = m_ctx.machine && m_ctx.machine->ioRegistry
-                                              ? m_ctx.machine->ioRegistry->mountDisk(1, path) : nullptr) {
-                // Not a program: a disk for the machine's drives (-i game.dsk)
-                m_output("Mounted '" + path + "' on " + drive->name() + " unit 1\n");
+            } else if (int unit = 0; IOHandler* drive = m_ctx.machine && m_ctx.machine->ioRegistry
+                                              ? m_ctx.machine->ioRegistry->mountDiskDefault(path, &unit) : nullptr) {
+                // Not a program: a disk for the machine's default drive (-i game.dsk; #455)
+                m_output("Mounted '" + path + "' on " + drive->name() + " unit " + std::to_string(unit) + "\n");
             } else {
                 // Nor a disk: a cartridge, as `cart` attaches it (-i game.gb, game.nes, game.sfc)
                 bool supported = false;

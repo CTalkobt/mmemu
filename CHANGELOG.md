@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### GUI `-i`: disks on the default drive; a MEGA65 PRG and `-t` text wait for READY (#455)
+
+- `-i` with a disk image (D64, D71, D81, ...) mounts it on the machine's default drive, as `disk mount 8` does: the lowest unit a drive reports (`IOHandler::defaultDiskUnit()`, 8 for the CBM drives, F011 and VERA; `IORegistry::mountDiskDefault`). Before, a loader copied the image's first file into memory, or the disk went to unit 1. The CLI's `-i` fallback uses the same default drive.
+- A PRG for the MEGA65 is held until BASIC is at READY, since the boot clears memory: the machine's new `atReadyPrompt` hook looks for "READY." with the cursor under it, as xemu's `-prg` does. `injectPrg` then copies it to bank 0 and sets BASIC's end pointers (`$82/$83` and `$AE/$AF` at `$2001`, `$2D/$2E` at `$0801`). With `--run`, a BASIC program is started with `RUN`. `-t` text is also held until READY (after the PRG); the boot lost keys typed before it.
+
 ### GDB server: follows the CLI's machine switches (#453)
 
 - `GdbServer` took the machine, CPU, bus and debugger once, at startup. After the CLI's `create` (which deletes them) or `cpu`, it used freed objects, and the connection dropped. It now serves `CliContext`'s current machine. The CLI holds `CliContext::machineLock` while it switches; the server holds it for each request and puts the client's breakpoints into the new debugger. A running `c` stops with `S05` for a switch. A generation counter detects the switch, since a new machine can reuse the old one's address.

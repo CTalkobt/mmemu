@@ -1306,6 +1306,51 @@ MachineDescriptor* Mega65MachineFactory::create() {
         return cycles;
     };
 
+    // BASIC's READY. prompt, as xemu's -prg waits for it (inject.c
+    // is_ready_on_screen): outside the hypervisor, a "READY." line with the
+    // cursor under it, shown as a reversed space ($A0) or, on newer ROMs, a
+    // space with the reverse attribute in colour RAM. The boot clears memory,
+    // so a program loaded before this is lost (#455).
+    desc->atReadyPrompt = [vic4, physBus, cpu45]() -> bool {
+        if (cpu45->isHypervisor()) return false;
+        static const uint8_t kReady[] = {0x12, 0x05, 0x01, 0x04, 0x19, 0x2E};   // screen codes
+        const bool locked = vic4->isLocked();
+        const uint32_t screen = vic4->videoAddr(vic4->screenBase());
+        int width = locked ? 40 : vic4->getLineStep();
+        if (width <= 0) width = (vic4->d031() & 0x80) ? 80 : 40;
+        const int rows = locked ? 25 : std::min(vic4->getDispRows(), 60);
+        const uint32_t colour = 0x0FF80000 + (locked ? 0 : vic4->getColBase());
+        for (int r = 1; r < rows; ++r) {
+            const uint32_t line = screen + (uint32_t)(r * width);
+            bool match = true;
+            for (int i = 0; i < 6 && match; ++i)
+                match = physBus->peek8(line - (uint32_t)width + (uint32_t)i) == kReady[i];
+            if (!match) continue;
+            const uint8_t under = physBus->peek8(line);
+            if (under == 0xA0) return true;
+            if (under == 0x20 && (physBus->peek8(colour + (uint32_t)(r * width)) & 0xF0) == 0x20) return true;
+        }
+        return false;
+    };
+    // A PRG into bank 0 at READY, as xemu's prg_inject_callback: at $0801 (C64
+    // BASIC) the end pointer $2D/$2E, at $2001 (BASIC 65) $82/$83 and $AE/$AF
+    desc->injectPrg = [physBus](const std::vector<uint8_t>& prg, bool* basicProgram, std::string& err) -> bool {
+        if (prg.size() < 3) { err = "too short for a PRG"; return false; }
+        const uint32_t load = prg[0] | (prg[1] << 8);
+        const uint32_t end = load + (uint32_t)prg.size() - 2;
+        if (end > 0x10000) { err = "runs past $FFFF"; return false; }
+        for (size_t i = 2; i < prg.size(); ++i) physBus->write8(load + (uint32_t)i - 2, prg[i]);
+        const bool basic = load == 0x0801 || load == 0x2001;
+        if (load == 0x0801) {
+            physBus->write8(0x2D, (uint8_t)end); physBus->write8(0x2E, (uint8_t)(end >> 8));
+        } else if (load == 0x2001) {
+            physBus->write8(0x82, (uint8_t)end); physBus->write8(0x83, (uint8_t)(end >> 8));
+            physBus->write8(0xAE, (uint8_t)end); physBus->write8(0xAF, (uint8_t)(end >> 8));
+        }
+        if (basicProgram) *basicProgram = basic;
+        return true;
+    };
+
     // Reset callback: reset all I/O devices, then CPU.
     // Load reset vectors from ROM ($FFFA, $FFFC, $FFFE) per MEGA65 specification.
     // If HYPPO is loaded, it enters hypervisor mode; otherwise start at C65 KERNAL.
