@@ -1,3 +1,5 @@
+#include "libdevices/main/ivideo_output.h"
+#include "libdevices/main/ivideo_inspect.h"
 #include "test_harness.h"
 #include "libcore/main/machine_desc.h"
 #include "libcore/main/machines/machine_registry.h"
@@ -1029,6 +1031,34 @@ TEST_CASE(mega65_ready_prompt_inject_and_default_drive) {
     kbd->enqueueText("RUN\n");
     for (long s = 0; s < 3000000; s++) desc->schedulerStep(*desc);
     ASSERT(screenHas(phys, { 0x09, 0x0E, 0x0A, 0x20, 0x0F, 0x0B }));   // "INJ OK"
+
+    // What drew the "I" (#467): its screen cell and glyph bytes
+    IOHandler* vh = desc->ioRegistry->findHandler("VIC-IV");
+    auto* vin = dynamic_cast<IVideoInspect*>(vh);
+    auto* vout = dynamic_cast<IVideoOutput*>(vh);
+    ASSERT(vin != nullptr && vout != nullptr);
+    IVideoInspect::CharsetInfo ci;
+    ASSERT(vin->charsetInfo(ci));
+    uint32_t cellI = 0;
+    for (uint32_t a = ci.screenAddr; a < ci.screenAddr + 2000 && !cellI; ++a)
+        if (phys->peek8(a) == 0x09 && phys->peek8(a + 1) == 0x0E && phys->peek8(a + 2) == 0x0A) cellI = a;
+    ASSERT(cellI != 0);
+    vin->setPixelSourceTracking(true);
+    const auto dim = vout->getDimensions();
+    std::vector<uint32_t> frame((size_t)dim.width * dim.height);
+    vout->renderFrame(frame.data());
+    int hits = 0;
+    for (int y = 0; y < dim.height; ++y)
+        for (int x = 0; x < dim.width; ++x) {
+            IVideoInspect::PixelSource ps;
+            if (!vin->pixelSource(x, y, ps) || ps.screenAddr != cellI) continue;
+            ASSERT_EQ(ps.kind, IVideoInspect::PixelSource::TEXT);
+            ASSERT_EQ(ps.charNum, 0x09);
+            ASSERT_EQ(ps.dataAddr, ci.addr + 0x09 * 8 + ps.charRow);
+            ++hits;
+        }
+    ASSERT_EQ(hits, 8 * 8 * 2);        // 80 columns: 8x8 pixels, each two lines high
+    vin->setPixelSourceTracking(false);
     unlink(d81.c_str());
     delete desc;
 }

@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### `IVideoInspect`: what drew each pixel, VIC-II and VIC-IV (#467, part 1)
+
+- `IVideoInspect::pixelSource(x, y, out)` says what drew a pixel of the last frame `renderFrame()` returned: the border, the background, a text cell, a bitmap cell, the bitplanes or sprite n; for a cell its screen and colour RAM addresses, character number and glyph row, for every kind the byte that held the pixel and its bits, and the palette index drawn (each bitplane's byte for bitplanes). Off until `setPixelSourceTracking(true)`, so it costs nothing otherwise. Implemented for the VIC-II and the VIC-IV in every mode it draws (locked, FCM/NCM, text, bitplanes, sprites), including frames drawn line by line with mid-frame register changes. For m65ide's Graphics pane: click a pixel of mmsim's own picture to see where it came from.
+
 ### GUI `-t` and `-i` PRG wait for READY on the C64, VIC-20, PET, C128 and C16/Plus/4 (#468)
 
 - `CbmReadyPrompt` (`libcore/main/cbm_ready_prompt.h`) detects READY as VICE's autostart does: "READY." on the screen line above the cursor (the KERNAL's line pointer), the cursor in column 0 and shown (blink switch, or the TED's hardware cursor on the C16/Plus/4), and the keyboard buffer empty. It also injects a PRG, setting BASIC's end pointer (VARTAB; the C128's `$1210`) for a program at BASIC's start. The machine JSON gets a `readyPrompt` block (C64, VIC-20, PET); the C128 and Plus/4 factories set it in code. Addresses checked against each ROM at READY.

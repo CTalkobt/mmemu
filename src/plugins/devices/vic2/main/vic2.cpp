@@ -630,8 +630,28 @@ void VIC2::log(int level, const char* msg) const {
 // ---------------------------------------------------------------------------
 
 void VIC2::renderFrame(uint32_t* buf) {
+    // The VIC-IV points m_src at its own frame's sources
+    const bool own = m_srcTracking && !m_src;
+    if (own) {
+        m_srcFrame.resize((size_t)FRAME_W * FRAME_H);
+        m_src = m_srcFrame.data();
+        m_srcStride = FRAME_W;
+    }
     renderBackground(buf);
     renderSprites(buf, m_fgMask.data());
+    if (own) m_src = nullptr;
+}
+
+void VIC2::setPixelSourceTracking(bool on) {
+    m_srcTracking = on;
+    if (!on) { m_srcFrame.clear(); m_srcFrame.shrink_to_fit(); m_sprSrc.clear(); m_sprSrc.shrink_to_fit(); }
+}
+
+bool VIC2::pixelSource(int x, int y, PixelSource& out) const {
+    if (x < 0 || y < 0 || x >= FRAME_W || y >= FRAME_H || m_srcFrame.size() != (size_t)FRAME_W * FRAME_H) return false;
+    out = PixelSource{};
+    static_cast<PixelFetch&>(out) = m_srcFrame[(size_t)y * FRAME_W + x];
+    return out.kind != PixelFetch::NONE;
 }
 
 void VIC2::renderBackground(uint32_t* buf) {
@@ -643,6 +663,7 @@ void VIC2::renderBackground(uint32_t* buf) {
 
     // Fill with border color (the rows being drawn)
     for (int i = m_clipY0 * FRAME_W; i < m_clipY1 * FRAME_W; ++i) buf[i] = extCol;
+    noteSrcFill((size_t)m_clipY0 * FRAME_W, (size_t)m_clipY1 * FRAME_W, srcColour(PixelFetch::BORDER, m_regs[EXTCOL] & 0x0F));
     // Foreground mask for sprite-background priority: hires 1 bits and
     // multicolour 10/11 pairs are foreground; 0 and 01 are background.
     if (m_fgMask.size() != (size_t)FRAME_W * FRAME_H) m_fgMask.assign((size_t)FRAME_W * FRAME_H, 0);
@@ -677,8 +698,9 @@ void VIC2::renderBackground(uint32_t* buf) {
     // YSCROLL 3 puts the first row at raster $33, the window's top
     int wx0, wx1, wy0, wy1;
     displayWindow(wx0, wx1, wy0, wy1);
+    const PixelFetch bgSrc = srcColour(PixelFetch::BACKGROUND, m_regs[BGCOL0] & 0x0F);
     for (int y = std::max(wy0, m_clipY0); y < std::min(wy1, m_clipY1); ++y)
-        for (int x = wx0; x < wx1; ++x) buf[y * FRAME_W + x] = bg0;
+        for (int x = wx0; x < wx1; ++x) { buf[y * FRAME_W + x] = bg0; noteSrc(x, y, bgSrc); }
     const int xScroll = m_regs[SCR2] & 0x07;
     const int yScroll = (m_regs[SCR1] & SCR1_YSCROLL) - 3;
     auto inWindow = [&](int x, int y) { return x >= wx0 && x < wx1 && y >= wy0 && y < wy1 && !clipRow(y); };
@@ -692,6 +714,18 @@ void VIC2::renderBackground(uint32_t* buf) {
 
             int px = DISPLAY_X + xScroll + col * 8;
             int py = rowY;
+            // What a pixel of this cell records (#467)
+            PixelFetch cell;
+            cell.column = (uint16_t)col; cell.row = (uint16_t)row;
+            cell.screenAddr = videoAddr(scrBase + cellIdx);
+            cell.colorAddr = (uint32_t)(cellIdx & 0x3FF);
+            auto note = [&](int fx, int fy, PixelFetch::Mode mode, uint32_t addr, int r, int bit, int bits, uint8_t colour) {
+                if (!m_src) return;
+                PixelFetch f = cell;
+                f.mode = mode; f.dataAddr = addr; f.charRow = (uint8_t)r;
+                f.bit = (uint8_t)bit; f.bits = (uint8_t)bits; f.color = colour;
+                noteSrc(fx, fy, f);
+            };
 
             if (bmm && !ecm) {
                 // -------------------------------------------------------
@@ -716,6 +750,7 @@ void VIC2::renderBackground(uint32_t* buf) {
                             bool on = (bits >> b) & 1;
                             buf[fy * FRAME_W + fx] = on ? fgCol : bgCol;
                             fg[fy * FRAME_W + fx] = on;
+                            if (m_src) { cell.kind = PixelFetch::BITMAP; note(fx, fy, PixelFetch::HIRES, videoAddr(bitmapOffset + r), r, b, 1, on ? fgIdx : bgIdx); }
                         }
                     }
                 } else {
@@ -738,6 +773,11 @@ void VIC2::renderBackground(uint32_t* buf) {
                                 if (!inWindow(fx, fy)) continue;
                                 buf[fy * FRAME_W + fx] = c;
                                 fg[fy * FRAME_W + fx] = (sel >= 2);
+                                if (m_src) {
+                                    const uint8_t idx[4] = {c00, c01, c10, c11};
+                                    cell.kind = PixelFetch::BITMAP;
+                                    note(fx, fy, PixelFetch::MULTICOLOR, videoAddr(bitmapOffset + r), r, 6 - pair * 2, 2, idx[sel]);
+                                }
                             }
                         }
                     }
@@ -749,6 +789,7 @@ void VIC2::renderBackground(uint32_t* buf) {
                 // -------------------------------------------------------
                 uint8_t charCode;
                 uint32_t bgPx;
+                uint8_t bgIdx = m_regs[BGCOL0] & 0x0F;
 
                 if (ecm) {
                     // Extended background: char code is low 6 bits; top 2 bits select BG
@@ -756,6 +797,7 @@ void VIC2::renderBackground(uint32_t* buf) {
                     charCode = code & 0x3F;
                     uint32_t bgs[4] = { bg0, bg1, bg2, bg3 };
                     bgPx = bgs[bgSel];
+                    bgIdx = m_regs[BGCOL0 + bgSel] & 0x0F;
                 } else {
                     charCode = code;
                     bgPx = bg0;
@@ -765,6 +807,9 @@ void VIC2::renderBackground(uint32_t* buf) {
                 uint8_t colorNibble = m_colorRam ? (m_colorRam[cellIdx & 0x3FF] & 0x0F) : 0x0F;
 
                 uint32_t glyphOffset = cbBase + charCode * 8;
+                cell.kind = PixelFetch::TEXT;
+                cell.charNum = charCode;
+                const PixelFetch::Mode textMode = ecm ? PixelFetch::ECM : PixelFetch::HIRES;
 
                 for (int r = 0; r < 8; ++r) {
                     uint8_t bits;
@@ -791,6 +836,11 @@ void VIC2::renderBackground(uint32_t* buf) {
                                 if (!inWindow(fx, fy)) continue;
                                 buf[fy * FRAME_W + fx] = mc[sel];
                                 fg[fy * FRAME_W + fx] = (sel >= 2);
+                                if (m_src) {
+                                    const uint8_t idx[4] = {bgIdx, (uint8_t)(m_regs[BGCOL1] & 0x0F),
+                                                            (uint8_t)(m_regs[BGCOL2] & 0x0F), (uint8_t)(colorNibble & 0x07)};
+                                    note(fx, fy, PixelFetch::MULTICOLOR, videoAddr(glyphOffset + r), r, 6 - pair * 2, 2, idx[sel]);
+                                }
                             }
                         }
                     } else {
@@ -802,6 +852,7 @@ void VIC2::renderBackground(uint32_t* buf) {
                             bool on = (bits >> b) & 1;
                             buf[fy * FRAME_W + fx] = on ? fgCol : bgPx;
                             fg[fy * FRAME_W + fx] = on;
+                            if (m_src) note(fx, fy, textMode, videoAddr(glyphOffset + r), r, b, 1, on ? colorNibble : bgIdx);
                         }
                     }
                 }
@@ -831,6 +882,7 @@ void VIC2::renderSprites(uint32_t* buf, const uint8_t* fgMask) {
     int8_t* owner = m_sprOwner.data();
     const size_t from = (size_t)m_clipY0 * FRAME_W, to = (size_t)m_clipY1 * FRAME_W;
     std::fill(owner + from, owner + to, (int8_t)-1);
+    if (m_src && m_sprSrc.size() < frame) m_sprSrc.resize(frame);
 
     for (int sp = 7; sp >= 0; --sp) {           // 0 drawn last -> on top
         if (!(m_regs[SPENA] & (1 << sp))) continue;
@@ -862,19 +914,32 @@ void VIC2::renderSprites(uint32_t* buf, const uint8_t* fgMask) {
                 if (py < wy0 || py >= wy1 || clipRow(py)) continue;
                 for (int b = 0; b < 24; ++b) {
                     uint32_t c;
+                    int sel = 1;
                     if (multi) {
-                        int sel = (rowBits >> (22 - (b & ~1))) & 3;   // pixel pairs
+                        sel = (rowBits >> (22 - (b & ~1))) & 3;   // pixel pairs
                         if (!sel) continue;
                         c = mcCols[sel];
                     } else {
                         if (!((rowBits >> (23 - b)) & 1)) continue;
                         c = spColor;
                     }
+                    PixelFetch f;
+                    if (m_src) {
+                        const uint8_t idx[4] = {0, (uint8_t)(m_regs[SPMC0] & 0x0F), (uint8_t)(m_regs[SP0COL + sp] & 0x0F),
+                                                (uint8_t)(m_regs[SPMC1] & 0x0F)};
+                        f.kind = PixelFetch::SPRITE; f.sprite = (int8_t)sp;
+                        f.mode = multi ? PixelFetch::MULTICOLOR : PixelFetch::HIRES;
+                        f.column = (uint16_t)b; f.row = (uint16_t)r;
+                        f.dataAddr = videoAddr(dataAddr + r * 3 + b / 8);
+                        f.bit = (uint8_t)(multi ? 6 - ((b & ~1) & 7) : 7 - (b & 7)); f.bits = multi ? 2 : 1;
+                        f.color = multi ? idx[sel] : idx[2];
+                    }
                     for (int dx = 0; dx < xScale; ++dx) {
                         int px = fx0 + b * xScale + dx;
                         if (px < wx0 || px >= wx1) continue;
                         col[(size_t)py * FRAME_W + px] = c;
                         owner[(size_t)py * FRAME_W + px] = (int8_t)sp;
+                        if (m_src) m_sprSrc[(size_t)py * FRAME_W + px] = f;
                     }
                 }
             }
@@ -886,6 +951,7 @@ void VIC2::renderSprites(uint32_t* buf, const uint8_t* fgMask) {
         if (sp < 0) continue;
         if (fgMask && (m_regs[SPBGPR] & (1 << sp)) && fgMask[i]) continue;
         buf[i] = col[i];
+        if (m_src) m_src[i] = m_sprSrc[i];
     }
 }
 

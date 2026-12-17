@@ -979,3 +979,49 @@ TEST_CASE(vic2_render_24_rows_38_columns) {
     ASSERT_EQ(f.at(X0 + VIC2::DISPLAY_W - 10, Y0 + 100), blue);
     ASSERT_EQ(f.at(X0 + VIC2::DISPLAY_W - 9, Y0 + 100), black);
 }
+
+// What drew each pixel (#467)
+TEST_CASE(vic2_pixel_source_bitmap_and_sprite) {
+    VicFixture f;
+    using PS = IVideoInspect::PixelSource;
+    f.vic.ioWrite(nullptr, 0xD011, 0x3B);           // bitmap, 25 rows
+    f.vic.ioWrite(nullptr, 0xD016, 0x18);           // multicolour, 40 columns
+    f.vic.ioWrite(nullptr, 0xD018, 0x18);           // screen $0400, bitmap $2000
+    f.bus.write8(0x0401, 0x5A);                     // cell 1: 01 = 5, 10 = $A
+    f.bus.write8(0x2008, 0x60);                     // 01 10 00 00
+    f.vic.ioWrite(nullptr, 0xD015, 0x01);
+    f.vic.ioWrite(nullptr, 0xD000, 100);
+    f.vic.ioWrite(nullptr, 0xD001, 100);
+    f.vic.ioWrite(nullptr, 0xD027, 3);
+    f.bus.write8(0x07F8, 0x0D);                     // $0340
+    f.bus.write8(0x0341, 0x01);                     // the 16th pixel of row 0
+
+    std::vector<uint32_t> buf((size_t)VIC2::FRAME_W * VIC2::FRAME_H);
+    PS s;
+    f.vic.renderFrame(buf.data());
+    ASSERT(!f.vic.pixelSource(VIC2::DISPLAY_X, VIC2::DISPLAY_Y, s));
+    f.vic.setPixelSourceTracking(true);
+    f.vic.renderFrame(buf.data());
+
+    const int x = VIC2::DISPLAY_X + 8, y = VIC2::DISPLAY_Y;
+    ASSERT(f.vic.pixelSource(x, y, s));
+    ASSERT_EQ(s.kind, PS::BITMAP);
+    ASSERT_EQ(s.mode, PS::MULTICOLOR);
+    ASSERT_EQ(s.screenAddr, 0x0401u);
+    ASSERT_EQ(s.dataAddr, 0x2008u);
+    ASSERT_EQ(s.bit, 6);
+    ASSERT_EQ(s.color, 5);
+    ASSERT(f.vic.pixelSource(x + 2, y, s));
+    ASSERT_EQ(s.color, 0x0A);
+    ASSERT_EQ(s.bit, 4);
+
+    const int sx = VIC2::DISPLAY_X + 100 - 24 + 15, sy = VIC2::DISPLAY_Y + 100 - 50;
+    ASSERT(f.vic.pixelSource(sx, sy, s));
+    ASSERT_EQ(s.kind, PS::SPRITE);
+    ASSERT_EQ(s.sprite, 0);
+    ASSERT_EQ(s.dataAddr, 0x0341u);
+    ASSERT_EQ(s.bit, 0);
+    ASSERT_EQ(s.color, 3);
+    ASSERT(f.vic.pixelSource(0, 0, s));
+    ASSERT_EQ(s.kind, PS::BORDER);
+}

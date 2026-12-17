@@ -1696,3 +1696,174 @@ TEST_CASE(vic4_chryscl_text_height) {
     ASSERT_EQ(at(L0 + 20), bg);
     ASSERT_EQ(at(L0 + 21), fg);                      // row 1: 21 lines on
 }
+
+// ---------------------------------------------------------------------------
+// Pixel sources (#467): what drew each pixel of the last frame
+// ---------------------------------------------------------------------------
+
+namespace {
+using PS = IVideoInspect::PixelSource;
+
+void fcmScreen(Vic4Fixture& f) {
+    f.unlock();
+    f.vic.ioWrite(nullptr, 0xD054, VIC4::D054_FCLRLO);
+    f.vic.ioWrite(nullptr, 0xD020, 0x02);
+    f.vic.ioWrite(nullptr, 0xD021, 0x00);
+    f.vic.ioWrite(nullptr, 0xD060, 0x00);
+    f.vic.ioWrite(nullptr, 0xD061, 0x04);
+    f.vic.ioWrite(nullptr, 0xD062, 0x00);
+    f.vic.ioWrite(nullptr, 0xD063, 0x00);
+    f.vic.ioWrite(nullptr, 0xD068, 0x00);
+    f.vic.ioWrite(nullptr, 0xD069, 0x20);
+    f.vic.ioWrite(nullptr, 0xD06A, 0x00);
+    f.bus.write8(0x0400, 1);
+    f.bus.write8(0x2040, 5);
+    f.bus.write8(0x2041, 0);
+    f.colorRam[0] = 0x01;
+}
+} // namespace
+
+TEST_CASE(vic4_pixel_source_off_by_default) {
+    Vic4Fixture f;
+    fcmScreen(f);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    f.vic.renderFrame(buf.data());
+    PS s;
+    ASSERT(!f.vic.pixelSource(VIC4::V4_DISPLAY_X, VIC4::V4_DISPLAY_Y, s));
+}
+
+TEST_CASE(vic4_pixel_source_fcm_text) {
+    Vic4Fixture f;
+    fcmScreen(f);
+    f.vic.setPixelSourceTracking(true);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    f.vic.renderFrame(buf.data());
+
+    PS s;
+    ASSERT(f.vic.pixelSource(0, 0, s));
+    ASSERT_EQ(s.kind, PS::BORDER);
+    ASSERT_EQ(s.color, 2);
+
+    const int px = VIC4::V4_DISPLAY_X, py = VIC4::V4_DISPLAY_Y;
+    ASSERT(f.vic.pixelSource(px + 1, py, s));
+    ASSERT_EQ(s.kind, PS::TEXT);
+    ASSERT_EQ(s.mode, PS::FCM);
+    ASSERT_EQ(s.screenAddr, 0x0400u);
+    ASSERT_EQ(s.colorAddr, 0u);
+    ASSERT_EQ(s.dataAddr, 0x2040u);
+    ASSERT_EQ(s.charNum, 1);
+    ASSERT_EQ(s.color, 5);
+    ASSERT_EQ(s.bits, 8);
+    ASSERT(f.vic.pixelSource(px + 2, py + 2, s));     // row 1, pixel 1
+    ASSERT_EQ(s.dataAddr, 0x2049u);
+    ASSERT_EQ(s.charRow, 1);
+    ASSERT(f.vic.pixelSource(px + 16, py, s));        // the next cell
+    ASSERT_EQ(s.column, 1);
+    ASSERT_EQ(s.screenAddr, 0x0401u);
+    ASSERT_EQ(s.colorAddr, 1u);
+
+    f.vic.setPixelSourceTracking(false);
+    ASSERT(!f.vic.pixelSource(px, py, s));
+}
+
+TEST_CASE(vic4_pixel_source_sprite_over_text) {
+    Vic4Fixture f;
+    fcmScreen(f);
+    f.vic.ioWrite(nullptr, 0xD016, 0xC8);
+    f.vic.ioWrite(nullptr, 0xD015, 0x01);
+    f.vic.ioWrite(nullptr, 0xD000, 50);
+    f.vic.ioWrite(nullptr, 0xD001, 60);
+    f.bus.write8(0x07F8, 0x0D);                       // data at $0340
+    f.vic.ioWrite(nullptr, 0xD06B, 0x01);             // 16 colours
+    f.bus.write8(0x0340, 0x53);
+    f.bus.write8(0x0341, 0x00);
+    f.vic.setPixelSourceTracking(true);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    f.vic.renderFrame(buf.data());
+
+    const int fx = sprFx(50), fy = sprFy(60);
+    PS s;
+    ASSERT(f.vic.pixelSource(fx, fy, s));
+    ASSERT_EQ(s.kind, PS::SPRITE);
+    ASSERT_EQ(s.sprite, 0);
+    ASSERT_EQ(s.mode, PS::SIXTEEN);
+    ASSERT_EQ(s.dataAddr, 0x0340u);
+    ASSERT_EQ(s.bit, 4);
+    ASSERT_EQ(s.color, 5);
+    ASSERT(f.vic.pixelSource(fx + 2, fy + 1, s));
+    ASSERT_EQ(s.bit, 0);
+    ASSERT_EQ(s.color, 3);
+    ASSERT_EQ(s.column, 1);
+    ASSERT(f.vic.pixelSource(fx + 4, fy, s));         // transparent: what is under it
+    ASSERT(s.kind != PS::SPRITE);
+}
+
+TEST_CASE(vic4_pixel_source_bitplanes) {
+    Vic4Fixture f;
+    f.unlock();
+    f.vic.ioWrite(nullptr, 0xD031, VIC3::D031_BPM);
+    f.vic.ioWrite(nullptr, 0xD032, 0x03);
+    f.vic.ioWrite(nullptr, 0xD033, 0x00);
+    f.vic.ioWrite(nullptr, 0xD034, 0x02);             // plane 1's even scan set 1: $12000
+    f.vic.ioWrite(nullptr, 0xD03B, 0);
+    f.vic.ioWrite(nullptr, 0xD03C, 0);
+    f.vic.ioWrite(nullptr, 0xD03D, 0);
+    f.vic.ioWrite(nullptr, 0xD071, 0x01);
+    f.bus.write8(0x0008, 0x80);                       // the second card's first pixel
+    f.bus.write8(0x12008, 0x80);
+    f.vic.setPixelSourceTracking(true);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    f.vic.renderFrame(buf.data());
+
+    PS s;
+    ASSERT(f.vic.pixelSource(VIC4::V4_DISPLAY_X + 16, VIC4::V4_DISPLAY_Y, s));
+    ASSERT_EQ(s.kind, PS::BITPLANE);
+    ASSERT_EQ(s.color, 3);
+    ASSERT_EQ(s.planeAddr[0], 0x0008u);
+    ASSERT_EQ(s.planeAddr[1], 0x12008u);
+    ASSERT_EQ(s.planeAddr[2], PS::NO_ADDR);
+    ASSERT_EQ(s.dataAddr, 0x0008u);
+    ASSERT_EQ(s.bit, 7);
+    ASSERT_EQ(s.column, 8);
+}
+
+TEST_CASE(vic4_pixel_source_locked_text) {
+    Vic4Fixture f;                                    // locked: the VIC-II personality
+    f.vic.ioWrite(nullptr, 0xD011, 0x1B);
+    f.vic.ioWrite(nullptr, 0xD016, 0x08);
+    f.vic.ioWrite(nullptr, 0xD018, 0x14);             // screen $0400, characters $1000 (ROM)
+    f.bus.write8(0x0400, 1);
+    f.charRom[8] = 0x80;
+    f.colorRam[0] = 7;
+    f.vic.setPixelSourceTracking(true);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    f.vic.renderFrame(buf.data());
+
+    PS s;
+    const int x = 2 * VIC2::DISPLAY_X + 1, y = 2 * VIC2::DISPLAY_Y + 1;
+    ASSERT(f.vic.pixelSource(x, y, s));
+    ASSERT_EQ(s.kind, PS::TEXT);
+    ASSERT_EQ(s.mode, PS::HIRES);
+    ASSERT_EQ(s.screenAddr, 0x0400u);
+    ASSERT_EQ(s.dataAddr, 0x1008u);
+    ASSERT_EQ(s.bit, 7);
+    ASSERT_EQ(s.color, 7);
+    ASSERT(f.vic.pixelSource(x + 2, y, s));
+    ASSERT_EQ(s.bit, 6);
+    ASSERT_EQ(s.color, 6);                            // the background, $D021's reset blue
+}
+
+TEST_CASE(vic4_pixel_source_follows_the_frame_drawn_line_by_line) {
+    Vic4Fixture f;
+    fcmScreen(f);
+    f.vic.setPixelSourceTracking(true);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    f.vic.renderFrame(buf.data());                    // a viewer: frames are drawn line by line
+    f.bus.write8(0x0400, 2);                          // the cell now shows character 2
+    for (int i = 0; i < 3 * 313 * 63; ++i) f.vic.tick(1);
+    f.vic.renderFrame(buf.data());
+    PS s;
+    ASSERT(f.vic.pixelSource(VIC4::V4_DISPLAY_X, VIC4::V4_DISPLAY_Y, s));
+    ASSERT_EQ(s.charNum, 2);
+    ASSERT_EQ(s.dataAddr, 0x2080u);
+}

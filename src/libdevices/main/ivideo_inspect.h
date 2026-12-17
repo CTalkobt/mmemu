@@ -54,6 +54,60 @@ public:
         int      tileW = 8, tileH = 8;  ///< VERA tile size
     };
 
+    /**
+     * What drew one pixel of the last frame renderFrame() returned (#467).
+     * x/y are that frame's pixel coordinates (getDimensions().width/height).
+     * Addresses are in the same space as SpriteInfo/CharsetInfo; NO_ADDR
+     * where a field does not apply.
+     */
+    struct PixelFetch {
+        static constexpr uint32_t NO_ADDR = 0xFFFFFFFFu;
+        enum Kind : uint8_t {
+            NONE = 0,       ///< not recorded (tracking off, or not drawn yet)
+            BORDER,         ///< the border colour
+            BACKGROUND,     ///< the background colour where no cell is drawn
+            TEXT,           ///< a character cell (a 0 pixel of it too)
+            BITMAP,         ///< a VIC-II bitmap cell
+            BITPLANE,       ///< VIC-III/IV bitplanes
+            SPRITE,         ///< sprite `sprite`
+        };
+        enum Mode : uint8_t {
+            HIRES = 0,      ///< 1 bit per pixel
+            MULTICOLOR,     ///< VIC-II multicolour: 2 bits per pixel
+            ECM,            ///< extended background colour text
+            FCM,            ///< VIC-IV full colour: a byte per pixel
+            NCM,            ///< VIC-IV nibble colour: 4 bits per pixel
+            SIXTEEN,        ///< VIC-IV 16-colour sprite: 4 bits per pixel
+        };
+        Kind     kind = NONE;
+        Mode     mode = HIRES;
+        int8_t   sprite = -1;           ///< SPRITE: the sprite number
+        uint8_t  color = 0;             ///< the palette index drawn
+        /** The pixel's bits in the byte at dataAddr: the lowest bit and how
+         *  many (hires 7..0 and 1; multicolour 6,4,2,0 and 2; NCM 4/0 and 4;
+         *  FCM 0 and 8). */
+        uint8_t  bit = 0, bits = 0;
+        uint16_t column = 0, row = 0;   ///< TEXT/BITMAP: the cell; SPRITE: the sprite pixel and row
+        uint8_t  charRow = 0;           ///< TEXT/BITMAP: the glyph or cell row fetched
+        uint16_t charNum = 0;           ///< TEXT: the character number used
+        uint32_t screenAddr = NO_ADDR;  ///< TEXT/BITMAP: the screen RAM byte (first of two with CHR16)
+        uint32_t colorAddr = NO_ADDR;   ///< TEXT/BITMAP: the colour RAM offset (first of two with CHR16)
+        uint32_t dataAddr = NO_ADDR;    ///< the byte holding the pixel (glyph, bitmap or sprite byte; BITPLANE: the first plane on)
+    };
+    /** PixelFetch, with each bitplane's byte. */
+    struct PixelSource : PixelFetch {
+        /** BITPLANE: the byte each plane fetched (NO_ADDR for a plane that is off). */
+        uint32_t planeAddr[8] = {NO_ADDR, NO_ADDR, NO_ADDR, NO_ADDR, NO_ADDR, NO_ADDR, NO_ADDR, NO_ADDR};
+    };
+    /**
+     * Record what draws each pixel from the next frame on (off by default:
+     * it costs time and a frame-sized buffer). A debugger turns it on while
+     * it shows the screen and off when it is done.
+     */
+    virtual void setPixelSourceTracking(bool /*on*/) {}
+    /** What drew pixel (x, y) of the last frame; false if it isn't known. */
+    virtual bool pixelSource(int /*x*/, int /*y*/, PixelSource& /*out*/) const { return false; }
+
     /** Number of palette entries (16 for a VIC-II, 256 for a VIC-III/IV, 128 for a TED). */
     virtual int paletteSize() const = 0;
     /** Palette entry as 0xAARRGGBB. */

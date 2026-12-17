@@ -484,8 +484,11 @@ void VIC4::renderFCM(uint32_t* buf) {
     for (int i = pClip0() * V4_FRAME_W; i < pClip1() * V4_FRAME_W; ++i) buf[i] = borderCol;
     clearFgMaskV4();
     const Geometry geo = geometry();
-    for (int y = std::max(geo.y0, pClip0()); y < std::min(geo.y1, pClip1()); ++y)
+    noteSrcFill((size_t)pClip0() * V4_FRAME_W, (size_t)pClip1() * V4_FRAME_W, srcColour(PixelFetch::BORDER, m_regs[EXTCOL]));
+    for (int y = std::max(geo.y0, pClip0()); y < std::min(geo.y1, pClip1()); ++y) {
         std::fill(buf + (size_t)y * V4_FRAME_W + geo.x0, buf + (size_t)y * V4_FRAME_W + geo.x1, bgCol);
+        noteSrcFill((size_t)y * V4_FRAME_W + geo.x0, (size_t)y * V4_FRAME_W + geo.x1, srcColour(PixelFetch::BACKGROUND, m_regs[BGCOL0]));
+    }
     auto inWin = [&](int x, int y) { return x >= geo.x0 && x < geo.x1 && y >= geo.y0 && y < geo.y1; };
 
     uint32_t scrBase  = screenBase();
@@ -546,6 +549,16 @@ void VIC4::renderFCM(uint32_t* buf) {
 
             // Character data: 64 bytes at charBase + charNum * 64
             uint32_t dataAddr = charBase + (uint32_t)charNum * 64;
+            PixelFetch cell;
+            cell.kind = PixelFetch::TEXT;
+            cell.column = (uint16_t)col; cell.row = (uint16_t)row; cell.charNum = charNum;
+            cell.screenAddr = scrAddr; cell.colorAddr = colAddr;
+            auto note = [&](int fx, int fy, PixelFetch::Mode mode, uint32_t addr, int r, int bit, int bits, uint8_t colour) {
+                PixelFetch f = cell;
+                f.mode = mode; f.dataAddr = addr; f.charRow = (uint8_t)r;
+                f.bit = (uint8_t)bit; f.bits = (uint8_t)bits; f.color = colour;
+                noteSrc(fx, fy, f);
+            };
 
             int py = m_rowStart[row];
             int px = geo.textX + col * cellW;
@@ -582,6 +595,8 @@ void VIC4::renderFCM(uint32_t* buf) {
                             if (inWin(fxL, fy)) {
                                 buf[fy * V4_FRAME_W + fxL] = colorL;
                                 m_fgMaskV4[fy * V4_FRAME_W + fxL] = hiNib != 0;
+                                if (m_src) note(fxL, fy, PixelFetch::NCM, dataAddr + r * 8 + c, r, 4, 4,
+                                                hiNib == 0x0F ? fgColor : hiNib ? (uint8_t)(colHigh | hiNib) : m_regs[BGCOL0]);
                             }
                         }
                         for (int s = 0; s < pixScale; ++s) {
@@ -589,6 +604,8 @@ void VIC4::renderFCM(uint32_t* buf) {
                             if (inWin(fxR, fy)) {
                                 buf[fy * V4_FRAME_W + fxR] = colorR;
                                 m_fgMaskV4[fy * V4_FRAME_W + fxR] = loNib != 0;
+                                if (m_src) note(fxR, fy, PixelFetch::NCM, dataAddr + r * 8 + c, r, 0, 4,
+                                                loNib == 0x0F ? fgColor : loNib ? (uint8_t)(colHigh | loNib) : m_regs[BGCOL0]);
                             }
                         }
                     }
@@ -616,6 +633,8 @@ void VIC4::renderFCM(uint32_t* buf) {
                             if (inWin(fx + s, fy)) {
                                 buf[fy * V4_FRAME_W + fx + s] = color;
                                 m_fgMaskV4[fy * V4_FRAME_W + fx + s] = pixVal != 0;
+                                if (m_src) note(fx + s, fy, PixelFetch::FCM, dataAddr + r * 8 + c, r, 0, 8,
+                                                pixVal == 0xFF ? fgColor : pixVal ? pixVal : m_regs[BGCOL0]);
                             }
                         }
                     }
@@ -639,8 +658,11 @@ void VIC4::renderBackground80col(uint32_t* buf) {
     for (int i = pClip0() * V4_FRAME_W; i < pClip1() * V4_FRAME_W; ++i) buf[i] = borderCol;
     clearFgMaskV4();
     const Geometry geo = geometry();
-    for (int y = std::max(geo.y0, pClip0()); y < std::min(geo.y1, pClip1()); ++y)
+    noteSrcFill((size_t)pClip0() * V4_FRAME_W, (size_t)pClip1() * V4_FRAME_W, srcColour(PixelFetch::BORDER, m_regs[EXTCOL]));
+    for (int y = std::max(geo.y0, pClip0()); y < std::min(geo.y1, pClip1()); ++y) {
         std::fill(buf + (size_t)y * V4_FRAME_W + geo.x0, buf + (size_t)y * V4_FRAME_W + geo.x1, bgCol);
+        noteSrcFill((size_t)y * V4_FRAME_W + geo.x0, (size_t)y * V4_FRAME_W + geo.x1, srcColour(PixelFetch::BACKGROUND, m_regs[BGCOL0]));
+    }
 
     uint32_t scrBase  = screenBase();
     uint32_t charBase = charBitmapBase();
@@ -705,6 +727,10 @@ void VIC4::renderBackground80col(uint32_t* buf) {
             uint32_t glyphAddr = charBase + (uint32_t)charNum * 8;
 
             int px = geo.textX + col * cellW;
+            PixelFetch cell;
+            cell.kind = PixelFetch::TEXT;
+            cell.column = (uint16_t)col; cell.row = (uint16_t)row; cell.charNum = charNum;
+            cell.screenAddr = scrAddr; cell.colorAddr = colAddr;
 
             for (int fy = py; fy < pyEnd; ++fy) {
                 const int r = m_charLine[fy];
@@ -721,6 +747,13 @@ void VIC4::renderBackground80col(uint32_t* buf) {
                         if (fx + s >= geo.x0 && fx + s < geo.x1) {
                             buf[fy * V4_FRAME_W + fx + s] = color;
                             m_fgMaskV4[fy * V4_FRAME_W + fx + s] = (uint8_t)bit;
+                            if (m_src) {
+                                PixelFetch f = cell;
+                                f.dataAddr = glyphAddr + r; f.charRow = (uint8_t)r;
+                                f.bit = (uint8_t)(7 - b); f.bits = 1;
+                                f.color = bit ? palIdx : m_regs[BGCOL0];
+                                noteSrc(fx + s, fy, f);
+                            }
                         }
                     }
                 }
@@ -770,6 +803,7 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
     int8_t* owner = m_sprOwner.data();
     const size_t from = (size_t)pClip0() * V4_FRAME_W, to = (size_t)pClip1() * V4_FRAME_W;
     std::fill(owner + from, owner + to, (int8_t)-1);
+    if (m_src && m_sprSrc.size() < frame) m_sprSrc.resize(frame);
 
     for (int sp = 7; sp >= 0; --sp) {                       // 0 drawn last -> on top
         if (!(m_regs[SPENA] & (1 << sp))) continue;
@@ -808,19 +842,31 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
             if (!any) continue;
             for (int x = 0; x < width; ++x) {
                 uint32_t c;
+                PixelFetch f;
+                if (m_src) {
+                    f.kind = PixelFetch::SPRITE; f.sprite = (int8_t)sp;
+                    f.column = (uint16_t)x; f.row = (uint16_t)r;
+                }
                 if (is16) {
                     uint8_t byte = row[x >> 1];
                     uint8_t nib = (x & 1) ? (byte & 0x0F) : (byte >> 4);
                     if (!nib) continue;                      // 0 = transparent
                     c = getPaletteRGBA((uint8_t)(sp * 16 + nib), sprPalBank);
+                    f.mode = PixelFetch::SIXTEEN; f.dataAddr = dataAddr + r * bytesPerRow + (x >> 1);
+                    f.bit = (x & 1) ? 0 : 4; f.bits = 4; f.color = (uint8_t)(sp * 16 + nib);
                 } else if (multi) {
                     int pair = x & ~1;
                     int sel = (row[pair >> 3] >> (6 - (pair & 7))) & 3;
                     if (!sel) continue;
                     c = mcCols[sel];
+                    const uint8_t idx[4] = {0, m_regs[SPMC0], m_regs[SP0COL + sp], m_regs[SPMC1]};
+                    f.mode = PixelFetch::MULTICOLOR; f.dataAddr = dataAddr + r * bytesPerRow + (pair >> 3);
+                    f.bit = (uint8_t)(6 - (pair & 7)); f.bits = 2; f.color = idx[sel];
                 } else {
                     if (!((row[x >> 3] >> (7 - (x & 7))) & 1)) continue;
                     c = spColor;
+                    f.mode = PixelFetch::HIRES; f.dataAddr = dataAddr + r * bytesPerRow + (x >> 3);
+                    f.bit = (uint8_t)(7 - (x & 7)); f.bits = 1; f.color = m_regs[SP0COL + sp];
                 }
                 for (int dy = 0; dy < pxH; ++dy) {
                     int py = fy0 + r * pxH + dy;
@@ -830,6 +876,7 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
                         if (px < geo.x0 || px >= geo.x1) continue;
                         col[(size_t)py * V4_FRAME_W + px] = c;
                         owner[(size_t)py * V4_FRAME_W + px] = (int8_t)sp;
+                        if (m_src) m_sprSrc[(size_t)py * V4_FRAME_W + px] = f;
                     }
                 }
             }
@@ -842,6 +889,7 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
         if (sp < 0) continue;
         if (haveMask && (m_regs[SPBGPR] & (1 << sp)) && m_fgMaskV4[i]) continue;
         buf[i] = col[i];
+        if (m_src) m_src[i] = m_sprSrc[i];
     }
 }
 
@@ -899,9 +947,12 @@ void VIC4::onLineStart() {
         if (m_liveFromTop) {
             size_t next = 0;
             uint8_t colour = m_frames[1].border0;
+            const bool src = m_srcTracking && m_srcLive.size() == m_liveFrame.size();
             if (!m_frames[1].borders.empty())
-                paintBorderRows(m_liveFrame.data(), m_frames[1], next, colour, 0, FRAME_H, m_liveWin.data());
+                paintBorderRows(m_liveFrame.data(), m_frames[1], next, colour, 0, FRAME_H, m_liveWin.data(),
+                                src ? m_srcLive.data() : nullptr);
             std::swap(m_liveFrame, m_shownFrame);
+            if (src) std::swap(m_srcLive, m_srcShown);
             m_shownValid = true;
             ++m_framesDone;
         }
@@ -923,7 +974,9 @@ void VIC4::onLineStart() {
         const int y = (int)m_rasterLine - FIRST_FRAME_LINE;
         if (y >= 0 && y < FRAME_H) {
             m_clipY0 = y; m_clipY1 = y + 1;
+            srcTarget(m_srcLive);
             renderWithRegisters(m_liveFrame.data());
+            m_src = nullptr;
             m_clipY0 = 0; m_clipY1 = FRAME_H;
             m_liveWin[2 * y] = borderSpan(2 * y);
             m_liveWin[2 * y + 1] = borderSpan(2 * y + 1);
@@ -939,7 +992,7 @@ int VIC4::beamFrameX() const {
 }
 
 void VIC4::paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint8_t& colour,
-                           int y0, int y1, const Span* win) {
+                           int y0, int y1, const Span* win, PixelFetch* src) {
     const bool locked = isLocked();
     auto rgba = [&](uint8_t c) { return locked ? palette(c & 0x0F) : getPaletteRGBA(c, getBackPalBank()); };
     for (int y = y0; y < y1; ++y) {
@@ -953,10 +1006,15 @@ void VIC4::paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint
             uint32_t* row = buf + (size_t)fy * V4_FRAME_W;
             n = next; c = colour;
             int x = 0;
+            PixelFetch* srow = src ? src + (size_t)fy * V4_FRAME_W : nullptr;
             auto paint = [&](int to) {
                 const uint32_t rgb = rgba(c);
+                const PixelFetch b = srcColour(PixelFetch::BORDER, locked ? (uint8_t)(c & 0x0F) : c);
                 for (; x < to; ++x)
-                    if (x < wx0 || x >= wx1) row[x] = rgb;
+                    if (x < wx0 || x >= wx1) {
+                        row[x] = rgb;
+                        if (srow) srow[x] = b;
+                    }
             };
             while (n < f.borders.size() && f.borders[n].line == line) {
                 paint(f.borders[n].x);
@@ -986,9 +1044,11 @@ void VIC4::renderRecorded(uint32_t* buffer) {
     // The last whole frame, line by line, if its registers changed during
     // it; otherwise the registers as they are now (as when paused)
     const FrameRegs& f = m_frames[1];
+    srcTarget(m_srcShown);
     if (!f.fromTop || f.lineState.empty() || (f.states.size() <= 1 && f.borders.empty())) {
         m_clipY0 = 0; m_clipY1 = FRAME_H;
         renderWithRegisters(buffer);
+        m_src = nullptr;
         return;
     }
     LineRegs live;
@@ -1008,9 +1068,10 @@ void VIC4::renderRecorded(uint32_t* buffer) {
         m_clipY0 = y; m_clipY1 = y1;
         renderWithRegisters(buffer);
         for (int r = 2 * y; r < 2 * y1; ++r) win[r] = borderSpan(r);
-        if (!f.borders.empty()) paintBorderRows(buffer, f, next, colour, y, y1, win.data());
+        if (!f.borders.empty()) paintBorderRows(buffer, f, next, colour, y, y1, win.data(), m_src);
         y = y1;
     }
+    m_src = nullptr;
     loadRegs(live);
     m_clipY0 = 0; m_clipY1 = FRAME_H;
 }
@@ -1021,11 +1082,23 @@ void VIC4::renderWithRegisters(uint32_t* buffer) {
         // twice as wide and twice as high, so each pixel is doubled both ways.
         static_assert(V4_FRAME_W == FRAME_W * 2, "VIC-IV frame must be 2x VIC-II width");
         m_v2Frame.resize((size_t)FRAME_W * FRAME_H);
+        PixelFetch* const src = m_src;           // the VIC-II's sources at its own size, then doubled
+        if (src) {
+            m_v2Src.resize((size_t)FRAME_W * FRAME_H);
+            m_src = m_v2Src.data();
+            m_srcStride = FRAME_W;
+        }
         VIC2::renderFrame(m_v2Frame.data());
+        m_src = src;
+        m_srcStride = V4_FRAME_W;
         for (int y = m_clipY0; y < m_clipY1; ++y)
             for (int h = 0; h < 2; ++h) {
                 uint32_t* row = buffer + (size_t)(2 * y + h) * V4_FRAME_W;
                 for (int x = 0; x < FRAME_W; ++x) row[2 * x] = row[2 * x + 1] = m_v2Frame[y * FRAME_W + x];
+                if (src) {
+                    PixelFetch* srow = src + (size_t)(2 * y + h) * V4_FRAME_W;
+                    for (int x = 0; x < FRAME_W; ++x) srow[2 * x] = srow[2 * x + 1] = m_v2Src[y * FRAME_W + x];
+                }
             }
         return;
     }
@@ -1069,8 +1142,11 @@ void VIC4::renderBitplanes16(uint32_t* buf) {
     clearFgMaskV4();
     // From the character generator's start, inside the border
     const Geometry geo = geometry();
-    for (int y = std::max(geo.y0, pClip0()); y < std::min(geo.y1, pClip1()); ++y)
+    noteSrcFill((size_t)pClip0() * V4_FRAME_W, (size_t)pClip1() * V4_FRAME_W, srcColour(PixelFetch::BORDER, m_regs[EXTCOL]));
+    for (int y = std::max(geo.y0, pClip0()); y < std::min(geo.y1, pClip1()); ++y) {
         std::fill(buf + (size_t)y * V4_FRAME_W + geo.x0, buf + (size_t)y * V4_FRAME_W + geo.x1, bgCol);
+        noteSrcFill((size_t)y * V4_FRAME_W + geo.x0, (size_t)y * V4_FRAME_W + geo.x1, srcColour(PixelFetch::BACKGROUND, m_regs[BGCOL0]));
+    }
 
     uint8_t bpEnable = m_regs[REG_BPEN];
     uint8_t bpComp   = m_regs[0x3B];
@@ -1099,11 +1175,18 @@ void VIC4::renderBitplanes16(uint32_t* buf) {
         const bool oddSet = v400 && (fy & 1) == 0;
         const uint32_t lineOff = (uint32_t)(line & 7) + (uint32_t)(line >> 3) * stride;
         uint32_t addr[8];
+        uint32_t sets = 0;                  // for the pixel sources (see m_srcLive)
         for (int bp = 0; bp < 8; ++bp) {
             const uint8_t reg = m_regs[0x33 + bp];
             const uint32_t set = oddSet ? (reg >> 5) & 0x07 : (reg >> 1) & 0x07;
             addr[bp] = bankBase | ((uint32_t)(bp & 1) << 16) | (set << 13);
+            sets |= set << (3 * bp);
         }
+        PixelFetch planes;
+        planes.kind = PixelFetch::BITPLANE;
+        planes.screenAddr = sets | (uint32_t)(m_extRegs[0x34] & 0x07) << 24;
+        planes.colorAddr = bpEnable;
+        planes.row = (uint16_t)line;
         uint32_t* row = buf + (size_t)fy * V4_FRAME_W;
         for (int x = 0; x < width; ++x) {
             const int fx = left + x * pixScale;
@@ -1138,10 +1221,52 @@ void VIC4::renderBitplanes16(uint32_t* buf) {
                 }
             }
             const uint32_t color = getPaletteRGBA(finalColor, bpPal);
+            planes.dataAddr = off; planes.column = (uint16_t)x;
+            planes.bit = (uint8_t)bitIdx; planes.bits = 1; planes.color = finalColor;
             for (int s2 = 0; s2 < pixScale; ++s2)
-                if (fx + s2 >= geo.x0 && fx + s2 < geo.x1) row[fx + s2] = color;
+                if (fx + s2 >= geo.x0 && fx + s2 < geo.x1) {
+                    row[fx + s2] = color;
+                    noteSrc(fx + s2, fy, planes);
+                }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// What drew each pixel (#467)
+// ---------------------------------------------------------------------------
+
+void VIC4::setPixelSourceTracking(bool on) {
+    VIC2::setPixelSourceTracking(on);
+    if (!on) {
+        for (auto* v : {&m_srcLive, &m_srcShown, &m_v2Src}) { v->clear(); v->shrink_to_fit(); }
+    }
+}
+
+void VIC4::srcTarget(std::vector<PixelFetch>& v) {
+    if (!m_srcTracking) { m_src = nullptr; return; }
+    if (v.size() != (size_t)V4_FRAME_W * V4_FRAME_H) v.assign((size_t)V4_FRAME_W * V4_FRAME_H, PixelFetch{});
+    m_src = v.data();
+    m_srcStride = V4_FRAME_W;
+}
+
+bool VIC4::pixelSource(int x, int y, PixelSource& out) const {
+    if (x < 0 || y < 0 || x >= V4_FRAME_W || y >= V4_FRAME_H || m_srcShown.size() != (size_t)V4_FRAME_W * V4_FRAME_H)
+        return false;
+    out = PixelSource{};
+    static_cast<PixelFetch&>(out) = m_srcShown[(size_t)y * V4_FRAME_W + x];
+    if (out.kind == PixelFetch::BITPLANE) {
+        // Unpack (see m_srcLive): address bits 19-17 the bank, 16 the plane's parity, 15-13 its scan set
+        const uint32_t off = out.dataAddr, sets = out.screenAddr, on = out.colorAddr;
+        const uint32_t bank = ((sets >> 24) & 0x07) << 17;
+        out.dataAddr = out.screenAddr = out.colorAddr = PixelFetch::NO_ADDR;
+        for (int bp = 0; bp < 8; ++bp) {
+            if (!(on & (1u << bp))) continue;
+            out.planeAddr[bp] = (bank | ((uint32_t)(bp & 1) << 16) | (((sets >> (3 * bp)) & 0x07) << 13)) + off;
+            if (out.dataAddr == PixelFetch::NO_ADDR) out.dataAddr = out.planeAddr[bp];
+        }
+    }
+    return out.kind != PixelFetch::NONE;
 }
 
 std::vector<std::pair<std::string, uint32_t>> VIC4::getDerivedValues() const {
