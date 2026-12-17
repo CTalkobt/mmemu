@@ -227,9 +227,11 @@ def test_advanced_commands(client: SerialMonitorClient) -> bool:
     except Exception as e:
         print(f"✗ T (Trace on): {e}")
 
-    # Test Z (History)
+    # Test Z (History): with trace on, after an instruction has run (before
+    # one, the history is empty: "No history available")
     tests_total += 1
     try:
+        client.send_command('n')
         response = client.send_command('z')
         if 'History' in response or 'instruction' in response.lower() or 'PC=' in response:
             print(f"✓ Z (History): {response.split(chr(10))[0][:60]}...")

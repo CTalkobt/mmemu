@@ -9,7 +9,7 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ### CLI: the serial and VICE monitor servers follow machine switches (#459)
 
-- `--serial-monitor-port` and `--vice-monitor-port` copied the CPU, bus and debugger pointers once, at startup, and kept using them after a `create` or `cpu` freed them, as the GDB server did before #453. Each command now takes `CliContext::machineLock` and serves the CLI's current machine; a switch waits for the command in progress. New `make test-monitor` (part of `make test`).
+- `--serial-monitor-port` and `--vice-monitor-port` copied the CPU, bus and debugger pointers once, at startup, and kept using them after a `create` or `cpu` freed them, as the GDB server did before #453. Each command now takes `CliContext::machineLock` and serves the CLI's current machine; a switch waits for the command in progress. New `make test-monitor` (part of `make test`), which also runs `tests/serial_monitor_integration_test.py` against a MEGA65; its `Z` check now steps an instruction first, since the history is empty until one has run.
 
 ### MEGA65: the VIC-II bank from CIA2 `$DD00` (#457)
 
