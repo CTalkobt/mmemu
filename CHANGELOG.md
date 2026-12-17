@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### GDB server: follows the CLI's machine switches (#453)
+
+- `GdbServer` took the machine, CPU, bus and debugger once, at startup. After the CLI's `create` (which deletes them) or `cpu`, it used freed objects, and the connection dropped. It now serves `CliContext`'s current machine. The CLI holds `CliContext::machineLock` while it switches; the server holds it for each request and puts the client's breakpoints into the new debugger. A running `c` stops with `S05` for a switch. A generation counter detects the switch, since a new machine can reuse the old one's address.
+
 ### GDB server: continue keeps real time (#451)
 
 - `c` sleeps while emulated time is ahead of the wall clock, with the same `RealTimePacer` as the CLI's `run`. Before, it always ran flat out, even with `--speed real` (the default). `--speed max` or `speed max` still runs unpaced.

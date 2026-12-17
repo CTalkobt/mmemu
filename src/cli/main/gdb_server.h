@@ -9,6 +9,7 @@ class ICore;
 class IBus;
 class DebugContext;
 struct MachineDescriptor;
+struct CliContext;
 
 /**
  * GDB Remote Serial Protocol server.
@@ -32,11 +33,13 @@ public:
     static constexpr int MAX_STEP_TICKS = 10000000;
 
     /**
-     * @param machine  When given and it has a scheduler, step and continue run
-     *                 the whole machine (video, CIAs, DMA, timers) through
-     *                 schedulerStep; otherwise only the CPU steps (#439).
+     * Serves the CLI's current machine: each request takes ctx.machineLock and
+     * follows a `create` or `cpu` switch, putting the client's breakpoints into
+     * the new debugger (#453). When the machine has a scheduler, step and
+     * continue run the whole machine (video, CIAs, DMA, timers) through
+     * schedulerStep; otherwise only the CPU steps (#439).
      */
-    GdbServer(ICore* cpu, IBus* bus, DebugContext* dbg, MachineDescriptor* machine = nullptr);
+    explicit GdbServer(CliContext& ctx);
     ~GdbServer();
 
     /** Start listening on the given port. Returns false on bind failure. */
@@ -48,10 +51,17 @@ public:
     bool isRunning() const { return m_running; }
 
 private:
-    ICore* m_cpu;
-    IBus* m_bus;
-    DebugContext* m_dbg;
-    MachineDescriptor* m_machine;
+    CliContext& m_ctx;
+    // The machine being served: the CLI's, as of the last syncTarget()
+    ICore* m_cpu = nullptr;
+    IBus* m_bus = nullptr;
+    DebugContext* m_dbg = nullptr;
+    MachineDescriptor* m_machine = nullptr;
+    uint64_t m_generation = ~0ull;   ///< CliContext::machineGeneration served
+    /** The client's Z0 breakpoints (address, physical), put back after a machine switch. */
+    std::vector<std::pair<uint32_t, bool>> m_clientBps;
+    /** Follow the CLI's machine (call with machineLock held). True if it changed. */
+    bool syncTarget();
 
     int m_listenFd = -1;
     int m_clientFd = -1;

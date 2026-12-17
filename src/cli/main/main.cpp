@@ -181,7 +181,7 @@ int main(int argc, char *argv[]) {
     // Start GDB server if requested
     std::unique_ptr<GdbServer> gdbServer;
     if (gdbPort > 0 && ctx.cpu && ctx.bus) {
-        gdbServer = std::make_unique<GdbServer>(ctx.cpu, ctx.bus, ctx.dbg, ctx.machine);
+        gdbServer = std::make_unique<GdbServer>(ctx);
         if (gdbServer->start(gdbPort)) {
             std::cout << "GDB server listening on port " << gdbPort << "\n";
         } else {
