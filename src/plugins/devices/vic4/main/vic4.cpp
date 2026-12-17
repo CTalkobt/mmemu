@@ -272,6 +272,16 @@ bool VIC4::ioWrite(IBus* bus, uint32_t addr, uint8_t val) {
     return handled;
 }
 
+void VIC4::setBankBase(uint32_t base) {
+    const uint32_t old = m_bankBase;
+    VIC3::setBankBase(base);
+    // viciv.vhdl: last_dd00_bits /= dd00_bits sets
+    // viciv_legacy_mode_registers_touched, interpreted with hot registers
+    if (m_bankBase == old) return;
+    m_legacyTouched = true;
+    if (m_extRegs[0x1D] & 0x80) { interpretLegacyRegisters(); m_legacyTouched = false; }
+}
+
 uint32_t VIC4::screenBase() const {
     if (isLocked()) return VIC2::screenBase();
     // $D060-$D063: SCRNPTR (28-bit physical address)

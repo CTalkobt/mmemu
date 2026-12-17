@@ -551,6 +551,12 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // TODO: Automate this by iterating the machine JSON spec instead of hardcoding device names
     desc->namedDevices["cia1"] = cia1;
     desc->namedDevices["cia2"] = cia2;
+    // CIA2 PA1-0 select the VIC-II bank, an input reading 1 (iomapper.vhdl
+    // dd00_bits; bank = not the bits), as on the C64 (#457)
+    cia2->setPortAWriteCallback([vic4](uint8_t pra, uint8_t ddra) {
+        const uint8_t eff = (uint8_t)((pra & ddra) | ~ddra);
+        vic4->setBankBase((uint32_t)(~eff & 0x03) * 0x4000);
+    });
 
     // Wire I/O hooks to MapMmu so virtual space accesses to $D000 etc. are dispatched
     mmu->setIoHooks(

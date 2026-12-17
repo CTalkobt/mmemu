@@ -1033,6 +1033,50 @@ TEST_CASE(mega65_ready_prompt_inject_and_default_drive) {
     delete desc;
 }
 
+#include "plugins/devices/vic4/main/vic4.h"
+// CIA2 $DD00 PA1-0 choose the VIC-II bank (iomapper.vhdl dd00_bits; viciv.vhdl
+// applies not-bits to bits 15-14 of the screen, character set and sprite
+// pointers, re-deriving them with hot registers), in either order with $D018,
+// unlocked or locked (cc45's raster_split_hw part 4; #457)
+TEST_CASE(mega65_cia2_selects_vic_bank) {
+    ensureMega65Registered();
+    auto* desc = MachineRegistry::instance().createMachine("mega65");
+    ASSERT(desc != nullptr);
+    auto* vic = dynamic_cast<VIC4*>(desc->ioRegistry->findHandler("VIC-IV"));
+    IOHandler* cia2 = desc->namedDevices["cia2"];
+    ASSERT(vic != nullptr && cia2 != nullptr);
+    IBus* bus = desc->buses[0].bus;
+    vic->setLocked(false);   // VIC-IV registers (the $D02F knock's device does this)
+
+    // $DD00 = bank 1, then $D018 = $2E: screen $4800, characters $7800
+    ASSERT(cia2->ioWrite(bus, 0xDD02, 0x3F));
+    ASSERT(cia2->ioWrite(bus, 0xDD00, 0x02));
+    ASSERT(vic->ioWrite(bus, 0xD018, 0x2E));
+    ASSERT_EQ(vic->screenBase(), 0x4800u);
+    // Only CHARPTR bits 15-11 follow $D018 and $DD00; bits 23-16 stay
+    ASSERT_EQ(vic->charBitmapBase() & 0xFFFF, 0x7800u);
+
+    // The other order: $D018 in bank 0, then bank 2 ($DD00 PA = 01)
+    ASSERT(cia2->ioWrite(bus, 0xDD00, 0x03));
+    ASSERT(vic->ioWrite(bus, 0xD018, 0x2E));
+    ASSERT_EQ(vic->screenBase(), 0x0800u);
+    ASSERT(cia2->ioWrite(bus, 0xDD00, 0x01));
+    ASSERT_EQ(vic->screenBase(), 0x8800u);
+    ASSERT_EQ(vic->charBitmapBase() & 0xFFFF, 0xB800u);
+
+    // An input line reads 1: PA1-0 as inputs are bank 0
+    ASSERT(cia2->ioWrite(bus, 0xDD02, 0x3C));
+    ASSERT_EQ(vic->screenBase(), 0x0800u);
+
+    // Locked (VIC-II personality, $D02F = 0), bank 1
+    ASSERT(cia2->ioWrite(bus, 0xDD02, 0x3F));
+    ASSERT(cia2->ioWrite(bus, 0xDD00, 0x02));
+    vic->setLocked(true);    // $D02F = 0
+    ASSERT_EQ(vic->videoAddr(vic->screenBase()), 0x4800u);
+    ASSERT_EQ(vic->videoAddr(vic->charBitmapBase()), 0x7800u);
+    delete desc;
+}
+
 #include "libcore/main/intercept.h"
 // machines/mega65.json installs the HYPPO DOS call intercept ("mega65.hdos")
 TEST_CASE(mega65_installs_hdos_intercept_from_config) {
