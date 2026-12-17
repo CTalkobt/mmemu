@@ -180,6 +180,14 @@ The 45GS02 adds `Z B SPH` (the stack pointer's high byte) after `P` and
 describes the layout with `qXfer:features:read:target.xml`; writing the
 8-bit `SP` leaves `SPH` as it is (#446).
 
+### Machine switches (#453)
+
+The server serves the CLI's current machine. After `create <machine>` (or
+`cpu <n>`) in the CLI, the next request sees the new machine, and the
+client's `Z0` breakpoints are set again in its debugger. A running `c` stops
+with `S05` when the CLI switches. The register layout can change with the
+CPU, so a client should read `g` (and the target description) again.
+
 The server sets `TCP_NODELAY` and `TCP_QUICKACK` on the connection, so an
 exchange doesn't wait 40 ms for a delayed ACK (#445).
 

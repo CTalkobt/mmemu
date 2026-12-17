@@ -1,4 +1,5 @@
 #include "gdb_server.h"
+#include "cli_interpreter.h"
 #include "libcore/main/icore.h"
 #include "libcore/main/machine_desc.h"
 #include "libcore/main/machine_speed.h"
@@ -396,6 +397,8 @@ std::string GdbServer::handleContinue(int fd) {
     machine_speed::RealTimePacer pacer;
 
     while (!m_stopRequested) {
+        // The CLI is waiting to replace the machine: stop and let it (#453)
+        if (m_ctx.machineSwitchPending) break;
         if (m_machine && (steps & 255) == 0) {
             const auto now = machine_speed::RealTimePacer::Clock::now();
             if (pacer.ahead(*m_machine, now)) {
@@ -441,6 +444,7 @@ std::string GdbServer::handleInsertBreakpoint(const std::string& params) {
         // ROM mapped at the same CPU address doesn't fire it (#443)
         const bool physical = addr & PHYS_FLAG;
         m_dbg->breakpoints().add(addr & ~PHYS_FLAG, BreakpointType::EXEC, physical);
+        m_clientBps.emplace_back(addr & ~PHYS_FLAG, physical);
     }
     return "OK";
 }
@@ -458,6 +462,8 @@ std::string GdbServer::handleRemoveBreakpoint(const std::string& params) {
         // Find and remove breakpoint at this address
         const bool physical = addr & PHYS_FLAG;
         addr &= ~PHYS_FLAG;
+        for (auto it = m_clientBps.begin(); it != m_clientBps.end(); ++it)
+            if (it->first == addr && it->second == physical) { m_clientBps.erase(it); break; }
         for (const auto& bp : m_dbg->breakpoints().breakpoints()) {
             if (bp.addr == addr && bp.type == BreakpointType::EXEC && bp.physical == physical) {
                 m_dbg->breakpoints().remove(bp.id);
@@ -472,8 +478,32 @@ std::string GdbServer::handleRemoveBreakpoint(const std::string& params) {
 // Server lifecycle
 // ---------------------------------------------------------------------------
 
-GdbServer::GdbServer(ICore* cpu, IBus* bus, DebugContext* dbg, MachineDescriptor* machine)
-    : m_cpu(cpu), m_bus(bus), m_dbg(dbg), m_machine(machine) {}
+GdbServer::GdbServer(CliContext& ctx) : m_ctx(ctx) {
+    std::lock_guard<std::recursive_mutex> lock(m_ctx.machineLock);
+    syncTarget();
+}
+
+bool GdbServer::syncTarget() {
+    // By the generation, not the pointers: a new machine or debugger can be
+    // allocated where the deleted one was
+    if (m_ctx.machineGeneration == m_generation) return false;
+    m_generation = m_ctx.machineGeneration;
+    m_cpu = m_ctx.cpu;
+    m_bus = m_ctx.bus;
+    m_dbg = m_ctx.dbg;
+    m_machine = m_ctx.machine;
+    // A new debugger (`create`) starts empty: put the client's breakpoints
+    // back. A `cpu` switch keeps the debugger and its breakpoints.
+    if (m_dbg) {
+        for (const auto& [addr, physical] : m_clientBps) {
+            bool present = false;
+            for (const auto& bp : m_dbg->breakpoints().breakpoints())
+                if (bp.addr == addr && bp.type == BreakpointType::EXEC && bp.physical == physical) present = true;
+            if (!present) m_dbg->breakpoints().add(addr, BreakpointType::EXEC, physical);
+        }
+    }
+    return true;
+}
 
 GdbServer::~GdbServer() {
     stop();
@@ -546,9 +576,15 @@ void GdbServer::handleClient(int fd) {
         std::string pkt = recvPacket(fd);
         if (pkt.empty()) break;
 
+        // The CLI can't replace the machine while a request uses it (#453)
+        std::unique_lock<std::recursive_mutex> lock(m_ctx.machineLock);
+        syncTarget();
         std::string reply;
 
-        if (pkt == "\x03") {
+        if (!m_cpu || !m_bus) {
+            if (pkt == "D" || pkt == "k") break;
+            reply = "E01";   // no machine
+        } else if (pkt == "\x03") {
             // Ctrl+C interrupt — report current state
             reply = "S02"; // SIGINT
         } else if (pkt[0] == 'q' || pkt[0] == 'Q') {
@@ -591,6 +627,7 @@ void GdbServer::handleClient(int fd) {
             reply = ""; // Unsupported = empty response
         }
 
+        lock.unlock();
         sendPacket(fd, reply);
     }
 }

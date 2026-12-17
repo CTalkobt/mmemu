@@ -511,6 +511,49 @@ def run_real_time_test(port):
         proc.wait(timeout=3)
 
 
+def run_machine_switch_test(port):
+    """The CLI's `create` replaces the machine while a client is attached: the
+    server follows it, keeps the client's breakpoints, and a running `c` stops
+    for the switch (#453)."""
+    proc = subprocess.Popen(
+        ['./bin/mmemu-cli', '-m', 'raw6502', '--speed', 'max', '--gdb-port', str(port)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+    try:
+        if not wait_for_port(port):
+            raise RuntimeError("GDB server did not start in time")
+        client = GdbRspClient(port=port)
+        client.sock.settimeout(10)
+        print("--- GDB RSP Tests (machine switch) ---")
+        assert client.command('Z0,1003,1') == 'OK'
+        proc.stdin.write('create c64\n')
+        proc.stdin.flush()
+        time.sleep(1.5)
+        assert proc.poll() is None, "mmemu-cli died on create"
+        assert client.command('p4') == 'e2fc', "The server should serve the new C64 (reset at $FCE2)"
+        assert client.command('M1000,7:eaeaeaea4c0010') == 'OK' and client.command('P4=0010') == 'OK'
+        assert client.command('c') == 'S05' and client.command('p4') == '0310', \
+            "The client's breakpoint should carry over to the new machine"
+        print("  ✓ Follows create, keeps breakpoints OK")
+
+        assert client.command('z0,1003,1') == 'OK'
+        client.send('c')
+        time.sleep(0.5)
+        proc.stdin.write('create raw6502\n')
+        proc.stdin.flush()
+        assert client.recv() == 'S05', "A switch should stop a running continue"
+        time.sleep(0.5)
+        assert client.command('g') == '000000fd000024', "The server should serve the new raw6502"
+        print("  ✓ Create during continue OK")
+        assert client.command('D') == 'OK'
+        client.close()
+        print("ALL MACHINE SWITCH GDB RSP TESTS PASSED")
+    finally:
+        proc.stdin.write('quit\n')
+        proc.stdin.flush()
+        proc.terminate()
+        proc.wait(timeout=3)
+
+
 if __name__ == '__main__':
     try:
         run_tests()
@@ -521,6 +564,7 @@ if __name__ == '__main__':
         run_mega65_ide_tests(GDB_PORT + 5)
         run_long_continue_test(GDB_PORT + 6)
         run_real_time_test(GDB_PORT + 7)
+        run_machine_switch_test(GDB_PORT + 8)
     except Exception as e:
         print(f"TEST FAILED: {e}")
         import traceback

@@ -6,6 +6,8 @@
 #include <vector>
 #include <iomanip>
 #include <functional>
+#include <atomic>
+#include <mutex>
 #include "libcore/main/machine_desc.h"
 #include "libtoolchain/main/idisasm.h"
 #include "libtoolchain/main/iassembler.h"
@@ -24,6 +26,32 @@ struct CliContext {
     bool quit = false;
     std::string assemblerOverride;  // Set by "config assembler <name>"
     std::string startSpeed;         // applied to each created machine ("real", "max", MHz; "" = leave as created)
+    /**
+     * Held while `create` or `cpu` replaces the machine, CPU, bus or debugger,
+     * and by the GDB server while it serves a request, so it never uses a
+     * machine being deleted (#453). Recursive: commands nest (scripts).
+     */
+    std::recursive_mutex machineLock;
+    /** Set while a switch waits for machineLock: a running GDB `c` stops for it. */
+    std::atomic<bool> machineSwitchPending{false};
+    /** Bumped by each switch: a new machine or debugger can reuse the old one's address. */
+    uint64_t machineGeneration = 0;
+};
+
+/** Takes CliContext::machineLock for a machine switch, flagging it pending till then. */
+class MachineSwitchLock {
+public:
+    explicit MachineSwitchLock(CliContext& ctx) : m_ctx(ctx) {
+        m_ctx.machineSwitchPending = true;
+        m_ctx.machineLock.lock();
+        m_ctx.machineSwitchPending = false;
+        ++m_ctx.machineGeneration;
+    }
+    ~MachineSwitchLock() { m_ctx.machineLock.unlock(); }
+    MachineSwitchLock(const MachineSwitchLock&) = delete;
+    MachineSwitchLock& operator=(const MachineSwitchLock&) = delete;
+private:
+    CliContext& m_ctx;
 };
 
 class CliInterpreter {
