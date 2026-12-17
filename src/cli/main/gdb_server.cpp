@@ -1,11 +1,14 @@
 #include "gdb_server.h"
 #include "libcore/main/icore.h"
 #include "libcore/main/machine_desc.h"
+#include "libcore/main/machine_speed.h"
 #include "libmem/main/ibus.h"
 #include "libdebug/main/debug_context.h"
 #include "libdebug/main/breakpoint_list.h"
 #include "libtoolchain/main/variable_symbol.h"
 
+#include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <sstream>
 #include <iomanip>
@@ -379,8 +382,29 @@ std::string GdbServer::handleContinue(int fd) {
     // breakpoint that wasn't there (#449).
     uint64_t steps = 0;
     bool interrupted = false;
+    bool clientGone = false;
+    // A Ctrl-C (0x03) from the client, or the connection closing
+    auto pollClient = [&]() {
+        char c;
+        const ssize_t n = read(fd, &c, 1);
+        if (n > 0 && c == 0x03) interrupted = true;
+        if (n == 0) clientGone = true;
+        return interrupted || clientGone;
+    };
+    // Real time, as the CLI's `run` (#169, #451): sleep while emulated time is ahead
+    // of the wall clock, unless the machine runs at max speed (`--speed max`)
+    machine_speed::RealTimePacer pacer;
 
     while (!m_stopRequested) {
+        if (m_machine && (steps & 255) == 0) {
+            const auto now = machine_speed::RealTimePacer::Clock::now();
+            if (pacer.ahead(*m_machine, now)) {
+                const auto wait = pacer.waitTime(machine_speed::deviceCycles(*m_machine), now);
+                std::this_thread::sleep_for(std::min<decltype(wait)>(wait, std::chrono::milliseconds(5)));
+                if (pollClient()) break;
+                continue;
+            }
+        }
         stepOnce();
         ++steps;
 
@@ -391,15 +415,7 @@ std::string GdbServer::handleContinue(int fd) {
         if (stopOnBrk && m_bus->peek8(m_cpu->pc()) == 0x00) break;
 
         // Periodically check for interrupt from GDB (every 1024 steps)
-        if ((steps & 0x3FF) == 0) {
-            char c;
-            int n = read(fd, &c, 1);
-            if (n > 0 && c == 0x03) {
-                interrupted = true;
-                break;
-            }
-            if (n == 0) break;   // the client closed the connection
-        }
+        if ((steps & 0x3FF) == 0 && pollClient()) break;
     }
 
     // Restore blocking mode

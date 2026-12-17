@@ -473,6 +473,44 @@ def run_long_continue_test(port):
         proc.wait(timeout=3)
 
 
+def run_real_time_test(port):
+    """`c` keeps real time unless --speed max, as the CLI's `run` does: a C64
+    counting loop (8 cycles a pass at 985248 Hz) can't get ahead of the wall
+    clock."""
+    proc = subprocess.Popen(
+        ['./bin/mmemu-cli', '-m', 'c64', '--speed', 'real', '--gdb-port', str(port)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+    try:
+        if not wait_for_port(port):
+            raise RuntimeError("GDB server did not start in time")
+        client = GdbRspClient(port=port)
+        client.sock.settimeout(10)
+        print("--- GDB RSP Tests (c64, real time) ---")
+        # SEI; loop: INC $FB / BNE loop / INC $FC / BNE loop / INC $FD / JMP loop
+        assert client.command('M1000,10:78e6fbd0fce6fcd0f8e6fd4c0110') == 'OK'
+        assert client.command('Mfb,3:000000') == 'OK'
+        assert client.command('P4=0010') == 'OK'
+        client.send('c')
+        start = time.time()
+        time.sleep(2)
+        client.sock.sendall(b'\x03')
+        assert client.recv() == 'S02'
+        elapsed = time.time() - start
+        b = bytes.fromhex(client.command('mfb,3'))
+        passes = b[0] | b[1] << 8 | b[2] << 16
+        real = 985248 / 8 * elapsed
+        assert 0 < passes < real * 1.2, f"{passes} passes in {elapsed:.2f} s: real time allows about {real:.0f}"
+        print(f"  ✓ Continue keeps real time ({passes} passes, real time {real:.0f}) OK")
+        assert client.command('D') == 'OK'
+        client.close()
+        print("ALL REAL TIME GDB RSP TESTS PASSED")
+    finally:
+        proc.stdin.write('quit\n')
+        proc.stdin.flush()
+        proc.terminate()
+        proc.wait(timeout=3)
+
+
 if __name__ == '__main__':
     try:
         run_tests()
@@ -482,6 +520,7 @@ if __name__ == '__main__':
         run_scheduler_tests('c64', GDB_PORT + 4)
         run_mega65_ide_tests(GDB_PORT + 5)
         run_long_continue_test(GDB_PORT + 6)
+        run_real_time_test(GDB_PORT + 7)
     except Exception as e:
         print(f"TEST FAILED: {e}")
         import traceback

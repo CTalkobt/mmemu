@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### GDB server: continue keeps real time (#451)
+
+- `c` sleeps while emulated time is ahead of the wall clock, with the same `RealTimePacer` as the CLI's `run`. Before, it always ran flat out, even with `--speed real` (the default). `--speed max` or `speed max` still runs unpaced.
+
 ### GDB server: continue has no step limit; a client leaving can't kill the emulator (#449)
 
 - `c` runs until a breakpoint, a BRK, Ctrl-C, the client disconnecting or the server stopping. Before, it gave up after 100M steps (about 11 s of a raw6502 loop) and replied `S05` as if a breakpoint had been hit.
