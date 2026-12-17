@@ -45,6 +45,9 @@ public:
      */
     std::string executeCommand(const std::string& cmd);
 
+    /** Point the protocol at another CPU, bus and debugger (a CLI machine switch). */
+    void setTarget(ICore* cpu, IBus* bus, DebugContext* dbg) { m_cpu = cpu; m_bus = bus; m_dbg = dbg; }
+
     /**
      * Get protocol version string.
      */

@@ -3,6 +3,9 @@
 #include "libmem/main/ibus.h"
 #include "libdebug/main/debug_context.h"
 #include "libtoolchain/main/idisasm.h"
+#include "cli_interpreter.h"
+
+#include <mutex>
 
 #include <iostream>
 #include <sstream>
@@ -18,8 +21,11 @@
 #include <fcntl.h>
 #include <poll.h>
 
-SerialMonitorServer::SerialMonitorServer(ICore* cpu, IBus* bus, DebugContext* dbg)
-    : m_cpu(cpu), m_bus(bus), m_dbg(dbg) {
+SerialMonitorServer::SerialMonitorServer(CliContext& ctx) : m_ctx(ctx) {
+    std::lock_guard<std::recursive_mutex> lock(m_ctx.machineLock);
+    m_cpu = m_ctx.cpu;
+    m_bus = m_ctx.bus;
+    m_dbg = m_ctx.dbg;
 }
 
 SerialMonitorServer::~SerialMonitorServer() {
@@ -28,7 +34,10 @@ SerialMonitorServer::~SerialMonitorServer() {
 
 bool SerialMonitorServer::start(uint16_t port) {
     if (m_running) return false;
-    if (!m_cpu || !m_bus) return false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(m_ctx.machineLock);
+        if (!m_ctx.cpu || !m_ctx.bus) return false;
+    }
 
     m_port = port;
     m_listenSocket = socket(AF_INET, SOCK_STREAM, 0);
@@ -148,8 +157,16 @@ void SerialMonitorServer::handleClient(int clientSocket) {
             char c = readBuf[i];
             if (c == '\n' || c == '\r') {
                 if (!buffer.empty()) {
-                    // Execute command
-                    std::string response = executeCommand(buffer);
+                    // Execute command on the CLI's current machine; a
+                    // `create` or `cpu` switch waits for it
+                    std::string response;
+                    {
+                        std::lock_guard<std::recursive_mutex> lock(m_ctx.machineLock);
+                        m_cpu = m_ctx.cpu;
+                        m_bus = m_ctx.bus;
+                        m_dbg = m_ctx.dbg;
+                        response = executeCommand(buffer);
+                    }
                     response += "\n";
                     send(clientSocket, response.c_str(), response.length(), 0);
                     buffer.clear();

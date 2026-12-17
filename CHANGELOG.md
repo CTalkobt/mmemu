@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### CLI: the serial and VICE monitor servers follow machine switches (#459)
+
+- `--serial-monitor-port` and `--vice-monitor-port` copied the CPU, bus and debugger pointers once, at startup, and kept using them after a `create` or `cpu` freed them, as the GDB server did before #453. Each command now takes `CliContext::machineLock` and serves the CLI's current machine; a switch waits for the command in progress. New `make test-monitor` (part of `make test`).
+
 ### MEGA65: the VIC-II bank from CIA2 `$DD00` (#457)
 
 - CIA2 port A bits 1-0 now select the VIC-IV's 16 KB VIC-II bank, as on the C64; a line set as an input reads 1 (iomapper.vhdl `dd00_bits`). A bank change counts as a legacy register write (viciv.vhdl `last_dd00_bits`): with hot registers (`$D05D` bit 7) the screen and character pointers' bits 15-14 take the new bank at once. Before, the MEGA65 never wired the callback and the VIC always showed bank 0.

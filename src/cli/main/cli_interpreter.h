@@ -28,7 +28,7 @@ struct CliContext {
     std::string startSpeed;         // applied to each created machine ("real", "max", MHz; "" = leave as created)
     /**
      * Held while `create` or `cpu` replaces the machine, CPU, bus or debugger,
-     * and by the GDB server while it serves a request, so it never uses a
+     * and by the GDB, serial and VICE monitor servers while they serve a request, so it never uses a
      * machine being deleted (#453). Recursive: commands nest (scripts).
      */
     std::recursive_mutex machineLock;

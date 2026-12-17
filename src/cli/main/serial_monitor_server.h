@@ -8,6 +8,7 @@
 class ICore;
 class IBus;
 class DebugContext;
+struct CliContext;
 
 /**
  * Serial Monitor Server - MEGA65 Compatible
@@ -24,7 +25,12 @@ class DebugContext;
  */
 class SerialMonitorServer {
 public:
-    SerialMonitorServer(ICore* cpu, IBus* bus, DebugContext* dbg);
+    /**
+     * Serves the CLI's current machine: each command takes ctx.machineLock and
+     * re-reads ctx.cpu/bus/dbg, so a `create` or `cpu` switch is followed
+     * instead of leaving freed pointers behind.
+     */
+    explicit SerialMonitorServer(CliContext& ctx);
     ~SerialMonitorServer();
 
     /**
@@ -52,9 +58,11 @@ public:
     uint16_t getPort() const { return m_port; }
 
 private:
-    ICore* m_cpu;
-    IBus* m_bus;
-    DebugContext* m_dbg;
+    CliContext& m_ctx;
+    // The CLI's machine, re-read under machineLock for each command
+    ICore* m_cpu = nullptr;
+    IBus* m_bus = nullptr;
+    DebugContext* m_dbg = nullptr;
 
     uint16_t m_port = 0;
     std::atomic<bool> m_running{false};

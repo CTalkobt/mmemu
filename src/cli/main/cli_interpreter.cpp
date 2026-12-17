@@ -298,7 +298,7 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
                     delete md;
                     return;
                 }
-                MachineSwitchLock switchLock(m_ctx);   // the GDB server waits (#453)
+                MachineSwitchLock switchLock(m_ctx);   // the GDB and monitor servers wait (#453)
                 if (m_ctx.machine) {
                     for (auto& slot : m_ctx.machine->cpus) if (slot.cpu) slot.cpu->setObserver(nullptr);
                     if (m_ctx.cpu) m_ctx.cpu->setObserver(nullptr);
@@ -1848,7 +1848,7 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
         for (size_t i = 0; i < cpus.size(); ++i)
             if (cpus[i].slotName == which || std::to_string(i) == which) pick = (int)i;
         if (pick < 0) { m_output("No CPU '" + which + "'.\n"); return; }
-        MachineSwitchLock switchLock(m_ctx);   // the GDB server waits (#453)
+        MachineSwitchLock switchLock(m_ctx);   // the GDB and monitor servers wait (#453)
         m_ctx.cpu = cpus[(size_t)pick].cpu;
         m_ctx.bus = m_ctx.cpu->getDataBus() ? m_ctx.cpu->getDataBus() : m_ctx.machine->buses[0].bus;
         if (m_ctx.disasm) { delete m_ctx.disasm; m_ctx.disasm = nullptr; }

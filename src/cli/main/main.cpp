@@ -195,7 +195,7 @@ int main(int argc, char *argv[]) {
     // Start Serial Monitor server if requested
     std::unique_ptr<SerialMonitorServer> serialMonitorServer;
     if (serialMonitorPort > 0 && ctx.cpu && ctx.bus) {
-        serialMonitorServer = std::make_unique<SerialMonitorServer>(ctx.cpu, ctx.bus, ctx.dbg);
+        serialMonitorServer = std::make_unique<SerialMonitorServer>(ctx);
         if (serialMonitorServer->start(serialMonitorPort)) {
             std::cout << "Serial Monitor server listening on port " << serialMonitorPort << "\n";
         } else {
@@ -209,7 +209,7 @@ int main(int argc, char *argv[]) {
     // Start VICE Monitor server if requested
     std::unique_ptr<ViceMonitorServer> viceMonitorServer;
     if (viceMonitorPort > 0 && ctx.cpu && ctx.bus) {
-        viceMonitorServer = std::make_unique<ViceMonitorServer>(ctx.cpu, ctx.bus, ctx.dbg);
+        viceMonitorServer = std::make_unique<ViceMonitorServer>(ctx);
         if (viceMonitorServer->start(viceMonitorPort)) {
             std::cout << "VICE Monitor server listening on port " << viceMonitorPort << " (VICE protocol compatible)\n";
         } else {
