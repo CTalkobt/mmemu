@@ -168,7 +168,10 @@ which on the MEGA65 is the 28-bit memory, whatever the CPU's MAP shows.
 CIAs, DMA and timers keep time with the CPU). `s` runs one instruction: a
 breakpoint at the PC doesn't stop it, and scheduler ticks in which only the
 devices run (a DMA byte, a badline) don't count. `c` also runs the instruction
-at the PC first, then stops at the next breakpoint, BRK or Ctrl-C.
+at the PC first, then stops at the next breakpoint, BRK or Ctrl-C. It has no
+step limit, and it keeps the speed the machine runs at, as the CLI's `run`
+does: real time (or the MEGA65's 1, 2, 3.5 or 40.5 MHz) unless `--speed max`
+or `speed max` (#449, #451).
 
 ### Registers
 
