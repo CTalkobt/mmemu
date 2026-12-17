@@ -30,7 +30,6 @@ public:
     /** Marks an m/M/Z0/z0 address as physical (qSupported: mmemu-physical+). */
     static constexpr uint32_t PHYS_FLAG = 0x80000000u;
     /** Most scheduler ticks one `s` runs while waiting for an instruction to retire. */
-    static constexpr int MAX_STEP_TICKS = 10000000;
 
     /**
      * Serves the CLI's current machine: each request takes ctx.machineLock and

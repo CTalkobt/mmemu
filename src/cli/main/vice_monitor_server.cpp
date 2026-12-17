@@ -22,6 +22,7 @@
 ViceMonitorServer::ViceMonitorServer(CliContext& ctx) : m_ctx(ctx) {
     std::lock_guard<std::recursive_mutex> lock(m_ctx.machineLock);
     m_protocol = std::make_unique<ViceMonitorProtocol>(m_ctx.cpu, m_ctx.bus, m_ctx.dbg);
+    m_protocol->setTarget(m_ctx.cpu, m_ctx.bus, m_ctx.dbg, m_ctx.machine);
 }
 
 ViceMonitorServer::~ViceMonitorServer() {
@@ -149,7 +150,7 @@ void ViceMonitorServer::handleClient(int clientSocket) {
                     std::string response;
                     {
                         std::lock_guard<std::recursive_mutex> lock(m_ctx.machineLock);
-                        m_protocol->setTarget(m_ctx.cpu, m_ctx.bus, m_ctx.dbg);
+                        m_protocol->setTarget(m_ctx.cpu, m_ctx.bus, m_ctx.dbg, m_ctx.machine);
                         response = m_protocol->executeCommand(buffer);
                     }
 

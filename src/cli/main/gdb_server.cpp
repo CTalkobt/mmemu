@@ -1,4 +1,5 @@
 #include "gdb_server.h"
+#include "machine_step.h"
 #include "cli_interpreter.h"
 #include "libcore/main/icore.h"
 #include "libcore/main/machine_desc.h"
@@ -334,10 +335,7 @@ std::string GdbServer::handleWriteMem(const std::string& params) {
 }
 
 void GdbServer::stepOnce() {
-    // Through the scheduler, so the machine's other chips keep time with the
-    // CPU under GDB as they do in a normal run (#439).
-    if (m_machine && m_machine->schedulerStep) m_machine->schedulerStep(*m_machine);
-    else m_cpu->step();
+    machine_step::tick(m_machine, m_cpu);
 }
 
 std::string GdbServer::handleStep() {
@@ -346,25 +344,7 @@ std::string GdbServer::handleStep() {
 }
 
 void GdbServer::stepInstruction() {
-    // One instruction, as GDB clients expect (#444). Leaving the pause skips a
-    // breakpoint at PC for this instruction, as `c` does (#438). A scheduler
-    // tick can run only the devices (a DMA byte, a badline), so tick until the
-    // CPU has run: its cycles or PC moved.
-    if (m_dbg) m_dbg->resume();
-    const uint32_t pc0 = m_cpu->pc();
-    const uint64_t cycles0 = m_cpu->cycles();
-    bool resumed = false;
-    for (int i = 0; i < MAX_STEP_TICKS && !m_stopRequested; ++i) {
-        stepOnce();
-        if (m_cpu->cycles() != cycles0 || m_cpu->pc() != pc0) break;
-        if (m_dbg && m_dbg->isPaused()) {
-            // A breakpoint at PC set since the stop: it pauses once, then the
-            // resume skips it for the instruction
-            if (resumed) break;
-            m_dbg->resume();
-            resumed = true;
-        }
-    }
+    machine_step::instruction(m_machine, m_cpu, m_dbg, &m_stopRequested);
 }
 
 std::string GdbServer::handleContinue(int fd) {

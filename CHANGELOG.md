@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### CLI: the serial and VICE monitors step the whole machine (#465)
+
+- The serial monitor's `N` and the VICE monitor's `step`/`next` ran only the CPU (`ICore::step()`), so the VIC, CIAs, SIDs and DMA stood still: a C64's raster never moved. They now step one instruction at a time through the machine's scheduler, with the same code as the GDB server (`machine_step.h`, after #439/#444). The serial monitor's `Z` history prints its cycle counts in decimal (some came out in hex).
+
 ### MEGA65: VIC-IV sprites in the `$DD00` bank; `IVideoInspect` reports the screen (#461)
 
 - The VIC-IV's sprite pointer address `$D06C-$D06E` now works as in viciv.vhdl. It resets to `$0013F8`, and the legacy registers (hot registers) set it to the bank, the `$D018` screen bits and `$3F8` (bit 10 set in H640 or V400), which also clears 16-bit pointers. Each 8-bit pointer is read from `(address & ~7) + n`, and its data address takes bits 15-14 from that address: bank 1 with pointer `$40` reads `$5000`, not `$1000`. 16-bit pointers give LSB × 64 | MSB bits 5-0 << 14. Before, `$D06C-$D06E` = 0 meant "screen + `$3F8`", and no data address included the bank.

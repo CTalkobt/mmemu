@@ -8,6 +8,7 @@
 class ICore;
 class IBus;
 class DebugContext;
+struct MachineDescriptor;
 struct CliContext;
 
 /**
@@ -63,6 +64,7 @@ private:
     ICore* m_cpu = nullptr;
     IBus* m_bus = nullptr;
     DebugContext* m_dbg = nullptr;
+    MachineDescriptor* m_machine = nullptr;
 
     uint16_t m_port = 0;
     std::atomic<bool> m_running{false};

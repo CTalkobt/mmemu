@@ -107,6 +107,52 @@ def run_tests():
         proc.wait(timeout=3)
 
 
+def run_step_test(serial_port=SERIAL_PORT + 3, vice_port=VICE_PORT + 3):
+    """Steps go through the machine's scheduler: on a C64 the VIC-II's raster
+    moves with the CPU, and history entries carry the CPU's cycle count."""
+    proc = subprocess.Popen(
+        ['./bin/mmemu-cli', '-m', 'c64', '--speed', 'max',
+         '--serial-monitor-port', str(serial_port), '--vice-monitor-port', str(vice_port)],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+    try:
+        if not wait_for_port(serial_port) or not wait_for_port(vice_port):
+            raise RuntimeError("The monitor servers did not start in time")
+        serial = LineClient(serial_port)
+        vice = LineClient(vice_port)
+        print("--- Monitor servers (stepping) ---")
+
+        def raster():
+            line = serial.command('M D011').split('\n')[0]          # "D011: hh hh ..."
+            b = [int(x, 16) for x in line.split(':')[1].split()[:2]]
+            return ((b[0] & 0x80) << 1) | b[1]
+
+        r0 = raster()
+        assert serial.command('N 2000').startswith('OK PC='), "Serial: N steps"
+        r1 = raster()
+        assert r1 != r0, f"Serial: the raster should move with the CPU (stayed at {r0})"
+        assert 'PC = ' in vice.command('step 3000'), "VICE: step answers with the registers"
+        r2 = raster()
+        assert r2 != r1, f"VICE: the raster should move with the CPU (stayed at {r1})"
+        print("  ✓ N and step run the machine OK")
+
+        assert serial.command('T on').startswith('Trace ON')
+        assert serial.command('N 3').startswith('OK PC=')
+        cycles = [int(l.split('Cycles=')[1].split()[0]) for l in serial.command('Z').split('\n') if 'Cycles=' in l]
+        assert len(cycles) >= 3 and cycles[0] > 0 and cycles == sorted(cycles), \
+            f"Serial: history cycles should count up in decimal, got {cycles}"
+        print("  ✓ History cycles OK")
+        serial.close()
+        vice.close()
+    finally:
+        try:
+            proc.stdin.write('quit\n')
+            proc.stdin.flush()
+        except OSError:
+            pass
+        proc.terminate()
+        proc.wait(timeout=3)
+
+
 def run_integration_test(port=SERIAL_PORT + 2):
     """tests/serial_monitor_integration_test.py against a MEGA65's serial monitor."""
     proc = subprocess.Popen(
@@ -135,6 +181,7 @@ def run_integration_test(port=SERIAL_PORT + 2):
 if __name__ == '__main__':
     try:
         run_tests()
+        run_step_test()
         run_integration_test()
     except Exception as e:
         print(f"TEST FAILED: {e}")
