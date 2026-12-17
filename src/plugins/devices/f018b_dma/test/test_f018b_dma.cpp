@@ -690,6 +690,69 @@ TEST_CASE(f018b_inline_dma_option_format_f018b) {
     ASSERT(f.dma.isHaltRequested());
 }
 
+TEST_CASE(f018b_option_0b_forces_12_byte_list_and_chains) {
+    // Option $0B selects the F018B (12-byte) list with $D703 bit 0 clear, and
+    // the chained job keeps it (gs4510.vhdl job_is_f018b; #447)
+    F018bFixture f;
+    const uint32_t list = 0x1000;
+    const uint8_t bytes[] = {
+        0x0B, 0x00,                     // options: F018B format; end
+        0x04, 0x04, 0x00,               // COPY + chain, 4 bytes
+        0x00, 0x20, 0x00,               // from $2000
+        0x00, 0x40, 0x00,               // to $4000
+        0x00, 0x00, 0x00,               // command MSB, modulo (F018B only)
+        0x00,                           // job 2 options: end
+        0x00, 0x02, 0x00,               // COPY, 2 bytes
+        0x00, 0x21, 0x00,               // from $2100
+        0x00, 0x41, 0x00,               // to $4100
+        0x00, 0x00, 0x00,
+    };
+    for (size_t i = 0; i < sizeof(bytes); ++i) f.sparseBus.write8(list + i, bytes[i]);
+    for (int i = 0; i < 4; ++i) f.sparseBus.write8(0x2000 + i, 0xA0 + i);
+    for (int i = 0; i < 2; ++i) f.sparseBus.write8(0x2100 + i, 0xB0 + i);
+
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD703, 0x00));   // F018A by default
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD701, (list >> 8) & 0xFF));
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD702, 0x00));
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD705, list & 0xFF));
+    for (int i = 0; i < 1000 && f.dma.isHaltRequested(); ++i) f.dma.tick(1);
+    ASSERT(!f.dma.isHaltRequested());
+
+    for (int i = 0; i < 4; ++i) ASSERT_EQ(f.sparseBus.read8(0x4000 + i), 0xA0 + i);
+    for (int i = 0; i < 2; ++i) ASSERT_EQ(f.sparseBus.read8(0x4100 + i), 0xB0 + i);
+}
+
+TEST_CASE(f018b_option_0a_forces_11_byte_list) {
+    // Option $0A selects the F018A (11-byte) list with $D703 bit 0 set (#447)
+    F018bFixture f;
+    const uint32_t list = 0x1000;
+    const uint8_t bytes[] = {
+        0x0A, 0x00,                     // options: F018A format; end
+        0x04, 0x03, 0x00,               // COPY + chain, 3 bytes
+        0x00, 0x20, 0x00,               // from $2000
+        0x00, 0x40, 0x00,               // to $4000
+        0x00, 0x00,                     // modulo
+        0x00,                           // job 2 options: end
+        0x00, 0x01, 0x00,               // COPY, 1 byte
+        0x00, 0x21, 0x00,               // from $2100
+        0x00, 0x41, 0x00,               // to $4100
+        0x00, 0x00,
+    };
+    for (size_t i = 0; i < sizeof(bytes); ++i) f.sparseBus.write8(list + i, bytes[i]);
+    for (int i = 0; i < 3; ++i) f.sparseBus.write8(0x2000 + i, 0xC0 + i);
+    f.sparseBus.write8(0x2100, 0xD5);
+
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD703, 0x01));   // F018B by default
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD701, (list >> 8) & 0xFF));
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD702, 0x00));
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD705, list & 0xFF));
+    for (int i = 0; i < 1000 && f.dma.isHaltRequested(); ++i) f.dma.tick(1);
+    ASSERT(!f.dma.isHaltRequested());
+
+    for (int i = 0; i < 3; ++i) ASSERT_EQ(f.sparseBus.read8(0x4000 + i), 0xC0 + i);
+    ASSERT_EQ(f.sparseBus.read8(0x4100), 0xD5);
+}
+
 TEST_CASE(f018b_inline_dma_multiple_options) {
     // Verify parsing multiple enhanced DMA options in sequence
     F018bFixture f;

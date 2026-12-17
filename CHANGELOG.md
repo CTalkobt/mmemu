@@ -7,6 +7,19 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### GDB server: physical memory and breakpoints, stepping, Z/B/SPH, fast exchanges (#442-#446)
+
+- `m`/`M` with address bit 31 set reach physical memory (the MEGA65's 28-bit bus), such as bank 0 RAM under BASIC 65's ROM (#442).
+- `Z0`/`z0` with bit 31 set are physical breakpoints, so ROM mapped at the same CPU address doesn't fire them (#443).
+- `s` runs one instruction even at a breakpoint, and keeps ticking the machine until the CPU has run. `c` also starts with that instruction (#444).
+- `TCP_NODELAY` and `TCP_QUICKACK` on the connection, and `QStartNoAckMode`: an exchange takes well under a millisecond, not 40 ms (#445).
+- The 45GS02's `g` packet adds Z, B and SPH after P, with a target description. Writing the 8-bit SP keeps its high byte (#446).
+- `qSupported` advertises `mmemu-physical+` and `QStartNoAckMode+`.
+
+### F018B DMA: options $0A/$0B choose the list format (#447)
+
+- Enhanced option `$0B` now selects the 12-byte F018B list even with `$D703` bit 0 clear, as `$0A` selects the 11-byte F018A list. As in gs4510.vhdl (`job_is_f018b`), each trigger starts from `$D703` and chained jobs keep the format.
+
 ### GDB server: step and continue run the whole machine (#439)
 
 - The GDB remote server steps through the machine's scheduler (`schedulerStep`) when it has one, as the source stepper does, instead of only the CPU. Under GDB the VIC, CIAs, DMA, timers and their interrupts now keep time with the CPU: a loop waiting on `$D012` ends, and raster and timer IRQs fire. `test-gdb` checks a raster wait on the MEGA65 and the C64.

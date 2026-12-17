@@ -138,7 +138,7 @@ Hex:    7b22706322 3a223078 32303030 227d
 
 mmemu now advertises in `qSupported` response:
 ```
-PacketSize=4096;swbreak+;hwbreak-;mmemu-symbols+;mmemu-variables+;mmemu-frame+
+PacketSize=4096;swbreak+;hwbreak-;mmemu-symbols+;mmemu-variables+;mmemu-frame+;mmemu-physical+;QStartNoAckMode+
 ```
 
 This tells the client that mmemu supports:
@@ -146,6 +146,39 @@ This tells the client that mmemu supports:
 - `mmemu-symbols+` - Symbol table queries
 - `mmemu-variables+` - Variable information queries
 - `mmemu-frame+` - Frame information queries
+- `mmemu-physical+` - Physical addresses in `m`, `M`, `Z0` and `z0` (below)
+- `QStartNoAckMode+` - No `+` acks after `QStartNoAckMode`
+
+### Physical addresses (#442, #443)
+
+An address with bit 31 set (`$80000000`) is physical: the machine's first bus,
+which on the MEGA65 is the 28-bit memory, whatever the CPU's MAP shows.
+
+- `m80002001,8` reads bank 0 RAM at `$2001` even while BASIC 65 maps its ROM
+  there; `M80002001,...` writes it. Without the bit, `m`/`M` see the CPU's
+  16-bit view (`m10000` is `m0`).
+- `Z0,80002010,1` stops only when the instruction at the CPU address is
+  fetched from physical `$2010`: ROM mapped at the same CPU address doesn't
+  fire it. The address comes from the MAP registers; ROM switched in by
+  `$D030` or the CPU port is not told apart.
+
+### Stepping (#439, #444)
+
+`s` and `c` step the whole machine through its scheduler (the video chip,
+CIAs, DMA and timers keep time with the CPU). `s` runs one instruction: a
+breakpoint at the PC doesn't stop it, and scheduler ticks in which only the
+devices run (a DMA byte, a badline) don't count. `c` also runs the instruction
+at the PC first, then stops at the next breakpoint, BRK or Ctrl-C.
+
+### Registers
+
+The 6502 family's `g` packet is `A X Y SP PC P` (PC 16-bit, the rest 8-bit).
+The 45GS02 adds `Z B SPH` (the stack pointer's high byte) after `P` and
+describes the layout with `qXfer:features:read:target.xml`; writing the
+8-bit `SP` leaves `SPH` as it is (#446).
+
+The server sets `TCP_NODELAY` and `TCP_QUICKACK` on the connection, so an
+exchange doesn't wait 40 ms for a delayed ACK (#445).
 
 ## Use Cases
 

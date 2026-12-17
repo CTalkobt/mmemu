@@ -159,6 +159,9 @@ void F018bDmaDevice::beginDma(uint32_t listAddr) {
     m_dmaListAddr = listAddr & 0x0FFFFFFF;
     m_wait = WAIT_NONE;
     m_finishAfterWait = false;
+    // Every trigger takes the list format from $D703 (gs4510.vhdl: "use
+    // pre-set F018A/B mode"); options $0A/$0B change it from there
+    m_jobIsF018b = (m_regs[0x03] & 0x01) != 0;
 
     // Reset inherited options for a new DMA trigger
     m_transparency = 0x100; // disabled by default
@@ -192,7 +195,6 @@ bool F018bDmaDevice::fetchAndBeginNextJob() {
     if (!m_bus) return false;
 
     uint32_t addr = m_dmaListAddr;
-    bool f018b_default = (m_regs[0x03] & 0x01) != 0;
 
     DmaJob job = {};
     job.srcSkipRate = 0x0100;
@@ -227,8 +229,8 @@ bool F018bDmaDevice::fetchAndBeginNextJob() {
     job.dstAddr = dst_lo | (dst_mid << 8) | ((dst_bankflags & 0x0F) << 16);
     job.dstFlags = (dst_bankflags >> 4) & 0x0F;
 
-    // Per-job revision: enhanced option $0A/$0B overrides register $D703
-    bool f018b = job.useF018A ? false : f018b_default;
+    // The format from the trigger's $D703, or an option $0A/$0B since (#447)
+    const bool f018b = m_jobIsF018b;
     uint32_t jobSize = f018b ? 12 : 11;
 
     if (f018b) {
@@ -700,8 +702,8 @@ void F018bDmaDevice::parseJobOptions(uint32_t& addr, DmaJob& job) {
             switch (option) {
                 case 0x06: m_transparency |= 0x100; break;   // disable transparency
                 case 0x07: m_transparency &= 0xFF; break;    // enable transparency
-                case 0x0A: job.useF018A = true; break;    // Use F018A revision
-                case 0x0B: job.useF018A = false; break;   // Use F018B revision
+                case 0x0A: m_jobIsF018b = false; break;   // F018A list format (11 bytes)
+                case 0x0B: m_jobIsF018b = true; break;    // F018B list format (12 bytes), whatever $D703 says (#447)
 
                 // Floppy raw flux (gs4510.vhdl): $0D write (with COPY), $0E
                 // read ignoring long gaps, $0F read (with FILL)
