@@ -76,6 +76,8 @@ public:
     uint8_t  peekVideo(uint32_t addr) const override;
     bool     spriteInfo(int n, SpriteInfo& out) const override;
     bool     charsetInfo(CharsetInfo& out) const override;
+    void     setPixelSourceTracking(bool on) override;
+    bool     pixelSource(int x, int y, PixelSource& out) const override;
     uint32_t videoAddr(uint32_t offset) const override {
         return isLocked() ? VIC2::videoAddr(offset) : offset;
     }
@@ -240,7 +242,15 @@ private:
     int  beamFrameX() const;
     /** Paint the border pixels of frame rows y0-y1 from the border writes. */
     void paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint8_t& colour, int y0, int y1,
-                         const Span* win);
+                         const Span* win, PixelFetch* src);
+    /** Pixel sources (#467) of the frame drawn line by line, of the frame
+     *  shown, and of the VIC-II personality's frame. A BITPLANE pixel keeps
+     *  the byte offset in dataAddr, the planes' scan sets (3 bits each from
+     *  plane 0) and the $D07C bank (bits 26-24) in screenAddr and the planes
+     *  on in colorAddr: pixelSource() turns them into addresses. */
+    std::vector<PixelFetch> m_srcLive, m_srcShown, m_v2Src;
+    /** Point m_src at `v` (sized for a frame) while tracking, else at nothing. */
+    void srcTarget(std::vector<PixelFetch>& v);
     std::vector<uint32_t> m_v2Frame;   // the VIC-II personality's FRAME_W frame
 
     // While something shows the frames (renderFrame was called in the last

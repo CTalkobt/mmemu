@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <vector>
 
 #include "libdevices/main/io_handler.h"
@@ -194,6 +195,8 @@ public:
     int      spriteCount() const override { return 8; }
     bool     spriteInfo(int n, SpriteInfo& out) const override;
     bool     charsetInfo(CharsetInfo& out) const override;
+    void     setPixelSourceTracking(bool on) override;
+    bool     pixelSource(int x, int y, PixelSource& out) const override;
     /** Address the chip fetches for an internal (bank-relative) offset. */
     virtual uint32_t videoAddr(uint32_t offset) const { return (m_bankBase + (offset & 0x3FFF)) & 0xFFFF; }
 
@@ -273,6 +276,19 @@ protected:
     static constexpr int SPRITE_Y_ORIGIN = 50;
 
     std::vector<uint8_t> m_fgMask;  ///< filled by renderBackground for sprite priority
+
+    // What drew each pixel (#467), recorded only while tracking is on
+    bool m_srcTracking = false;
+    /** Where the frame being drawn records its pixels' sources (stride
+     *  m_srcStride), or null: renderFrame points it at m_srcFrame; the
+     *  VIC-IV at its own frame's. */
+    PixelFetch* m_src = nullptr;
+    int m_srcStride = FRAME_W;
+    std::vector<PixelFetch> m_srcFrame;     ///< the VIC-II's last frame
+    std::vector<PixelFetch> m_sprSrc;       ///< renderSprites' scratch: the winning sprite's pixel
+    void noteSrc(int x, int y, const PixelFetch& f) { if (m_src) m_src[(size_t)y * m_srcStride + x] = f; }
+    void noteSrcFill(size_t from, size_t to, const PixelFetch& f) { if (m_src) std::fill(m_src + from, m_src + to, f); }
+    static PixelFetch srcColour(PixelFetch::Kind k, uint8_t colour) { PixelFetch f; f.kind = k; f.color = colour; return f; }
     /** Frame rows the renderers draw, [m_clipY0, m_clipY1): a frame drawn in
      *  bands of lines (the VIC-IV's line-by-line registers). */
     int m_clipY0 = 0, m_clipY1 = FRAME_H;
