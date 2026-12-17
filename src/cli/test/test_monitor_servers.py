@@ -107,9 +107,35 @@ def run_tests():
         proc.wait(timeout=3)
 
 
+def run_integration_test(port=SERIAL_PORT + 2):
+    """tests/serial_monitor_integration_test.py against a MEGA65's serial monitor."""
+    proc = subprocess.Popen(
+        ['./bin/mmemu-cli', '-m', 'mega65', '--speed', 'max', '--serial-monitor-port', str(port)],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+    try:
+        if not wait_for_port(port):
+            raise RuntimeError("The serial monitor server did not start in time")
+        print("--- Serial monitor protocol (tests/serial_monitor_integration_test.py) ---")
+        result = subprocess.run([sys.executable, 'tests/serial_monitor_integration_test.py', '--port', str(port)],
+                                capture_output=True, text=True, timeout=60)
+        if result.returncode != 0:
+            print(result.stdout)
+            raise RuntimeError("serial_monitor_integration_test.py failed")
+        print("  ✓ All protocol checks OK")
+    finally:
+        try:
+            proc.stdin.write('quit\n')
+            proc.stdin.flush()
+        except OSError:
+            pass
+        proc.terminate()
+        proc.wait(timeout=3)
+
+
 if __name__ == '__main__':
     try:
         run_tests()
+        run_integration_test()
     except Exception as e:
         print(f"TEST FAILED: {e}")
         sys.exit(1)
