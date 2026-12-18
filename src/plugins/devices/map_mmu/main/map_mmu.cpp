@@ -149,6 +149,18 @@ void MapMmu::write8(uint32_t addr, uint8_t val) {
 
 IBus* MapMmu::getPhysBus() const { return m_physBus; }
 
+uint32_t MapMmu::resolvePhysical(uint32_t vaddr) const {
+    vaddr &= 0xFFFF;
+    // the same order read8() asks: hypervisor overlay, I/O hooks (the bank
+    // controller's ROM among them, which steps aside for a MAP'd block), MAP
+    if (m_hyperRam && vaddr >= m_hyperBase && vaddr < m_hyperBase + m_hyperSize &&
+        m_hyperActive && m_hyperActive())
+        return m_hyperPhys + (vaddr - m_hyperBase);
+    uint32_t phys = 0;
+    if (m_romResolver && m_romResolver(vaddr, &phys)) return phys;
+    return IMapController::resolvePhysical(vaddr);
+}
+
 void MapMmu::setIoHooks(std::function<bool(IBus*, uint32_t, uint8_t*)> readFn,
                         std::function<bool(IBus*, uint32_t, uint8_t)>  writeFn,
                         std::function<bool(IBus*, uint32_t, uint8_t*)> peekFn)
@@ -160,8 +172,10 @@ void MapMmu::setIoHooks(std::function<bool(IBus*, uint32_t, uint8_t*)> readFn,
 }
 
 void MapMmu::setHypervisorOverlay(std::function<bool()> isActive,
-                                   uint8_t* ram, uint16_t base, uint32_t size) {
+                                   uint8_t* ram, uint16_t base, uint32_t size,
+                                   uint32_t physBase) {
     m_hyperActive = std::move(isActive);
+    m_hyperPhys = physBase;
     m_hyperRam  = ram;
     m_hyperBase = base;
     m_hyperSize = size;

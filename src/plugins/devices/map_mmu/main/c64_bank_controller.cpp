@@ -100,9 +100,17 @@ bool C64BankController::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
         return true;
     }
 
+    if (const uint8_t* rom = romAt(addr)) {
+        *val = *rom;
+        return true;
+    }
+    return false;
+}
+
+const uint8_t* C64BankController::romAt(uint32_t addr) const {
     // In hypervisor mode, ROM banking is disabled except for block 7 ($E000-$FFFF)
     // which KERNAL uses via the trampoline to fetch boot vectors.
-    if (inHypervisor() && addr < 0xE000) return false;
+    if (inHypervisor() && addr < 0xE000) return nullptr;
 
     // C65 ROM banking via $D030 (VIC-III) and C64 $01 port.
     // MAP block mapping overrides both — if block is MAP'd, ROM is not visible.
@@ -120,7 +128,7 @@ bool C64BankController::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
         if (d030val & 0x08) {
             uint32_t off = addr - 0x8000;
             if (m_fullRom && off + 0x8000 < m_fullRomSize)
-                { *val = m_fullRom[off + 0x8000]; return true; }
+                { return &m_fullRom[off + 0x8000]; }
         }
     }
 
@@ -129,9 +137,9 @@ bool C64BankController::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
         if ((d030val & 0x10) || (hiram() && loram())) {
             uint32_t off = addr - 0xA000;
             if (m_fullRom && off + 0xA000 < m_fullRomSize)
-                { *val = m_fullRom[off + 0xA000]; return true; }
+                { return &m_fullRom[off + 0xA000]; }
             if (m_basicRom && off < m_basicSize)
-                { *val = m_basicRom[off]; return true; }
+                { return &m_basicRom[off]; }
         }
     }
 
@@ -140,7 +148,7 @@ bool C64BankController::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
         if (d030val & 0x20) {
             uint32_t off = addr - 0xC000;
             if (m_fullRom && off + 0xC000 < m_fullRomSize)
-                { *val = m_fullRom[off + 0xC000]; return true; }
+                { return &m_fullRom[off + 0xC000]; }
         }
     }
 
@@ -148,8 +156,7 @@ bool C64BankController::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
     if (addr >= 0xD000 && addr <= 0xDFFF) {
         if (hiram() && !charen() && m_charRom && !isBlockMapped(6)) {
             uint32_t off = (addr - 0xD000) & (m_charSize - 1);
-            *val = m_charRom[off];
-            return true;
+            return &m_charRom[off];
         }
     }
 
@@ -160,14 +167,22 @@ bool C64BankController::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
             // $E000 (phys $2E000), per gs4510.vhdl. The C65 KERNAL at $3E000 is
             // only reachable via MAP.
             if (m_fullRom && addr < m_fullRomSize)
-                { *val = m_fullRom[addr]; return true; }
+                { return &m_fullRom[addr]; }
             uint32_t off = addr - 0xE000;
             if (m_kernalRom && off < m_kernalSize)
-                { *val = m_kernalRom[off]; return true; }
+                { return &m_kernalRom[off]; }
         }
     }
 
-    return false;
+    return nullptr;
+}
+
+bool C64BankController::romPhysical(uint32_t addr, uint32_t* phys) const {
+    if (!m_romPhysKnown || !m_fullRom) return false;
+    const uint8_t* rom = romAt(addr & 0xFFFF);
+    if (!rom || rom < m_fullRom || rom >= m_fullRom + m_fullRomSize) return false;
+    *phys = m_romPhys + (uint32_t)(rom - m_fullRom);
+    return true;
 }
 
 bool C64BankController::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {

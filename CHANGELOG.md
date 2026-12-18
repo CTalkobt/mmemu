@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### GDB: MEGA65 physical breakpoints see ROM banked in by `$01` and `$D030` (#443 follow-up)
+
+- A physical breakpoint (`Z0` with bit 31 set) compares the address the instruction is fetched from, which used to come from the MAP registers alone. It now also follows the ROM that the CPU port (`$01`) and `$D030` bank in, as gs4510.vhdl resolves reads: the KERNAL at `$2E000`, BASIC at `$2A000` and the character ROM at `$2D000`; `$D030` puts `$28000`, `$2A000`, `$2C000` and `$2E000` at `$8000`-`$FFFF`. A MAP'd block still wins. While the hypervisor runs, `$8000`-`$BFFF` is its memory at `$FFF8000`. So a breakpoint on the RAM at `$E123` no longer fires while the KERNAL ROM is there, and one on `$2E123` does. The CLI's logical-address memory view and a DMA list read through the CPU's MAP use the same addresses.
+
 ### MEGA65: VIC-IV bitplanes and the character set pointer, from the VHDL
 
 - Bitplanes (bitplanes.vhdl): the pixel starts as the border colour and planes 0-7 are applied in order. A 16-colour plane (`$D071` bit n, one per plane, not per pair) sets colour bits (n mod 4)+3 to (n mod 4) to its 4-bit pixel unless it is 0, and a later plane overrides an earlier one. Plane 2 is the foreground for sprite priority: a `$D01B` sprite now goes behind it. Before, `$D071` paired planes into 2-bit layers, and bitplanes were never foreground.

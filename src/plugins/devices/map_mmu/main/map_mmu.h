@@ -94,9 +94,25 @@ public:
      * @param ram       Writable copy of hypervisor ROM (CPU may modify it)
      * @param base      Virtual address base (typically 0x8000)
      * @param size      Size in bytes (typically 16384)
+     * @param physBase  Its physical address (typically $FFF8000)
      */
     void setHypervisorOverlay(std::function<bool()> isActive,
-                              uint8_t* ram, uint16_t base, uint32_t size);
+                              uint8_t* ram, uint16_t base, uint32_t size,
+                              uint32_t physBase = 0x0FFF8000);
+
+    /**
+     * The physical address a ROM read of a CPU address comes from, as the
+     * machine's banking ($01, $D030) selects it: true and `*phys` set, or
+     * false when RAM or I/O answers. Used by resolvePhysical() only.
+     */
+    void setRomResolver(std::function<bool(uint32_t, uint32_t*)> fn) { m_romResolver = std::move(fn); }
+
+    /**
+     * The physical address an instruction fetch from `vaddr` reads: the
+     * hypervisor's memory while it runs, the MAP'd block, ROM banked in by
+     * $01 or $D030, else the address itself. For physical breakpoints (#443).
+     */
+    uint32_t resolvePhysical(uint32_t vaddr) const override;
 
     /**
      * Enable/disable detailed MAP translation logging for debugging.
@@ -147,6 +163,8 @@ private:
     uint8_t*  m_hyperRam  = nullptr;
     uint16_t  m_hyperBase = 0;
     uint32_t  m_hyperSize = 0;
+    uint32_t  m_hyperPhys = 0;
+    std::function<bool(uint32_t, uint32_t*)> m_romResolver;
 
     // Debug logging control
     bool m_logTranslations = false;

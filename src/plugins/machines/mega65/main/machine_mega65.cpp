@@ -295,6 +295,9 @@ MachineDescriptor* Mega65MachineFactory::create() {
     //   CPU $E000-$FFFF (KERNAL) = phys $02E000
     uint8_t* romRam = ram + 0x020000;
     bankCtrl->setFullRom(romRam, 128 * 1024);
+    bankCtrl->setRomPhysBase(0x020000);
+    // physical breakpoints see the ROM the banking selects (#443)
+    mmu->setRomResolver([bankCtrl](uint32_t a, uint32_t* p) { return bankCtrl->romPhysical(a, p); });
     bankCtrl->setBasicRom (romRam + 0xA000, 8192);
     bankCtrl->setCharRom  (romRam + 0xD000, 4096);
 
