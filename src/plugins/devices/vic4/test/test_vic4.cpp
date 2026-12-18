@@ -1976,16 +1976,43 @@ TEST_CASE(vic4_gotox_overdraws_and_transparency) {
 
 TEST_CASE(vic4_gotox_line_ends_at_the_last_pixel_painted) {
     Chr16 t;
+    t.f.vic.ioWrite(nullptr, 0xD05E, 7);             // CHRCOUNT: cells 0-6
     t.glyph(1, 0, 0xFF);
     for (int i = 0; i < 4; ++i) t.cell(i, 0x01, 0, 0, 5);   // 0-31
     t.cell(4, 0x00, 0, 0x10, 0);                     // GOTOX 0
     t.cell(5, 0x01, 0, 0, 7);                        // 0-7 again
-    t.cell(6, 0xFF, 0xFF, 0, 0);                     // end of line
+    t.cell(6, 0x40, 0x01, 0x10, 0);                  // GOTOX 320, the last cell: paints nothing
     t.render();
     ASSERT_EQ(t.at(0), t.pal(7));
     ASSERT_EQ(t.at(7), t.pal(7));
     ASSERT_EQ(t.at(8), t.pal(6));                    // beyond the last write: the screen colour
     ASSERT_EQ(t.at(20), t.pal(6));
+}
+
+// $FFFF is a glyph, not an end of line (viciv.vhdl): the cells after a closing
+// GOTOX paint off the right edge, so the line runs to the edge (#467)
+TEST_CASE(vic4_ffff_is_no_end_of_line) {
+    Chr16 t;
+    t.glyph(1, 0, 0xFF);
+    t.glyph(0x1FFF, 0, 0xFF);
+    for (int i = 0; i < 4; ++i) t.cell(i, 0x01, 0, 0, 5);   // 0-31
+    t.cell(4, 0x00, 0, 0x90, 0);                     // GOTOX 0, transparent
+    t.cell(5, 0x01, 0, 0, 7);                        // 0-7 again
+    t.cell(6, 0x40, 0x01, 0x10, 0);                  // GOTOX 320
+    t.cell(7, 0xFF, 0xFF, 0, 0);                     // $FFFF, then blanks to CHRCOUNT
+    t.render();
+    ASSERT_EQ(t.at(7), t.pal(7));
+    ASSERT_EQ(t.at(8), t.pal(5));                    // the first layer shows
+    ASSERT_EQ(t.at(31), t.pal(5));
+
+    // In the row: glyph $1FFF trimmed by 7, one pixel wide
+    t.cell(6, 0xFF, 0xFF, 0, 2);
+    t.cell(7, 0x01, 0, 0, 3);
+    t.render();
+    ASSERT_EQ(t.at(8), t.pal(2));
+    ASSERT_EQ(t.at(9), t.pal(3));
+    ASSERT_EQ(t.at(16), t.pal(3));
+    ASSERT_EQ(t.at(17), t.pal(5));
 }
 
 TEST_CASE(vic4_gotox_rowmask) {

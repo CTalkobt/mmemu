@@ -4,8 +4,8 @@
  * Rows: 0 arrows in 16 colours; 1 horizontal / vertical / both flips and
  * trims; 2 reverse, bold, underline, bold + reverse (ATTR); 3-5 balls over
  * a checker layer (transparent GOTOX, Y offset 0-2); 6 a row mask; 7 NCM
- * and NCM flipped; 8 a GOTOX back to 0 then $FFFF (the line ends at the
- * last pixel painted). Colours 0-15 only, so palettes don't differ.
+ * and NCM flipped; 8 a GOTOX back to 0, then $FFFF and blank cells, which
+ * paint over the rest ($FFFF is an ordinary cell). Colours 0-15 only, so palettes don't differ.
  *
  * Build with cc45 (../m65compiler):
  *   bin/cc45 -O2 -c mega65_rrb_screen.c -o s.o45
@@ -122,7 +122,7 @@ int main(void) {
     for (i = 10; i < 20; ++i) cell(i, 0x2C2, 0, 0x48, 0x00);
     gotox(20, 320, 0, 0, 0);
     row(7);
-    /* Row 8: the line ends at the last pixel painted */
+    /* Row 8: $FFFF and the blank cells after it paint over cells 1-3 */
     blank();
     for (i = 0; i < 4; ++i) cell(i, 2, 0, 0, 7);
     gotox(4, 0, 0, 0, 0);

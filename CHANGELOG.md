@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: `$FFFF` is no end of line in a CHR16 row (#467 follow-up)
+
+- mmsim stopped a CHR16 row at a `$FFFF` cell. viciv.vhdl has no such marker (its case for `$FFFF` is `null`): the cell paints as glyph `$1FFF` trimmed to 1 pixel, and the row runs on to CHRCOUNT. With the old stop, a row of layer, GOTOX back, overlay, GOTOX to the right edge, then `$FFFF` showed only the overlay, since a GOTOX paints nothing and the line ends at the last pixel painted. Now the cells after the closing GOTOX paint past the edge and the first layer shows, as in xemu. Reported by the MEGA65 IDE.
+
 ### CLI: `-i` and `-t` wait for READY, as the GUI does (#455)
 
 - On a Commodore machine, `-i game.prg` first runs the boot to READY, then puts the PRG in as LOAD does, setting BASIC's end-of-program pointers. Before, it was loaded at once and the boot cleared it. `--run` then types `RUN` for a BASIC program and runs the machine. `-t` text is typed once BASIC is at READY.
@@ -20,7 +24,7 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ### MEGA65: VIC-IV text modes through the raster rewrite buffer (#467, part 2)
 
-- The VIC-IV's text and bitmap modes are drawn as viciv.vhdl draws them: each raster line the character generator paints the row's cells, one after another, into a 1024-pixel raster buffer, which the display reads from TEXTXPOS at CHRXSCL (`$D05A`, now reset to 120). New: GOTOX and its flags (transparent, behind sprites, row mask, the full-colour Y offset), the right-hand trim, horizontal and vertical flips, alpha glyphs (blended with `$D054` bit 7), the VIC-III attributes (blink, reverse, bold, underline, the alternate palette, `$D053` bit 4 BOLDISALT), the `$FFFF` end of line, `$D07C` bit 3 (no buffer wrap), 10-bit CHRCOUNT, and the VIC-II multicolour, ECM and bitmap modes unlocked (before, they were drawn as plain text). The line ends at the last pixel painted, as on the hardware.
+- The VIC-IV's text and bitmap modes are drawn as viciv.vhdl draws them: each raster line the character generator paints the row's cells, one after another, into a 1024-pixel raster buffer, which the display reads from TEXTXPOS at CHRXSCL (`$D05A`, now reset to 120). New: GOTOX and its flags (transparent, behind sprites, row mask, the full-colour Y offset), the right-hand trim, horizontal and vertical flips, alpha glyphs (blended with `$D054` bit 7), the VIC-III attributes (blink, reverse, bold, underline, the alternate palette, `$D053` bit 4 BOLDISALT), `$D07C` bit 3 (no buffer wrap), 10-bit CHRCOUNT, and the VIC-II multicolour, ECM and bitmap modes unlocked (before, they were drawn as plain text). The line ends at the last pixel painted, as on the hardware.
 - Fixed against the VHDL: CHR16 glyph numbers are 13 bits (were 12); colour RAM is two bytes a cell with CHR16 (flags, then the colour) and its rows are LINESTEP apart; reverse is colour byte 1 bit 5 (it was taken from the trim bits); full-colour glyphs come from glyph × 64 (not the character set pointer + glyph × 64); a nibble-colour cell's left pixel is the low nibble.
 - Palette banks (`$D070`): bits 5-4 select the text, bitmap, bitplane and border bank, 3-2 the sprites', 1-0 the alternate palette (mmsim had them in other bits), and colours 0-15 come from bank 3 unless `$D030` bit 2 is set.
 - A CHR16 / RRB test screen (layers, flips, trims, attributes, row mask, NCM, the line's end) matches xemu pixel for pixel but for the right border's first column.
