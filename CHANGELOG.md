@@ -7,6 +7,12 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: VIC-IV bitplanes and the character set pointer, from the VHDL
+
+- Bitplanes (bitplanes.vhdl): the pixel starts as the border colour and planes 0-7 are applied in order. A 16-colour plane (`$D071` bit n, one per plane, not per pair) sets colour bits (n mod 4)+3 to (n mod 4) to its 4-bit pixel unless it is 0, and a later plane overrides an earlier one. Plane 2 is the foreground for sprite priority: a `$D01B` sprite now goes behind it. Before, `$D071` paired planes into 2-bit layers, and bitplanes were never foreground.
+- The 16-colour pixel stream follows bitplane.vhdl where it is deterministic: a byte's low nibble, then 0 (transparent) until the next byte. mmsim assumes one byte every two pixels, bytes 8 apart. That timing is a guess, since xemu has no 16-colour bitplanes and no hardware measurement exists.
+- `$D068-$D06A` (CHARPTR) is 0 at power-on, as `character_set_address` in viciv.vhdl (it was `$02D000`). Glyph and bitmap addresses are 20 bits: CHARPTR bits 23-20 are ignored. The MEGA65 boot screen is unchanged.
+
 ### MEGA65: `$FFFF` is no end of line in a CHR16 row (#467 follow-up)
 
 - mmsim stopped a CHR16 row at a `$FFFF` cell. viciv.vhdl has no such marker (its case for `$FFFF` is `null`): the cell paints as glyph `$1FFF` trimmed to 1 pixel, and the row runs on to CHRCOUNT. With the old stop, a row of layer, GOTOX back, overlay, GOTOX to the right edge, then `$FFFF` showed only the overlay, since a GOTOX paints nothing and the line ends at the last pixel painted. Now the cells after the closing GOTOX paint past the edge and the first layer shows, as in xemu. Reported by the MEGA65 IDE.
