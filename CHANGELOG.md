@@ -7,6 +7,13 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: VIC-IV text modes through the raster rewrite buffer (#467, part 2)
+
+- The VIC-IV's text and bitmap modes are drawn as viciv.vhdl draws them: each raster line the character generator paints the row's cells, one after another, into a 1024-pixel raster buffer, which the display reads from TEXTXPOS at CHRXSCL (`$D05A`, now reset to 120). New: GOTOX and its flags (transparent, behind sprites, row mask, the full-colour Y offset), the right-hand trim, horizontal and vertical flips, alpha glyphs (blended with `$D054` bit 7), the VIC-III attributes (blink, reverse, bold, underline, the alternate palette, `$D053` bit 4 BOLDISALT), the `$FFFF` end of line, `$D07C` bit 3 (no buffer wrap), 10-bit CHRCOUNT, and the VIC-II multicolour, ECM and bitmap modes unlocked (before, they were drawn as plain text). The line ends at the last pixel painted, as on the hardware.
+- Fixed against the VHDL: CHR16 glyph numbers are 13 bits (were 12); colour RAM is two bytes a cell with CHR16 (flags, then the colour) and its rows are LINESTEP apart; reverse is colour byte 1 bit 5 (it was taken from the trim bits); full-colour glyphs come from glyph × 64 (not the character set pointer + glyph × 64); a nibble-colour cell's left pixel is the low nibble.
+- Palette banks (`$D070`): bits 5-4 select the text, bitmap, bitplane and border bank, 3-2 the sprites', 1-0 the alternate palette (mmsim had them in other bits), and colours 0-15 come from bank 3 unless `$D030` bit 2 is set.
+- A CHR16 / RRB test screen (layers, flips, trims, attributes, row mask, NCM, the line's end) matches xemu pixel for pixel but for the right border's first column.
+
 ### `IVideoInspect`: what drew each pixel, VIC-II and VIC-IV (#467, part 1)
 
 - `IVideoInspect::pixelSource(x, y, out)` says what drew a pixel of the last frame `renderFrame()` returned: the border, the background, a text cell, a bitmap cell, the bitplanes or sprite n; for a cell its screen and colour RAM addresses, character number and glyph row, for every kind the byte that held the pixel and its bits, and the palette index drawn (each bitplane's byte for bitplanes). Off until `setPixelSourceTracking(true)`, so it costs nothing otherwise. Implemented for the VIC-II and the VIC-IV in every mode it draws (locked, FCM/NCM, text, bitplanes, sprites), including frames drawn line by line with mid-frame register changes. For m65ide's Graphics pane: click a pixel of mmsim's own picture to see where it came from.

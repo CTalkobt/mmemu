@@ -54,6 +54,9 @@ void VIC4::reset() {
     // viciv.vhdl defaults: single_side_border = 80 ($D05C), sprite_first_x = 31 ($D067)
     m_extRegs[0x1C] = 80;
     m_extRegs[0x27] = 31;
+    m_extRegs[0x1A] = 120;      // $D05A CHRXSCL (chargen_x_scale)
+    m_blinkPhase = false;
+    m_blinkFrames = 0;
     m_legacyTouched = false;
     applyVideoStandard();
     legacyGeometry();       // as the registers are: 25 rows, 40 columns
@@ -435,10 +438,12 @@ uint16_t VIC4::getSideBorderWidth() const {
 
 // --- Palette banks ($D070, offset 0x30) ---
 
-uint8_t VIC4::getSprPalBank() const  { return m_extRegs[0x30] & 0x03; }        // Bits 1:0
-uint8_t VIC4::getBtPalBank() const   { return (m_extRegs[0x30] >> 2) & 0x03; } // Bits 3:2 (Bitplane)
-uint8_t VIC4::getAbtPalBank() const  { return (m_extRegs[0x30] >> 4) & 0x03; } // Bits 5:4 (Character)
-uint8_t VIC4::getBackPalBank() const { return (m_extRegs[0x30] >> 6) & 0x03; } // Bits 7:6 (Backdrop/Border)
+// viciv.vhdl: 7-6 MAPEDPAL (the bank $D100-$D3FF edits), 5-4 BTPALSEL (text,
+// bitmap, bitplanes, border), 3-2 SPRPALSEL, 1-0 ABTPALSEL (the alternate)
+uint8_t VIC4::getAltPalBank() const     { return m_extRegs[0x30] & 0x03; }
+uint8_t VIC4::getSprPalBank() const     { return (m_extRegs[0x30] >> 2) & 0x03; }
+uint8_t VIC4::getChargenPalBank() const { return (m_extRegs[0x30] >> 4) & 0x03; }
+uint8_t VIC4::getMapEdPalBank() const   { return (m_extRegs[0x30] >> 6) & 0x03; }
 
 // --- System flags ---
 
@@ -456,308 +461,345 @@ int VIC4::cpuSpeedSelect() const {
 bool VIC4::isPalNtsc() const { return (m_extRegs[0x2F] & 0x80) != 0; } // $D06F bit 7
 
 // ---------------------------------------------------------------------------
-// Full-Colour Mode (FCM) and Nibble-Colour Mode (NCM) rendering
+// Text and bitmap modes (#467), as viciv.vhdl draws them: each raster line
+// the character generator paints the row's characters, one after the
+// other, into a raster buffer of 1024 pixels (FetchNextCharacter ..
+// PaintDispatch and the paint FSM); the display then reads the buffer from
+// TEXTXPOS, CHRXSCL ($D05A) buffer pixels per 120 physical ones (half that
+// without H640).
 //
-// FCM: Each character cell uses 64 bytes (8 rows × 8 pixels × 1 byte).
-//      Each byte is a palette index. $FF = foreground from colour RAM.
-//
-// NCM: Each byte describes 2 pixels (high nibble = left, low nibble = right).
-//      Characters are 16 pixels wide. Lower 4 bits from char data nibble,
-//      upper 4 bits from colour RAM → full 8-bit palette index.
-//      Nibble $F = use full colour RAM colour.
-//      Selected per-character when colour RAM byte has bit 3 set (ncm_flag)
-//      in Super-Extended Attribute Mode (CHR16).
-//
-// Enabled by FCLRLO ($D054 bit 1) for char numbers ≤ $FF
-//      and/or FCLRHI ($D054 bit 2) for char numbers > $FF.
-// CHR16 ($D054 bit 0) enables 16-bit char numbers and per-char NCM flag.
+// Per character (screen byte 0/1, colour byte 0/1 with CHR16):
+//   glyph number: screen 0 | screen 1 bits 4-0 << 8 (13 bits)
+//   width trim: screen 1 bits 7-5 (and colour 0 bit 2 for NCM)
+//   colour 0: bit 7 vertical flip, 6 horizontal flip, 5 alpha, 4 GOTOX,
+//             3 NCM (16 pixels of 4 bits)
+//   colour 1: the colour; with ATTR (not MCM) bit 4 blink, 5 reverse,
+//             6 bold, 7 underline
+// A GOTOX token paints nothing: the next character goes to pixel
+// glyph number bits 9-0, and for the rest of the line colour 0 bit 7 stops
+// background pixels being painted, bit 6 / bit 2 force the characters to
+// the background / unforce the foreground, bit 3 makes colour 1 the row
+// mask (else bold + reverse swaps the palettes), screen 1 bits 7-5 are a
+// full-colour glyph's Y offset, upward unless screen 1 bit 4.
 // ---------------------------------------------------------------------------
 
-void VIC4::renderFCM(uint32_t* buf) {
-    uint8_t btBank    = getBackPalBank(); // Backdrop/Border
-    uint8_t abtBank   = getAbtPalBank();  // Character
+uint32_t VIC4::paletteRgb(uint8_t c, uint8_t bank) const {
+    // viciv.vhdl: colours 0-15 come from bank 3 (the C64 colours) unless
+    // $D030 bit 2 (PALROM) is set
+    if (c < 16 && !(m_regs[REG_D030] & D030_PAL)) bank = 3;
+    return getPaletteRGBA(c, bank);
+}
 
-    uint32_t borderCol = getPaletteRGBA(m_regs[EXTCOL] & 0xFF, btBank);
-    uint32_t bgCol     = getPaletteRGBA(m_regs[BGCOL0] & 0xFF, btBank);
+void VIC4::paintCharLine(int row, int cy) {
+    const uint8_t ctrl54 = d054();
+    const bool chr16  = (ctrl54 & D054_CHR16) != 0;
+    const bool fclrLo = (ctrl54 & D054_FCLRLO) != 0;
+    const bool fclrHi = (ctrl54 & D054_FCLRHI) != 0;
+    const uint8_t d031v = m_regs[REG_D031];
+    const bool h640 = (d031v & D031_H640) != 0;
+    const bool attr = (d031v & D031_ATTR) != 0;
+    const bool text = !(m_regs[SCR1] & SCR1_BMM);
+    const bool ecm  = (m_regs[SCR1] & SCR1_ECM) != 0;
+    const bool mcm  = (m_regs[SCR2] & SCR2_MCM) != 0;
+    const bool boldIsAlt = (m_extRegs[0x13] & 0x10) != 0;      // $D053 bit 4
+    const bool fcolMcm   = (m_extRegs[0x23] & 0x40) != 0;      // $D063 bit 6
+    const bool wrap      = !(m_extRegs[0x3C] & 0x08);          // $D07C bit 3 NORRBWRAP
 
-    // The border, then the background inside it
-    for (int i = pClip0() * V4_FRAME_W; i < pClip1() * V4_FRAME_W; ++i) buf[i] = borderCol;
-    clearFgMaskV4();
-    const Geometry geo = geometry();
-    noteSrcFill((size_t)pClip0() * V4_FRAME_W, (size_t)pClip1() * V4_FRAME_W, srcColour(PixelFetch::BORDER, m_regs[EXTCOL]));
-    for (int y = std::max(geo.y0, pClip0()); y < std::min(geo.y1, pClip1()); ++y) {
-        std::fill(buf + (size_t)y * V4_FRAME_W + geo.x0, buf + (size_t)y * V4_FRAME_W + geo.x1, bgCol);
-        noteSrcFill((size_t)y * V4_FRAME_W + geo.x0, (size_t)y * V4_FRAME_W + geo.x1, srcColour(PixelFetch::BACKGROUND, m_regs[BGCOL0]));
+    const int cols = rowChars();
+    const uint32_t bpc = chr16 ? 2 : 1;
+    uint32_t lineStep = getLineStep();
+    if (lineStep == 0) lineStep = (uint32_t)cols * bpc;
+    const uint32_t rowOff = (uint32_t)row * lineStep;          // first_card_of_row
+    const uint32_t scr = screenBase() + rowOff;
+    const uint32_t colBase = (uint32_t)getColBase() + rowOff;
+    const uint32_t charBase = charBitmapBase();
+    const uint32_t bitmapBase = charBase & (h640 ? ~0x3FFFu : ~0x1FFFu);
+    const uint8_t screenCol = m_regs[BGCOL0];
+    const uint8_t mc1Col = m_regs[BGCOL1], mc2Col = m_regs[BGCOL2], mc3Col = m_regs[BGCOL3];
+
+    // The line starts with nothing painted: the screen colour (the
+    // hardware shows what an earlier line left in pixels nothing paints)
+    for (auto& p : m_rrb) p = RrbPixel{screenCol, screenCol, 0xFF, false, false};
+    if (m_src) {
+        m_rrbSrc.resize(RRB_SIZE);
+        std::fill(m_rrbSrc.begin(), m_rrbSrc.end(), srcColour(PixelFetch::BACKGROUND, screenCol));
     }
-    auto inWin = [&](int x, int y) { return x >= geo.x0 && x < geo.x1 && y >= geo.y0 && y < geo.y1; };
+    int wr = RRB_SIZE - 1;          // raster_buffer_write_address: wraps to 0 for the first pixel
+    m_rrbMax = -1;                  // nothing painted
 
-    uint32_t scrBase  = screenBase();
-    uint32_t charBase = charBitmapBase();
-    uint16_t colBase  = getColBase();
+    // GOTOX state for the rest of the line
+    bool paintBg = true, altInv = false, forceFg = true, forceBg = false;
+    uint8_t drawMask = 0xFF;
+    int yOff = 0;
+    bool yNeg = false;
 
-    uint8_t ctrl54 = d054();
-    bool chr16  = (ctrl54 & D054_CHR16)  != 0;
-    bool fclrLo = (ctrl54 & D054_FCLRLO) != 0;
-    bool fclrHi = (ctrl54 & D054_FCLRHI) != 0;
+    // The 32 KB colour RAM (the machine's; else the chip's own)
+    auto colourRam = [&](uint32_t off) -> uint8_t {
+        return m_colorRam ? m_colorRam[off & 0x7FFF] : m_colorRamExt[off & 0x7FFF];
+    };
 
-    bool h640 = (m_regs[REG_D031] & D031_H640) != 0;
-    int pixScale = h640 ? 1 : 2; // 40-col: double each pixel
-    int defaultCols = h640 ? 80 : 40;
-    int chrCount = getChrCount();
-    int cols = (chrCount < 0) ? defaultCols : chrCount;
-    int rows = getDispRows();
-    int cellW = 8 * pixScale; // output pixels per character cell
+    for (int n = 0; n < cols; ++n) {
+        const uint32_t scrAddr = scr + (uint32_t)n * bpc;
+        const uint32_t colAddr = colBase + (uint32_t)n * bpc;
+        const uint8_t lo = m_dmaBus ? m_dmaBus->peek8(scrAddr) : 0;
+        const uint8_t hi = (chr16 && m_dmaBus) ? m_dmaBus->peek8(scrAddr + 1) : 0;
+        if (chr16 && text && lo == 0xFF && hi == 0xFF) break;   // end of line marker
+        const uint8_t c0 = chr16 ? colourRam(colAddr) : 0;
+        const uint8_t c1 = colourRam(chr16 ? colAddr + 1 : colAddr);
 
-    int bytesPerChar = chr16 ? 2 : 1;
-    uint16_t lineStep = getLineStep();
-    if (lineStep == 0) lineStep = cols * bytesPerChar;
+        PixelFetch cell;
+        cell.column = (uint16_t)n; cell.row = (uint16_t)row;
+        cell.screenAddr = scrAddr; cell.colorAddr = colAddr & 0xFFFF;
+        cell.kind = text ? PixelFetch::TEXT : PixelFetch::BITMAP;
 
-    charLineMap(geo.textY, rows);
-    for (int row = 0; row < rows; ++row) {
-        const int pyEnd = m_rowEnd[row];
-        if (pyEnd <= pClip0() || m_rowStart[row] >= pClip1()) continue;
-        uint32_t rowBase = scrBase + (uint32_t)row * lineStep;
-        for (int col = 0; col < cols; ++col) {
-            int cellIdx = row * cols + col;
-            uint32_t scrAddr = rowBase + (uint32_t)col * bytesPerChar;
-
-            // Read character number
-            uint16_t charNum;
+        // --- The character's fields (FetchNextCharacter, FetchCharHighByte)
+        uint16_t glyph = 0;
+        int bgSel = 0;
+        bool vflip = false, hflip = false, alpha = false, gotox = false, ncm = false;
+        int deduct = 0;
+        bool fullColour = false;
+        if (text) {
+            glyph = ecm ? (lo & 0x3F) : lo;
+            if (ecm) bgSel = lo >> 6;
             if (chr16) {
-                uint8_t lo = m_dmaBus ? m_dmaBus->peek8(scrAddr) : 0;
-                uint8_t hi = m_dmaBus ? m_dmaBus->peek8(scrAddr + 1) : 0;
-                charNum = lo | ((uint16_t)(hi & 0x0F) << 8);
+                glyph |= (uint16_t)(hi & 0x1F) << 8;
+                deduct = hi >> 5;
+                vflip = c0 & 0x80; hflip = c0 & 0x40; alpha = c0 & 0x20; gotox = c0 & 0x10; ncm = c0 & 0x08;
+                if (c0 & 0x04) deduct |= 8;
+                fullColour = ((hi & 0x1F) == 0 ? fclrLo : fclrHi) || ncm;
             } else {
-                charNum = m_dmaBus ? m_dmaBus->peek8(scrAddr) : 0;
+                fullColour = fclrLo;
             }
+        }
 
-            // Check if FCM/NCM applies to this character
-            bool isFCM = (charNum <= 0xFF) ? fclrLo : fclrHi;
-            if (!isFCM) continue;
+        if (gotox) {
+            // PaintDispatch: a tab stop, painting nothing
+            wr = ((glyph & 0x3FF) - 1) & (RRB_SIZE - 1);
+            if (ncm) drawMask = c1;
+            else { drawMask = 0xFF; altInv = (c1 & 0x60) == 0x60; }
+            yOff = deduct & 7;
+            yNeg = (glyph & 0x1000) != 0;
+            paintBg = !vflip;
+            forceFg = (deduct & 8) != 0;
+            forceBg = hflip;
+            continue;
+        }
 
-            // Read colour RAM byte for this cell
-            uint8_t fgColor = 0;
-            uint16_t colAddr = colBase + cellIdx;
-            if (m_colorRam && colBase == 0 && cellIdx < 2048) {
-                fgColor = m_colorRam[cellIdx & 0x7FF];
-            } else if (colAddr < m_colorRamExt.size()) {
-                fgColor = m_colorRamExt[colAddr];
-            }
-
-            // NCM flag: colour RAM bit 3 when CHR16 is enabled
-            bool isNCM = chr16 && (fgColor & 0x08);
-
-            // Character data: 64 bytes at charBase + charNum * 64
-            uint32_t dataAddr = charBase + (uint32_t)charNum * 64;
-            PixelFetch cell;
-            cell.kind = PixelFetch::TEXT;
-            cell.column = (uint16_t)col; cell.row = (uint16_t)row; cell.charNum = charNum;
-            cell.screenAddr = scrAddr; cell.colorAddr = colAddr;
-            auto note = [&](int fx, int fy, PixelFetch::Mode mode, uint32_t addr, int r, int bit, int bits, uint8_t colour) {
-                PixelFetch f = cell;
-                f.mode = mode; f.dataAddr = addr; f.charRow = (uint8_t)r;
-                f.bit = (uint8_t)bit; f.bits = (uint8_t)bits; f.color = colour;
-                noteSrc(fx, fy, f);
-            };
-
-            int py = m_rowStart[row];
-            int px = geo.textX + col * cellW;
-
-            if (isNCM) {
-                // --- Nibble-Colour Mode ---
-                // Each byte = 2 logical pixels (high/low nibble).
-                // NCM chars are always 16 logical pixels wide (8 bytes per row).
-                uint8_t colHigh = (fgColor & 0xF0);
-
-                for (int fy = py; fy < pyEnd; ++fy) {
-                    const int r = m_charLine[fy];
-                    if (clipLine(fy)) continue;
-
-                    for (int c = 0; c < 8; ++c) {
-                        uint8_t byteVal = m_dmaBus ? m_dmaBus->peek8(dataAddr + r * 8 + c) : 0;
-                        uint8_t hiNib = (byteVal >> 4) & 0x0F;
-                        uint8_t loNib = byteVal & 0x0F;
-
-                        uint32_t colorL;
-                        if (hiNib == 0x0F) colorL = getPaletteRGBA(fgColor, abtBank);
-                        else if (hiNib == 0x00) colorL = bgCol;
-                        else colorL = getPaletteRGBA(colHigh | hiNib, abtBank);
-
-                        uint32_t colorR;
-                        if (loNib == 0x0F) colorR = getPaletteRGBA(fgColor, abtBank);
-                        else if (loNib == 0x00) colorR = bgCol;
-                        else colorR = getPaletteRGBA(colHigh | loNib, abtBank);
-
-                        // Each nibble → pixScale output pixels
-                        int fx = px + c * 2 * pixScale;
-                        for (int s = 0; s < pixScale; ++s) {
-                            int fxL = fx + s;
-                            if (inWin(fxL, fy)) {
-                                buf[fy * V4_FRAME_W + fxL] = colorL;
-                                m_fgMaskV4[fy * V4_FRAME_W + fxL] = hiNib != 0;
-                                if (m_src) note(fxL, fy, PixelFetch::NCM, dataAddr + r * 8 + c, r, 4, 4,
-                                                hiNib == 0x0F ? fgColor : hiNib ? (uint8_t)(colHigh | hiNib) : m_regs[BGCOL0]);
-                            }
-                        }
-                        for (int s = 0; s < pixScale; ++s) {
-                            int fxR = fx + pixScale + s;
-                            if (inWin(fxR, fy)) {
-                                buf[fy * V4_FRAME_W + fxR] = colorR;
-                                m_fgMaskV4[fy * V4_FRAME_W + fxR] = loNib != 0;
-                                if (m_src) note(fxR, fy, PixelFetch::NCM, dataAddr + r * 8 + c, r, 0, 4,
-                                                loNib == 0x0F ? fgColor : loNib ? (uint8_t)(colHigh | loNib) : m_regs[BGCOL0]);
-                            }
-                        }
-                    }
-                }
-            } else {
-                // --- Full-Colour Mode ---
-                // Each byte = 1 logical pixel → pixScale output pixels.
-                // $FF = foreground from colour RAM, $00 = background.
-                for (int fy = py; fy < pyEnd; ++fy) {
-                    const int r = m_charLine[fy];
-                    if (clipLine(fy)) continue;
-
-                    for (int c = 0; c < 8; ++c) {
-                        uint8_t pixVal = m_dmaBus ? m_dmaBus->peek8(dataAddr + r * 8 + c) : 0;
-                        uint32_t color;
-                        if (pixVal == 0xFF) {
-                            color = getPaletteRGBA(fgColor, abtBank);
-                        } else if (pixVal == 0x00) {
-                            color = bgCol;
-                        } else {
-                            color = getPaletteRGBA(pixVal, abtBank);
-                        }
-                        int fx = px + c * pixScale;
-                        for (int s = 0; s < pixScale; ++s) {
-                            if (inWin(fx + s, fy)) {
-                                buf[fy * V4_FRAME_W + fx + s] = color;
-                                m_fgMaskV4[fy * V4_FRAME_W + fx + s] = pixVal != 0;
-                                if (m_src) note(fx + s, fy, PixelFetch::FCM, dataAddr + r * 8 + c, r, 0, 8,
-                                                pixVal == 0xFF ? fgColor : pixVal ? pixVal : m_regs[BGCOL0]);
-                            }
-                        }
-                    }
+        // --- Colour and attributes (FetchTextCellColourAndSource, FetchBitmapData)
+        uint8_t colour;
+        bool visible = true, reverse = false, bold = false, underline = false;
+        if (!text) {
+            colour = attr ? c1 : (c1 & 0x0F);
+        } else {
+            colour = (fullColour && !attr) ? c1 : (c1 & 0x0F);
+            if (mcm) {
+                colour = (colour & 0x0F) | (c1 & 0xF0);
+            } else if (attr) {
+                const bool blinkAttr = (c1 & 0x10) != 0;
+                const bool any = (c1 & 0xE0) != 0;
+                if (!blinkAttr || (any && m_blinkPhase)) {
+                    reverse = c1 & 0x20;
+                    bold = c1 & 0x40;
+                    if (!boldIsAlt && bold) colour |= 0x10;
+                    underline = (c1 & 0x80) && cy == 7;
+                } else if (!any) {
+                    visible = m_blinkPhase;
                 }
             }
         }
-    }
+        const bool maskBlank = !((drawMask >> cy) & 1);
+        const bool altPal = (boldIsAlt ? bold : (reverse && bold)) != altInv;
+        const bool revVideo = reverse && (!bold || boldIsAlt);
 
-    // Sprites on top (use VIC-IV extended sprites when unlocked)
-    renderSpritesV4(buf);
+        // The paint position: as the FSM, one pixel on before each is written
+        auto put = [&](uint8_t c, uint8_t bgc, uint8_t a, bool fg, bool write, bool alt, const PixelFetch* src) {
+            if (wr != RRB_SIZE - 2 || wrap) wr = (wr + 1) & (RRB_SIZE - 1);
+            m_rrbMax = wr;
+            if (!write) return;
+            m_rrb[wr] = RrbPixel{c, bgc, a, fg, alt};
+            if (m_src && src) m_rrbSrc[wr] = *src;
+        };
+
+        uint8_t bgColour = screenCol;
+        switch (bgSel) { case 1: bgColour = mc1Col; break; case 2: bgColour = mc2Col; break; case 3: bgColour = mc3Col; break; }
+
+        if (fullColour) {
+            // --- FCM / NCM: 8 bytes from glyph * 64 (never CHARPTR), Y offset in rows
+            const int gy = vflip ? 7 - cy : cy;
+            uint32_t rowIdx = (uint32_t)glyph * 8 + (uint32_t)gy;
+            rowIdx = (yNeg ? rowIdx - (uint32_t)yOff : rowIdx + (uint32_t)yOff) & 0xFFFF;
+            const uint32_t rowAddr = (rowIdx << 3) & 0x7FFFF;
+            uint8_t data[8];
+            uint32_t addrOf[8];
+            for (int i = 0; i < 8; ++i) {
+                const int b = hflip ? 7 - i : i;
+                addrOf[i] = rowAddr + (uint32_t)b;
+                uint8_t v = m_dmaBus ? m_dmaBus->peek8(addrOf[i]) : 0;
+                if (ncm && hflip) v = (uint8_t)((v << 4) | (v >> 4));
+                if (!visible || maskBlank) v = 0;
+                if (alpha && reverse) v ^= 0xFF;
+                if (underline) v = 0xFF;
+                data[i] = v;
+            }
+            // PaintFullColour: reverse shows the foreground through transparent pixels
+            const bool revBg = revVideo && !alpha;
+            const uint8_t transparent = revBg ? colour : bgColour;
+            const int width = ncm ? 16 - deduct : 8 - (deduct & 7);
+            PixelFetch f = cell;
+            f.mode = ncm ? PixelFetch::NCM : PixelFetch::FCM;
+            f.charNum = glyph; f.charRow = (uint8_t)gy;
+            for (int p = 0; p < width; ++p) {
+                const int byte = ncm ? p >> 1 : p;
+                const uint8_t v = data[byte & 7];
+                const uint8_t pix = ncm ? ((p & 1) ? v >> 4 : v & 0x0F) : v;
+                f.dataAddr = addrOf[byte & 7];
+                f.bits = ncm ? 4 : 8;
+                f.bit = ncm ? (uint8_t)((((p & 1) != 0) != hflip) ? 4 : 0) : 0;
+                if (pix == 0) {
+                    f.color = transparent;
+                    put(transparent, bgColour, 0xFF, forceFg, paintBg, revBg ? false : altPal, &f);
+                } else if (!alpha) {
+                    const uint8_t c = ncm ? (pix == 0x0F ? colour : (uint8_t)((colour & 0xF0) | pix))
+                                          : (pix == 0xFF ? colour : pix);
+                    f.color = c;
+                    put(c, bgColour, 0xFF, !forceBg, true, altPal, &f);
+                } else {
+                    const uint8_t a = ncm ? (uint8_t)((pix << 4) | ((pix & 1) ? 0x0F : 0)) : pix;
+                    const bool top = ncm ? (pix & 0x08) : (pix & 0x80);
+                    f.color = colour;
+                    put(colour, bgColour, a, (top || forceFg) && !forceBg, true, altPal, &f);
+                }
+            }
+            continue;
+        }
+
+        // --- One or two bits per pixel (PaintMono / PaintMultiColour)
+        uint8_t fg, bg, mc1 = 0, mc2 = 0;
+        bool multi = false;
+        uint32_t dataAddr;
+        if (text) {
+            const int gy = vflip ? 7 - cy : cy;
+            dataAddr = charBase + (uint32_t)glyph * 8 + (uint32_t)gy;
+            cell.charNum = glyph; cell.charRow = (uint8_t)gy;
+            if (!mcm) {
+                fg = colour; bg = ecm ? bgColour : screenCol;
+            } else if (ecm) {
+                fg = bg = 0; multi = true;                  // illegal: all black
+            } else {
+                fg = fcolMcm ? colour : (colour & 0x07);
+                bg = screenCol; mc1 = mc2Col; mc2 = mc1Col;
+                multi = (colour & 0x08) != 0;               // colours 8-15 only
+            }
+        } else {
+            // Bitmap: the cell's 8 bytes at bitmap base + card * 8 (16-bit
+            // screen RAM counts two cards a cell)
+            dataAddr = bitmapBase + ((uint32_t)n * bpc + rowOff) * 8 + (uint32_t)cy;
+            cell.charRow = (uint8_t)cy;
+            const uint8_t bfg = chr16 ? lo : (uint8_t)(lo >> 4);
+            const uint8_t bbg = chr16 ? hi : (uint8_t)(lo & 0x0F);
+            if (ecm) { fg = bg = mc1 = mc2 = 0; multi = mcm; }
+            else if (!mcm) { fg = bfg; bg = bbg; }
+            else { bg = screenCol; mc2 = bfg; mc1 = bbg; fg = colour; multi = true; }
+        }
+        uint8_t data = text ? dmaPeek(dataAddr) : (m_dmaBus ? m_dmaBus->peek8(dataAddr) : 0);
+        if (revVideo) data ^= 0xFF;
+        if (!visible || maskBlank) data = 0;
+        if (underline) data = 0xFF;
+
+        PixelFetch f = cell;
+        f.dataAddr = dataAddr;
+        if (!multi) {
+            const int width = 8 - (deduct & 7);
+            f.mode = (text && ecm) ? PixelFetch::ECM : PixelFetch::HIRES;
+            f.bits = 1;
+            for (int p = 0; p < width; ++p) {
+                const int bit = hflip ? p : 7 - p;
+                const bool on = (data >> bit) & 1;
+                f.bit = (uint8_t)bit; f.color = on ? fg : bg;
+                put(on ? fg : bg, bg, 0xFF, on ? !forceBg : !forceFg, on || paintBg, altPal, &f);
+            }
+        } else {
+            const int pairs = (8 - (deduct & 7)) / 2;
+            f.mode = PixelFetch::MULTICOLOR;
+            f.bits = 2;
+            for (int k = 0; k < pairs; ++k) {
+                // viciv.vhdl's paint buffer: without the flip the bits
+                // reversed, two at a time from bit 0 ("01" = bit 7 set)
+                int code, lowBit;
+                if (!hflip) { lowBit = 6 - 2 * k; code = ((data >> (lowBit + 1)) & 1) | (((data >> lowBit) & 1) << 1); }
+                else        { lowBit = 2 * k;     code = (data >> lowBit) & 3; }
+                const uint8_t c = code == 0 ? bg : code == 1 ? mc1 : code == 2 ? mc2 : fg;
+                f.bit = (uint8_t)lowBit; f.color = c;
+                for (int h = 0; h < 2; ++h)
+                    put(c, bg, 0xFF, code == 0 ? !forceFg : !forceBg, code != 0 || paintBg, altPal, &f);
+            }
+        }
+    }
 }
 
-void VIC4::renderBackground80col(uint32_t* buf) {
-    uint8_t btBank    = getBackPalBank(); // Backdrop/Border
-    uint8_t abtBank   = getAbtPalBank();  // Character
+int VIC4::rowChars() const {
+    // $D05E with $D063 bits 5-4 (CHRCOUNT, 10 bits); 0 reads as the
+    // legacy width
+    const int n = (int)m_extRegs[0x1E] | ((int)(m_extRegs[0x23] & 0x30) << 4);
+    if (n) return n;
+    return (m_regs[REG_D031] & D031_H640) ? 80 : 40;
+}
 
-    uint32_t borderCol = getPaletteRGBA(m_regs[EXTCOL] & 0xFF, btBank);
-    uint32_t bgCol     = getPaletteRGBA(m_regs[BGCOL0] & 0xFF, btBank);
+void VIC4::renderTextModes(uint32_t* buf) {
+    const uint8_t chBank = getChargenPalBank(), altBank = getAltPalBank();
+    const uint32_t borderCol = paletteRgb(m_regs[EXTCOL], chBank);
+    const uint32_t bgCol     = paletteRgb(m_regs[BGCOL0], chBank);
 
-    // The border, then the background inside it
     for (int i = pClip0() * V4_FRAME_W; i < pClip1() * V4_FRAME_W; ++i) buf[i] = borderCol;
     clearFgMaskV4();
     const Geometry geo = geometry();
     noteSrcFill((size_t)pClip0() * V4_FRAME_W, (size_t)pClip1() * V4_FRAME_W, srcColour(PixelFetch::BORDER, m_regs[EXTCOL]));
-    for (int y = std::max(geo.y0, pClip0()); y < std::min(geo.y1, pClip1()); ++y) {
-        std::fill(buf + (size_t)y * V4_FRAME_W + geo.x0, buf + (size_t)y * V4_FRAME_W + geo.x1, bgCol);
-        noteSrcFill((size_t)y * V4_FRAME_W + geo.x0, (size_t)y * V4_FRAME_W + geo.x1, srcColour(PixelFetch::BACKGROUND, m_regs[BGCOL0]));
-    }
 
-    uint32_t scrBase  = screenBase();
-    uint32_t charBase = charBitmapBase();
-    uint16_t colBase  = getColBase();
-
-    uint8_t ctrl54 = d054();
-    bool chr16  = (ctrl54 & D054_CHR16)  != 0;
-    bool h640   = (m_regs[REG_D031] & D031_H640) != 0;
-    bool attr   = (m_regs[REG_D031] & D031_ATTR) != 0;
-    int pixScale = h640 ? 1 : 2; // 40-col: double each pixel
-
-    // CHR16 enables 2-byte screen RAM (16-bit char numbers).
-    // ATTR enables extended attributes in colour RAM but does NOT
-    // change screen RAM to 2-byte — screen codes remain 1 byte.
-    int defaultCols = h640 ? 80 : 40;
-    int chrCount = getChrCount();
-    int cols = (chrCount < 0) ? defaultCols : chrCount;
-    int rows = getDispRows();
-    int cellW = 8 * pixScale; // output pixels per character cell
-
-    int bytesPerChar = chr16 ? 2 : 1;
-    uint16_t lineStep = getLineStep();
-    if (lineStep == 0) lineStep = cols * bytesPerChar;
-
+    const int rows = getDispRows();
     charLineMap(geo.textY, rows);
-    for (int row = 0; row < rows; ++row) {
-        uint32_t rowBase = scrBase + (uint32_t)row * lineStep;
-        const int py = m_rowStart[row], pyEnd = m_rowEnd[row];
-        if (py >= V4_FRAME_H) break;
-        if (pyEnd <= pClip0() || py >= pClip1()) continue;
+    const bool h640 = (m_regs[REG_D031] & D031_H640) != 0;
+    const bool alphaOn = (d054() & D054_ALPHEN) != 0;
+    const uint32_t scale = h640 ? m_extRegs[0x1A] : (uint32_t)(m_extRegs[0x1A] >> 1);   // CHRXSCL
+    const PixelFetch bgSrc = srcColour(PixelFetch::BACKGROUND, m_regs[BGCOL0]);
 
-        for (int col = 0; col < cols; ++col) {
-            uint32_t scrAddr = rowBase + (uint32_t)col * bytesPerChar;
-            uint16_t charNum;
-            uint8_t  charAttr = 0;
-            if (chr16) {
-                uint8_t lo = dmaPeek(scrAddr);
-                uint8_t hi = dmaPeek(scrAddr + 1);
-                charNum  = lo | ((uint16_t)(hi & 0x0F) << 8);
-                charAttr = hi >> 4;
-            } else {
-                charNum = dmaPeek(scrAddr);
+    int row = 0, lastRow = -1, lastCy = -1;
+    for (int fy = std::max(geo.y0, pClip0()); fy < std::min(geo.y1, pClip1()); ++fy) {
+        uint32_t* line = buf + (size_t)fy * V4_FRAME_W;
+        std::fill(line + geo.x0, line + geo.x1, bgCol);
+        noteSrcFill((size_t)fy * V4_FRAME_W + geo.x0, (size_t)fy * V4_FRAME_W + geo.x1, bgSrc);
+        while (row < rows && m_rowEnd[row] <= fy) ++row;
+        if (row >= rows || fy < m_rowStart[row]) continue;   // above or below the text
+        const int cy = m_charLine[fy];
+        if (row != lastRow || cy != lastCy) {                // a new raster buffer
+            paintCharLine(row, cy);
+            lastRow = row; lastCy = cy;
+        }
+        // The display reads the buffer from TEXTXPOS while it holds pixels
+        uint32_t sub = 0;
+        int addr = 0;
+        for (int x = std::max(geo.textX, geo.x0); x < geo.x1; ++x) {
+            // pixels left of the window were read too
+            if (x == std::max(geo.textX, geo.x0) && geo.textX < geo.x0) {
+                const uint64_t k = (uint64_t)(geo.x0 - geo.textX) * scale;
+                addr = (int)(k / 120); sub = (uint32_t)(k % 120);
             }
-
-            // Colour RAM: 1 byte per character (per VHDL viciv.vhdl line 3434:
-            // colourramaddress = colour_ram_base + first_card_of_row).
-            // The 8-bit value is the foreground colour index.
-            uint8_t fgColor = 0x0F;
-            uint16_t colAddr = colBase + col + (row * cols);
-            if (m_colorRam) {
-                fgColor = m_colorRam[colAddr & 0x7FFF];
+            if (addr > m_rrbMax) break;
+            const RrbPixel& p = m_rrb[addr & (RRB_SIZE - 1)];
+            const uint8_t bank = p.alt ? altBank : chBank;
+            uint32_t rgb = paletteRgb(p.colour, bank);
+            if (alphaOn && p.alpha != 0xFF) {
+                const uint32_t b = paletteRgb(p.bg, bank);
+                auto mix = [&](int sh) {
+                    const uint32_t f1 = (rgb >> sh) & 0xFF, f0 = (b >> sh) & 0xFF;
+                    return ((f1 * p.alpha + f0 * (255u - p.alpha)) / 255u) << sh;
+                };
+                rgb = 0xFF000000u | mix(16) | mix(8) | mix(0);
             }
-
-            // NCM flag: bit 11 of color RAM (bit 3 of second byte)
-            // Foreground colour index from colour RAM
-            uint8_t palIdx = attr ? fgColor : (fgColor & 0x0F);
-            uint32_t fgCol = getPaletteRGBA(palIdx, abtBank);
-
-            // Reverse attribute from screen RAM second byte (bit 3 of charAttr)
-            bool reverse = (charAttr & 0x08) != 0;
-
-            uint32_t glyphAddr = charBase + (uint32_t)charNum * 8;
-
-            int px = geo.textX + col * cellW;
-            PixelFetch cell;
-            cell.kind = PixelFetch::TEXT;
-            cell.column = (uint16_t)col; cell.row = (uint16_t)row; cell.charNum = charNum;
-            cell.screenAddr = scrAddr; cell.colorAddr = colAddr;
-
-            for (int fy = py; fy < pyEnd; ++fy) {
-                const int r = m_charLine[fy];
-                if (fy < geo.y0 || fy >= geo.y1 || clipLine(fy)) continue;
-
-                uint8_t bits = dmaPeek(glyphAddr + r);
-                if (reverse) bits ^= 0xFF;
-
-                for (int b = 0; b < 8; ++b) {
-                    int bit = (bits >> (7 - b)) & 1;
-                    uint32_t color = bit ? fgCol : bgCol;
-                    int fx = px + b * pixScale;
-                    for (int s = 0; s < pixScale; ++s) {
-                        if (fx + s >= geo.x0 && fx + s < geo.x1) {
-                            buf[fy * V4_FRAME_W + fx + s] = color;
-                            m_fgMaskV4[fy * V4_FRAME_W + fx + s] = (uint8_t)bit;
-                            if (m_src) {
-                                PixelFetch f = cell;
-                                f.dataAddr = glyphAddr + r; f.charRow = (uint8_t)r;
-                                f.bit = (uint8_t)(7 - b); f.bits = 1;
-                                f.color = bit ? palIdx : m_regs[BGCOL0];
-                                noteSrc(fx + s, fy, f);
-                            }
-                        }
-                    }
-                }
-            }
+            line[x] = rgb;
+            m_fgMaskV4[(size_t)fy * V4_FRAME_W + x] = p.fg;
+            if (m_src) m_src[(size_t)fy * V4_FRAME_W + x] = m_rrbSrc[addr & (RRB_SIZE - 1)];
+            sub += scale;
+            while (sub >= 120) { sub -= 120; ++addr; }
         }
     }
 }
@@ -794,8 +836,8 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
     const Geometry geo = geometry();       // the border covers sprites
 
 
-    uint32_t mc0 = getPaletteRGBA(m_regs[SPMC0], sprPalBank);
-    uint32_t mc1 = getPaletteRGBA(m_regs[SPMC1], sprPalBank);
+    uint32_t mc0 = paletteRgb(m_regs[SPMC0], sprPalBank);
+    uint32_t mc1 = paletteRgb(m_regs[SPMC1], sprPalBank);
 
     const size_t frame = (size_t)V4_FRAME_W * V4_FRAME_H;
     if (m_sprCol.size() < frame) { m_sprCol.assign(frame, 0); m_sprOwner.assign(frame, -1); }
@@ -828,7 +870,7 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
 
         const uint32_t dataAddr = spriteDataAddr(sp);   // $D06C-$D06E, the $DD00 bank (#461)
 
-        uint32_t spColor = getPaletteRGBA(m_regs[SP0COL + sp], sprPalBank);
+        uint32_t spColor = paletteRgb(m_regs[SP0COL + sp], sprPalBank);
         const uint32_t mcCols[4] = {0, mc0, spColor, mc1};
 
         for (int r = 0; r < height; ++r) {
@@ -851,7 +893,7 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
                     uint8_t byte = row[x >> 1];
                     uint8_t nib = (x & 1) ? (byte & 0x0F) : (byte >> 4);
                     if (!nib) continue;                      // 0 = transparent
-                    c = getPaletteRGBA((uint8_t)(sp * 16 + nib), sprPalBank);
+                    c = paletteRgb((uint8_t)(sp * 16 + nib), sprPalBank);
                     f.mode = PixelFetch::SIXTEEN; f.dataAddr = dataAddr + r * bytesPerRow + (x >> 1);
                     f.bit = (x & 1) ? 0 : 4; f.bits = 4; f.color = (uint8_t)(sp * 16 + nib);
                 } else if (multi) {
@@ -937,6 +979,8 @@ void VIC4::onLineStart() {
     // Line `m_rasterLine` was assembled during the line before: the registers
     // as that one ended
     if (m_rasterLine == 0) {
+        // The VIC-III blink attribute: viciv_blink_phase flips every 31 frames
+        if (++m_blinkFrames == 31) { m_blinkFrames = 0; m_blinkPhase = !m_blinkPhase; }
         std::swap(m_frames[0], m_frames[1]);
         m_frames[0].clear();
         m_frames[0].fromTop = true;
@@ -994,7 +1038,7 @@ int VIC4::beamFrameX() const {
 void VIC4::paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint8_t& colour,
                            int y0, int y1, const Span* win, PixelFetch* src) {
     const bool locked = isLocked();
-    auto rgba = [&](uint8_t c) { return locked ? palette(c & 0x0F) : getPaletteRGBA(c, getBackPalBank()); };
+    auto rgba = [&](uint8_t c) { return locked ? palette(c & 0x0F) : paletteRgb(c, getChargenPalBank()); };
     for (int y = y0; y < y1; ++y) {
         const int line = y + FIRST_FRAME_LINE;
         while (next < f.borders.size() && f.borders[next].line < line) colour = f.borders[next++].val;
@@ -1103,13 +1147,6 @@ void VIC4::renderWithRegisters(uint32_t* buffer) {
         return;
     }
 
-    // Check for FCM mode
-    uint8_t ctrl54 = d054();
-    if (ctrl54 & (D054_FCLRLO | D054_FCLRHI)) {
-        renderFCM(buffer);
-        return;
-    }
-
     // Check for bitplane mode with 16-colour extensions
     // Bitplanes (16-colour pairs per $D071, the others one bit per plane)
     if (m_regs[REG_D031] & D031_BPM) {
@@ -1118,9 +1155,8 @@ void VIC4::renderWithRegisters(uint32_t* buffer) {
         return;
     }
 
-    // For all other unlocked modes (text, standard bitplane), use our
-    // background renderer which handles CHR16 and dynamic geometry.
-    renderBackground80col(buffer);
+    // Text and bitmap modes, every attribute and the raster rewrite buffer
+    renderTextModes(buffer);
     renderSpritesV4(buffer);
 }
 
@@ -1134,10 +1170,9 @@ void VIC4::renderWithRegisters(uint32_t* buffer) {
 // ---------------------------------------------------------------------------
 
 void VIC4::renderBitplanes16(uint32_t* buf) {
-    uint8_t btBank    = getBackPalBank(); // Backdrop/Border
-    uint8_t bpPal     = getBtPalBank();   // Bitplane palette
-    uint32_t borderCol = getPaletteRGBA(m_regs[EXTCOL] & 0xFF, btBank);
-    uint32_t bgCol     = getPaletteRGBA(m_regs[BGCOL0] & 0xFF, btBank);
+    const uint8_t bpPal = getChargenPalBank();   // bitplanes.vhdl: the character generator's pixels
+    uint32_t borderCol = paletteRgb(m_regs[EXTCOL], bpPal);
+    uint32_t bgCol     = paletteRgb(m_regs[BGCOL0], bpPal);
     for (int i = pClip0() * V4_FRAME_W; i < pClip1() * V4_FRAME_W; ++i) buf[i] = borderCol;
     clearFgMaskV4();
     // From the character generator's start, inside the border
@@ -1220,7 +1255,7 @@ void VIC4::renderBitplanes16(uint32_t* buf) {
                     if (nibble) finalColor = (finalColor & ~(0x03 << (pair * 2))) | (nibble << (pair * 2));
                 }
             }
-            const uint32_t color = getPaletteRGBA(finalColor, bpPal);
+            const uint32_t color = paletteRgb(finalColor, bpPal);
             planes.dataAddr = off; planes.column = (uint16_t)x;
             planes.bit = (uint8_t)bitIdx; planes.bits = 1; planes.color = finalColor;
             for (int s2 = 0; s2 < pixScale; ++s2)

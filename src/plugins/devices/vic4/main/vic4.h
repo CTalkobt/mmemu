@@ -82,7 +82,7 @@ public:
         return isLocked() ? VIC2::videoAddr(offset) : offset;
     }
 
-    uint8_t getEditPalBank() const override { return getBackPalBank(); }
+    uint8_t getEditPalBank() const override { return getMapEdPalBank(); }
 
     // Display geometry accessors
     int getChrCount() const;       // $D05E: characters per row
@@ -97,10 +97,13 @@ public:
     uint16_t getSideBorderWidth() const; // $D05C-$D05D
 
     // Palette bank ($D070)
-    uint8_t getSprPalBank() const;  // bits 1-0
-    uint8_t getBtPalBank() const;   // bits 3-2
-    uint8_t getAbtPalBank() const;  // bits 5-4
-    uint8_t getBackPalBank() const; // bits 7-6
+    uint8_t getAltPalBank() const;      // bits 1-0 ABTPALSEL: the alternate palette
+    uint8_t getSprPalBank() const;      // bits 3-2 SPRPALSEL
+    uint8_t getChargenPalBank() const;  // bits 5-4 BTPALSEL: text, bitmap, bitplanes, border
+    uint8_t getMapEdPalBank() const;    // bits 7-6 MAPEDPAL: the bank $D100-$D3FF edits
+    /** Palette entry `c` of `bank` as drawn: colours 0-15 from bank 3
+     *  unless $D030 bit 2 (PALROM) is set (viciv.vhdl). */
+    uint32_t paletteRgb(uint8_t c, uint8_t bank) const;
 
     // System flags
     bool isVfast() const;           // $D054.6
@@ -203,9 +206,26 @@ private:
     void charLineMap(int textY, int rows);
     std::vector<int16_t> m_rowStart, m_rowEnd;
     std::vector<int8_t>  m_charLine;
-    void renderFCM(uint32_t* buf);
     void renderBitplanes16(uint32_t* buf);
-    void renderBackground80col(uint32_t* buf);
+    /** Text and bitmap modes, line by line through the raster buffer (#467). */
+    void renderTextModes(uint32_t* buf);
+    /** Paint text row `row`'s character line `cy` into m_rrb, as viciv.vhdl's
+     *  character generator does; m_rrbMax is the last pixel painted. */
+    void paintCharLine(int row, int cy);
+    /** Characters per row: CHRCOUNT ($D05E, $D063 bits 5-4); 0 = 40 or 80. */
+    int  rowChars() const;
+    static constexpr int RRB_SIZE = 1024;
+    struct RrbPixel {
+        uint8_t colour = 0, bg = 0;     ///< the pixel and the cell's background (for alpha)
+        uint8_t alpha = 0xFF;
+        bool    fg = false;             ///< foreground, for sprite priority
+        bool    alt = false;            ///< the alternate palette
+    };
+    RrbPixel m_rrb[RRB_SIZE];
+    std::vector<PixelFetch> m_rrbSrc;   ///< each buffer pixel's source, while tracking
+    int  m_rrbMax = -1;
+    bool m_blinkPhase = false;          ///< viciv.vhdl viciii_blink_phase
+    int  m_blinkFrames = 0;
     /** renderFrame's work for the registers as they are, rows m_clipY0-m_clipY1. */
     void renderWithRegisters(uint32_t* buf);
 
