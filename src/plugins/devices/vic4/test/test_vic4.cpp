@@ -94,7 +94,7 @@ namespace {
 struct Vic4Fixture {
     FlatMemoryBus bus{"system", 20};     // bitplanes reach past 64 KB
     std::vector<uint8_t> charRom = std::vector<uint8_t>(4096, 0);
-    std::vector<uint8_t> colorRam = std::vector<uint8_t>(1024, 0);
+    std::vector<uint8_t> colorRam = std::vector<uint8_t>(32768, 0);   // the MEGA65's 32 KB
     VIC4 vic;
 
     Vic4Fixture() {
@@ -209,7 +209,8 @@ TEST_CASE(vic4_fcm_basic) {
     f.vic.ioWrite(nullptr, 0xD06A, 0x00);
 
     // Screen RAM: char 1 at position (0,0)
-    f.bus.write8(0x0400, 1);
+    // viciv.vhdl: full-colour glyphs come from glyph * 64, not CHARPTR ($81 * 64 = $2040)
+    f.bus.write8(0x0400, 0x81);
 
     // FCM char data: char 1 at $2000 + 1*64 = $2040
     // Row 0, pixel 0 = palette index 5 (green)
@@ -250,7 +251,7 @@ TEST_CASE(vic4_fcm_ff_uses_color_ram) {
     f.vic.ioWrite(nullptr, 0xD06A, 0x00);
 
     // Screen: char 0
-    f.bus.write8(0x0400, 0);
+    f.bus.write8(0x0400, 0x80);   // $80 * 64 = $2000
 
     // FCM char data for char 0: row 0, pixel 0 = $FF
     f.bus.write8(0x2000, 0xFF);
@@ -353,15 +354,16 @@ TEST_CASE(vic4_ncm_basic) {
     f.vic.ioWrite(nullptr, 0xD06A, 0x00);
 
     // 16-bit screen RAM: char 0 (lo=0, hi=0)
-    f.bus.write8(0x0400, 0x00);
+    f.bus.write8(0x0400, 0x80);   // glyph $80: data at $2000
     f.bus.write8(0x0401, 0x00);
 
-    // Colour RAM: bit 3 set = NCM flag, upper nibble = $A0
-    // fgColor = 0xA8 (bit 3 set → NCM, upper nibble $A0)
-    f.colorRam[0] = 0xA8;
+    // CHR16: colour byte 0 bit 3 = NCM, byte 1 = the colour ($A0)
+    f.colorRam[0] = 0x08;
+    f.colorRam[1] = 0xA0;
 
     // NCM char data at $2000 + 0*64 = $2000
-    // Row 0, byte 0: high nibble=3, low nibble=5 → pixels: $A3, $A5
+    // Row 0, byte 0: the low nibble is the left pixel (viciv.vhdl
+    // Paint4bitColourPixels): $A5, then $A3
     f.bus.write8(0x2000, 0x35);
 
     uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
@@ -370,13 +372,13 @@ TEST_CASE(vic4_ncm_basic) {
     int px = VIC4::V4_DISPLAY_X;
     int py = VIC4::V4_DISPLAY_Y;
 
-    // Left pixel: upper 4 bits from colour RAM ($A0) | high nibble (3) = $A3
+    // Left pixel: upper 4 bits from colour RAM ($A0) | low nibble (5) = $A5
     // Doubled in 40-col mode: px+0 and px+1
-    ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(0xA3));
-    ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px + 1], f.vic.getPaletteRGBA(0xA3));
-    // Right pixel: $A0 | low nibble (5) = $A5, at px+2 and px+3
-    ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px + 2], f.vic.getPaletteRGBA(0xA5));
-    ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px + 3], f.vic.getPaletteRGBA(0xA5));
+    ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(0xA5));
+    ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px + 1], f.vic.getPaletteRGBA(0xA5));
+    // Right pixel: $A0 | high nibble (3) = $A3, at px+2 and px+3
+    ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px + 2], f.vic.getPaletteRGBA(0xA3));
+    ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px + 3], f.vic.getPaletteRGBA(0xA3));
 }
 
 TEST_CASE(vic4_ncm_nibble_f_uses_color_ram) {
@@ -393,11 +395,12 @@ TEST_CASE(vic4_ncm_nibble_f_uses_color_ram) {
     f.vic.ioWrite(nullptr, 0xD069, 0x20);
     f.vic.ioWrite(nullptr, 0xD06A, 0x00);
 
-    f.bus.write8(0x0400, 0x00);
+    f.bus.write8(0x0400, 0x80);
     f.bus.write8(0x0401, 0x00);
 
     // Colour RAM: NCM flag set (bit 3), full value = 0x78
-    f.colorRam[0] = 0x78;
+    f.colorRam[0] = 0x08;
+    f.colorRam[1] = 0x78;
 
     // NCM data: byte = $FF → high nibble=$F, low nibble=$F
     f.bus.write8(0x2000, 0xFF);
@@ -427,10 +430,11 @@ TEST_CASE(vic4_ncm_zero_nibble_is_bg) {
     f.vic.ioWrite(nullptr, 0xD069, 0x20);
     f.vic.ioWrite(nullptr, 0xD06A, 0x00);
 
-    f.bus.write8(0x0400, 0x00);
+    f.bus.write8(0x0400, 0x80);
     f.bus.write8(0x0401, 0x00);
 
-    f.colorRam[0] = 0xA8; // NCM flag set
+    f.colorRam[0] = 0x08; // NCM flag set
+    f.colorRam[1] = 0xA0;
 
     // NCM data: $00 → both nibbles = 0 → background
     f.bus.write8(0x2000, 0x00);
@@ -505,13 +509,13 @@ TEST_CASE(vic4_fcm_variable_rows) {
     f.vic.ioWrite(nullptr, 0xD06A, 0x00);
 
     // Char 1 at row 0 col 0
-    f.bus.write8(0x0400, 1);
+    f.bus.write8(0x0400, 0x81);   // glyph * 64: $2040
     // Char 1 FCM data: pixel 0 = palette 5
     f.bus.write8(0x2040, 5);
     f.colorRam[0] = 0x01;
 
     // Char 2 at row 1 col 0
-    f.bus.write8(0x0400 + 40, 2);
+    f.bus.write8(0x0400 + 40, 0x82);
     f.bus.write8(0x2080, 7); // char 2 pixel 0 = palette 7
     f.colorRam[40] = 0x01;
 
@@ -545,14 +549,14 @@ TEST_CASE(vic4_fcm_linestep) {
     f.vic.ioWrite(nullptr, 0xD06A, 0x00);
 
     // Row 0, col 0: char 1
-    f.bus.write8(0x0400, 1);
+    f.bus.write8(0x0400, 0x81);   // glyph * 64: $2040
     f.bus.write8(0x2040, 3); // char 1 pixel 0 = palette 3
     f.colorRam[0] = 0x01;
 
     // Row 1 starts at scrBase + lineStep = $0400 + 64 = $0440
-    f.bus.write8(0x0440, 2);
+    f.bus.write8(0x0440, 0x82);
     f.bus.write8(0x2080, 9); // char 2 pixel 0 = palette 9
-    f.colorRam[40] = 0x01; // colour RAM still uses cellIdx = row*cols+col = 1*40+0 = 40
+    f.colorRam[64] = 0x01; // colour RAM rows step by LINESTEP too (first_card_of_row)
 
     uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
     f.vic.renderFrame(buf);
@@ -577,7 +581,7 @@ TEST_CASE(vic4_ncm_without_chr16_is_fcm) {
     f.vic.ioWrite(nullptr, 0xD069, 0x20);
     f.vic.ioWrite(nullptr, 0xD06A, 0x00);
 
-    f.bus.write8(0x0400, 0x00); // char 0
+    f.bus.write8(0x0400, 0x80); // glyph $80: $2000
 
     // Colour RAM has bit 3 set, but CHR16 is off → treated as FCM
     f.colorRam[0] = 0x08;
@@ -874,8 +878,8 @@ TEST_CASE(vic4_sprite_background_priority) {
     f.vic.ioWrite(nullptr, 0xD068, 0x00);
     f.vic.ioWrite(nullptr, 0xD069, 0x20);
     f.vic.ioWrite(nullptr, 0xD06A, 0x00);
-    // Top-left cell shows FCM character $40 (charset $2000 + $40*64 = $3000): first pixel 2, rest 0
-    f.bus.write8(0x0400, 0x40);
+    // Top-left cell shows FCM character $C0 ($C0 * 64 = $3000): first pixel 2, rest 0
+    f.bus.write8(0x0400, 0xC0);
     f.bus.write8(0x3000, 0x02);
 
     f.vic.ioWrite(nullptr, 0xD015, 0x01);
@@ -892,7 +896,14 @@ TEST_CASE(vic4_sprite_background_priority) {
     f.vic.ioWrite(nullptr, 0xD01B, 0x01);
     f.vic.renderFrame(buf);
     ASSERT_EQ(buf[fy * VIC4::V4_FRAME_W + fx], f.vic.getPaletteRGBA(2));      // FCM pixel covers it
-    ASSERT_EQ(buf[fy * VIC4::V4_FRAME_W + fx + 2], f.vic.getPaletteRGBA(1));  // pixel 0: sprite shows
+    // viciv.vhdl: an FCM pixel 0 is foreground too (PaintFullColourPixels
+    // writes force_chars_foreground, 1 by default; xemu has it background)
+    ASSERT_EQ(buf[fy * VIC4::V4_FRAME_W + fx + 2], f.vic.getPaletteRGBA(0));
+    // A hires character's 0 pixels are background: the sprite shows
+    f.vic.ioWrite(nullptr, 0xD054, 0);
+    f.bus.write8(0x2000 + 0xC0 * 8, 0x80);
+    f.vic.renderFrame(buf);
+    ASSERT_EQ(buf[fy * VIC4::V4_FRAME_W + fx + 2], f.vic.getPaletteRGBA(1));
 }
 
 // viciv.vhdl: legacy register writes set TEXTXPOS from the side border and
@@ -974,12 +985,12 @@ TEST_CASE(vic4_palette_banks) {
     Vic4Fixture f;
     f.unlock();
 
-    // $D070: MAPEDPAL(7-6) | ABTPALSEL(5-4) | BTPALSEL(3-2) | SPRPALSEL(1-0)
+    // $D070 (viciv.vhdl): MAPEDPAL(7-6) | BTPALSEL(5-4) | SPRPALSEL(3-2) | ABTPALSEL(1-0)
     f.vic.ioWrite(nullptr, 0xD070, 0xE4); // 11 10 01 00
 
-    ASSERT_EQ(f.vic.getSprPalBank(), (uint8_t)0);
-    ASSERT_EQ(f.vic.getBtPalBank(), (uint8_t)1);
-    ASSERT_EQ(f.vic.getAbtPalBank(), (uint8_t)2);
+    ASSERT_EQ(f.vic.getAltPalBank(), (uint8_t)0);
+    ASSERT_EQ(f.vic.getSprPalBank(), (uint8_t)1);
+    ASSERT_EQ(f.vic.getChargenPalBank(), (uint8_t)2);
     ASSERT_EQ(f.vic.getEditPalBank(), (uint8_t)3);
 }
 
@@ -1717,8 +1728,8 @@ void fcmScreen(Vic4Fixture& f) {
     f.vic.ioWrite(nullptr, 0xD069, 0x20);
     f.vic.ioWrite(nullptr, 0xD06A, 0x00);
     f.bus.write8(0x0400, 1);
-    f.bus.write8(0x2040, 5);
-    f.bus.write8(0x2041, 0);
+    f.bus.write8(0x0040, 5);                          // glyph * 64
+    f.bus.write8(0x0041, 0);
     f.colorRam[0] = 0x01;
 }
 } // namespace
@@ -1750,12 +1761,12 @@ TEST_CASE(vic4_pixel_source_fcm_text) {
     ASSERT_EQ(s.mode, PS::FCM);
     ASSERT_EQ(s.screenAddr, 0x0400u);
     ASSERT_EQ(s.colorAddr, 0u);
-    ASSERT_EQ(s.dataAddr, 0x2040u);
+    ASSERT_EQ(s.dataAddr, 0x0040u);   // glyph * 64
     ASSERT_EQ(s.charNum, 1);
     ASSERT_EQ(s.color, 5);
     ASSERT_EQ(s.bits, 8);
     ASSERT(f.vic.pixelSource(px + 2, py + 2, s));     // row 1, pixel 1
-    ASSERT_EQ(s.dataAddr, 0x2049u);
+    ASSERT_EQ(s.dataAddr, 0x0049u);
     ASSERT_EQ(s.charRow, 1);
     ASSERT(f.vic.pixelSource(px + 16, py, s));        // the next cell
     ASSERT_EQ(s.column, 1);
@@ -1865,5 +1876,317 @@ TEST_CASE(vic4_pixel_source_follows_the_frame_drawn_line_by_line) {
     PS s;
     ASSERT(f.vic.pixelSource(VIC4::V4_DISPLAY_X, VIC4::V4_DISPLAY_Y, s));
     ASSERT_EQ(s.charNum, 2);
-    ASSERT_EQ(s.dataAddr, 0x2080u);
+    ASSERT_EQ(s.dataAddr, 0x0080u);
+}
+
+// ---------------------------------------------------------------------------
+// Text modes through the raster buffer (#467): viciv.vhdl's CHR16 fields,
+// GOTOX / RRB, attributes, unlocked VIC-II modes
+// ---------------------------------------------------------------------------
+
+namespace {
+// 40 columns, screen $0400, character set $2000, CHR16 (two bytes a cell)
+struct Chr16 {
+    Vic4Fixture f;
+    std::vector<uint32_t> buf = std::vector<uint32_t>((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    explicit Chr16(uint8_t d054 = VIC4::D054_CHR16) {
+        f.unlock();
+        f.vic.ioWrite(nullptr, 0xD054, d054);
+        f.vic.ioWrite(nullptr, 0xD020, 0x00);
+        f.vic.ioWrite(nullptr, 0xD021, 0x06);
+        f.vic.ioWrite(nullptr, 0xD058, 80);              // LINESTEP: 40 cells of 2 bytes
+        f.vic.ioWrite(nullptr, 0xD059, 0);
+        f.vic.ioWrite(nullptr, 0xD060, 0x00);
+        f.vic.ioWrite(nullptr, 0xD061, 0x04);
+        f.vic.ioWrite(nullptr, 0xD068, 0x00);
+        f.vic.ioWrite(nullptr, 0xD069, 0x20);
+        f.vic.ioWrite(nullptr, 0xD06A, 0x00);
+        for (int i = 0; i < 40; ++i) cell(i, 0x20, 0, 0, 0);   // blank glyph $20
+    }
+    /** Cell n of row 0: screen bytes and colour bytes. */
+    void cell(int n, uint8_t lo, uint8_t hi, uint8_t c0, uint8_t c1, int row = 0) {
+        f.bus.write8(0x0400 + row * 80 + n * 2, lo);
+        f.bus.write8(0x0401 + row * 80 + n * 2, hi);
+        f.colorRam[row * 80 + n * 2] = c0;
+        f.colorRam[row * 80 + n * 2 + 1] = c1;
+    }
+    void glyph(uint32_t num, int row, uint8_t bits) { f.bus.write8(0x2000 + num * 8 + row, bits); }
+    void render() { f.vic.renderFrame(buf.data()); }
+    /** Buffer pixel x (two physical pixels in 40 columns), character line y of row 0. */
+    uint32_t at(int x, int y = 0) const { return buf[(size_t)(VIC4::V4_DISPLAY_Y + 2 * y) * VIC4::V4_FRAME_W + VIC4::V4_DISPLAY_X + 2 * x]; }
+    uint32_t pal(uint8_t c, uint8_t bank = 0) const { return f.vic.getPaletteRGBA(c, c < 16 ? 3 : bank); }
+};
+} // namespace
+
+TEST_CASE(vic4_chr16_13bit_glyph_and_trim) {
+    Chr16 t;
+    t.cell(0, 0x34, 0x12, 0, 5);                     // glyph $1234 (screen 1 bits 4-0)
+    t.glyph(0x1234, 0, 0xFF);
+    t.cell(1, 0x01, 0x60, 0, 7);                     // glyph 1, trimmed by 3 (bits 7-5): 5 wide
+    t.glyph(1, 0, 0xFF);
+    t.cell(2, 0x02, 0, 0, 2);
+    t.glyph(2, 0, 0xFF);
+    t.render();
+    ASSERT_EQ(t.at(0), t.pal(5));
+    ASSERT_EQ(t.at(7), t.pal(5));
+    ASSERT_EQ(t.at(8), t.pal(7));
+    ASSERT_EQ(t.at(12), t.pal(7));
+    ASSERT_EQ(t.at(13), t.pal(2));                   // the next cell follows the trimmed one
+}
+
+TEST_CASE(vic4_chr16_reverse_is_a_colour_attribute) {
+    Chr16 t;
+    t.f.vic.ioWrite(nullptr, 0xD031, VIC3::D031_ATTR);
+    t.cell(0, 0x01, 0x20, 0, 0x25);                  // screen 1 bits 7-5 trim (1), not reverse; colour 1 bit 5 = reverse
+    t.glyph(1, 0, 0xF0);
+    t.cell(1, 0x02, 0, 0, 2);
+    t.glyph(2, 0, 0xFF);
+    t.render();
+    ASSERT_EQ(t.at(0), t.pal(6));                    // reversed: the set bits show the background
+    ASSERT_EQ(t.at(4), t.pal(5));
+    ASSERT_EQ(t.at(6), t.pal(5));
+    ASSERT_EQ(t.at(7), t.pal(2));                    // 7 pixels wide: the next cell starts
+}
+
+TEST_CASE(vic4_gotox_overdraws_and_transparency) {
+    Chr16 t;
+    t.glyph(1, 0, 0xFF);
+    t.glyph(2, 0, 0x0F);                             // left half clear
+    t.cell(0, 0x01, 0, 0, 5);                        // pixels 0-7 colour 5
+    t.cell(1, 0x01, 0, 0, 5);                        // 8-15
+    t.cell(2, 0x04, 0, 0x10, 0);                     // GOTOX 4
+    t.cell(3, 0x02, 0, 0, 7);                        // 4-11: clear left half painted with the background
+    t.cell(4, 0x0C, 0, 0x90, 0);                     // GOTOX 12, background pixels not painted
+    t.cell(5, 0x02, 0, 0, 2);                        // 12-19: left half transparent
+    t.cell(6, 0x40, 0x01, 0x10, 0);                  // GOTOX 320: the line runs to the edge
+    t.render();
+    ASSERT_EQ(t.at(3), t.pal(5));
+    ASSERT_EQ(t.at(4), t.pal(6));                    // char 2's 0 pixel, background painted
+    ASSERT_EQ(t.at(8), t.pal(7));
+    ASSERT_EQ(t.at(12), t.pal(5));                   // transparent: cell 1 shows through
+    ASSERT_EQ(t.at(15), t.pal(5));
+    ASSERT_EQ(t.at(16), t.pal(2));
+    ASSERT_EQ(t.at(19), t.pal(2));
+
+    // Without the last GOTOX the line ends where painting did
+    t.cell(6, 0x20, 0, 0, 0);
+    t.render();
+    ASSERT_EQ(t.at(16), t.pal(2));
+}
+
+TEST_CASE(vic4_gotox_line_ends_at_the_last_pixel_painted) {
+    Chr16 t;
+    t.glyph(1, 0, 0xFF);
+    for (int i = 0; i < 4; ++i) t.cell(i, 0x01, 0, 0, 5);   // 0-31
+    t.cell(4, 0x00, 0, 0x10, 0);                     // GOTOX 0
+    t.cell(5, 0x01, 0, 0, 7);                        // 0-7 again
+    t.cell(6, 0xFF, 0xFF, 0, 0);                     // end of line
+    t.render();
+    ASSERT_EQ(t.at(0), t.pal(7));
+    ASSERT_EQ(t.at(7), t.pal(7));
+    ASSERT_EQ(t.at(8), t.pal(6));                    // beyond the last write: the screen colour
+    ASSERT_EQ(t.at(20), t.pal(6));
+}
+
+TEST_CASE(vic4_gotox_rowmask) {
+    Chr16 t;
+    t.glyph(1, 0, 0xFF);
+    t.glyph(1, 1, 0xFF);
+    t.cell(0, 0x00, 0, 0x18, 0x01);                  // GOTOX 0, row mask: only character line 0
+    t.cell(1, 0x01, 0, 0, 5);
+    t.render();
+    ASSERT_EQ(t.at(0, 0), t.pal(5));
+    ASSERT_EQ(t.at(0, 1), t.pal(6));
+}
+
+TEST_CASE(vic4_chr16_flips) {
+    Chr16 t;
+    t.glyph(1, 0, 0x80);
+    t.glyph(1, 7, 0x01);
+    t.cell(0, 0x01, 0, 0x40, 5);                     // horizontal flip
+    t.cell(1, 0x01, 0, 0x80, 5);                     // vertical flip: line 0 shows glyph line 7
+    t.render();
+    ASSERT_EQ(t.at(0), t.pal(6));
+    ASSERT_EQ(t.at(7), t.pal(5));
+    ASSERT_EQ(t.at(15), t.pal(5));
+    ASSERT_EQ(t.at(8), t.pal(6));
+}
+
+TEST_CASE(vic4_fcm_y_offset_from_gotox) {
+    Chr16 t(VIC4::D054_CHR16 | VIC4::D054_FCLRLO);
+    // glyph $80 at $2000; line 2 of it at $2010
+    t.f.bus.write8(0x2010, 0x09);
+    t.f.bus.write8(0x2000, 0x03);
+    t.cell(0, 0x00, 0x40, 0x10, 0);                  // GOTOX 0, Y offset 2 (screen 1 bits 7-5)
+    t.cell(1, 0x80, 0, 0, 1);
+    t.render();
+    ASSERT_EQ(t.at(0, 0), t.pal(9));                 // line 0 shows glyph line 2
+    t.cell(0, 0x00, 0x50, 0x10, 0);                  // bit 4: downward
+    t.f.bus.write8(0x2000 + 2 * 8, 0x00);
+    t.render();
+    ASSERT_EQ(t.at(0, 2), t.pal(3));                 // line 2 shows glyph line 0
+}
+
+TEST_CASE(vic4_ncm_hflip_and_width) {
+    Chr16 t(VIC4::D054_CHR16 | VIC4::D054_FCLRLO);
+    t.f.bus.write8(0x2000, 0x21);                    // pixels 1, 2
+    t.f.bus.write8(0x2007, 0x43);                    // pixels 3, 4 (the last two)
+    t.cell(0, 0x80, 0, 0x08, 0x50);                  // NCM: 16 pixels
+    t.cell(1, 0x80, 0, 0x48, 0x50);                  // NCM, flipped
+    t.render();
+    ASSERT_EQ(t.at(0), t.pal(0x51));
+    ASSERT_EQ(t.at(1), t.pal(0x52));
+    ASSERT_EQ(t.at(14), t.pal(0x53));
+    ASSERT_EQ(t.at(16), t.pal(0x54));                // flipped: the last byte first, nibbles swapped
+    ASSERT_EQ(t.at(17), t.pal(0x53));
+    ASSERT_EQ(t.at(31), t.pal(0x51));
+}
+
+TEST_CASE(vic4_attr_bold_underline_blink) {
+    Chr16 t;
+    t.f.vic.ioWrite(nullptr, 0xD031, VIC3::D031_ATTR);
+    t.glyph(1, 0, 0xFF);
+    t.cell(0, 0x01, 0, 0, 0x43);                     // bold: colour + 16
+    t.cell(1, 0x20, 0, 0, 0x83);                     // underline: line 7 only
+    t.cell(2, 0x01, 0, 0, 0x13);                     // blink: hidden in the first phase
+    t.render();
+    ASSERT_EQ(t.at(0), t.pal(0x13));
+    ASSERT_EQ(t.at(8, 0), t.pal(6));
+    ASSERT_EQ(t.at(8, 7), t.pal(3));
+    ASSERT_EQ(t.at(16), t.pal(6));
+}
+
+TEST_CASE(vic4_bold_reverse_selects_the_alternate_palette) {
+    Chr16 t;
+    t.f.vic.ioWrite(nullptr, 0xD031, VIC3::D031_ATTR);
+    t.f.vic.ioWrite(nullptr, 0xD030, VIC3::D030_PAL);         // colours 0-15 from the banks
+    t.f.vic.ioWrite(nullptr, 0xD070, 0x41);                  // edit bank 1; alternate = bank 1
+    t.f.vic.ioWrite(nullptr, 0xD106, 0x0F);                  // bank 1 colour 6: red
+    t.f.vic.ioWrite(nullptr, 0xD206, 0x00);
+    t.f.vic.ioWrite(nullptr, 0xD306, 0x00);
+    t.glyph(1, 0, 0x00);
+    t.cell(0, 0x01, 0, 0, 0x65);                     // bold + reverse: no inversion, the alternate palette
+    t.cell(1, 0x01, 0, 0, 0x05);
+    t.render();
+    ASSERT(t.f.vic.getPaletteRGBA(6, 1) != t.f.vic.getPaletteRGBA(6, 0));
+    ASSERT_EQ(t.at(0), t.f.vic.getPaletteRGBA(6, 1));   // the background, from bank 1
+    ASSERT_EQ(t.at(8), t.f.vic.getPaletteRGBA(6, 0));   // a plain cell: bank 0
+}
+
+TEST_CASE(vic4_unlocked_bitmap_modes) {
+    Vic4Fixture f;
+    f.unlock();
+    f.vic.ioWrite(nullptr, 0xD011, 0x3B);            // bitmap (a legacy write: 40 columns, screen from $D018)
+    f.vic.ioWrite(nullptr, 0xD018, 0x18);            // screen $0400, bitmap $2000
+    f.vic.ioWrite(nullptr, 0xD06A, 0x00);            // CHARPTR bits 23-16 (mmsim resets them to $02)
+    f.vic.ioWrite(nullptr, 0xD020, 0);
+    f.vic.ioWrite(nullptr, 0xD021, 0);
+    f.bus.write8(0x0401, 0x15);                      // cell 1: 1 on 5
+    f.bus.write8(0x2008, 0xC0);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    f.vic.renderFrame(buf.data());
+    auto at = [&](int x, int y) { return buf[(size_t)(VIC4::V4_DISPLAY_Y + 2 * y) * VIC4::V4_FRAME_W + VIC4::V4_DISPLAY_X + 2 * x]; };
+    ASSERT_EQ(at(8, 0), f.vic.getPaletteRGBA(1, 3));
+    ASSERT_EQ(at(10, 0), f.vic.getPaletteRGBA(5, 3));
+
+    f.vic.ioWrite(nullptr, 0xD016, 0xD8);            // multicolour
+    f.colorRam[1] = 0x0E;
+    f.bus.write8(0x2008, 0x1B);                      // 00 01 10 11
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(at(8, 0), f.vic.getPaletteRGBA(0, 3));
+    ASSERT_EQ(at(10, 0), f.vic.getPaletteRGBA(1, 3));   // 01: screen high nibble
+    ASSERT_EQ(at(12, 0), f.vic.getPaletteRGBA(5, 3));   // 10: screen low nibble
+    ASSERT_EQ(at(14, 0), f.vic.getPaletteRGBA(0x0E, 3));// 11: colour RAM
+}
+
+TEST_CASE(vic4_unlocked_multicolour_and_ecm_text) {
+    Vic4Fixture f;
+    f.unlock();
+    f.vic.ioWrite(nullptr, 0xD018, 0x18);            // screen $0400, characters $2000
+    f.vic.ioWrite(nullptr, 0xD06A, 0x00);
+    f.vic.ioWrite(nullptr, 0xD016, 0xD8);            // multicolour
+    f.vic.ioWrite(nullptr, 0xD020, 0);
+    f.vic.ioWrite(nullptr, 0xD021, 1);
+    f.vic.ioWrite(nullptr, 0xD022, 2);
+    f.vic.ioWrite(nullptr, 0xD023, 3);
+    f.vic.ioWrite(nullptr, 0xD024, 4);
+    f.bus.write8(0x0400, 0x41);
+    f.bus.write8(0x2000 + 0x41 * 8, 0x1B);           // 00 01 10 11
+    f.colorRam[0] = 0x0D;                            // colour 8+: multicolour, 11 = colour 5
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    f.vic.renderFrame(buf.data());
+    auto at = [&](int x) { return buf[(size_t)VIC4::V4_DISPLAY_Y * VIC4::V4_FRAME_W + VIC4::V4_DISPLAY_X + 2 * x]; };
+    ASSERT_EQ(at(0), f.vic.getPaletteRGBA(1, 3));
+    ASSERT_EQ(at(2), f.vic.getPaletteRGBA(2, 3));
+    ASSERT_EQ(at(4), f.vic.getPaletteRGBA(3, 3));
+    ASSERT_EQ(at(6), f.vic.getPaletteRGBA(5, 3));
+
+    f.vic.ioWrite(nullptr, 0xD016, 0xC8);            // ECM: $41 = glyph 1 on $D022
+    f.vic.ioWrite(nullptr, 0xD011, 0x5B);
+    f.bus.write8(0x2008, 0x80);
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(at(0), f.vic.getPaletteRGBA(0x0D, 3));
+    ASSERT_EQ(at(1), f.vic.getPaletteRGBA(2, 3));
+}
+
+TEST_CASE(vic4_chrxscl_scales_the_buffer) {
+    Chr16 t;
+    t.f.vic.ioWrite(nullptr, 0xD05A, 60);            // half the default: each buffer pixel twice as wide
+    t.glyph(1, 0, 0x80);
+    t.cell(0, 0x01, 0, 0, 5);
+    t.render();
+    const uint32_t* row = t.buf.data() + (size_t)VIC4::V4_DISPLAY_Y * VIC4::V4_FRAME_W + VIC4::V4_DISPLAY_X;
+    ASSERT_EQ(row[3], t.pal(5));
+    ASSERT_EQ(row[4], t.pal(6));
+}
+
+TEST_CASE(vic4_alpha_glyph_blends_with_alphen) {
+    Chr16 t(VIC4::D054_CHR16 | VIC4::D054_FCLRLO);
+    t.f.bus.write8(0x2000, 0xFF);
+    t.f.bus.write8(0x2001, 0x80);
+    t.cell(0, 0x80, 0, 0x20, 0x01);                  // alpha, colour 1 (white) on 6 (blue)
+    t.render();
+    ASSERT_EQ(t.at(0), t.pal(1));                    // ALPHEN off: solid foreground
+    ASSERT_EQ(t.at(1), t.pal(1));
+    t.f.vic.ioWrite(nullptr, 0xD054, VIC4::D054_CHR16 | VIC4::D054_FCLRLO | VIC4::D054_ALPHEN);
+    t.render();
+    ASSERT_EQ(t.at(0), t.pal(1));
+    const uint32_t mid = t.at(1), w = t.pal(1), b = t.pal(6);
+    ASSERT(mid != w && mid != b);
+    ASSERT_EQ((mid >> 16) & 0xFF, (((w >> 16) & 0xFF) * 0x80 + ((b >> 16) & 0xFF) * 0x7F) / 255);
+}
+
+TEST_CASE(vic4_palrom_colours_0_15_from_bank_3) {
+    Chr16 t;
+    t.f.vic.ioWrite(nullptr, 0xD070, 0x00);          // edit bank 0
+    t.f.vic.ioWrite(nullptr, 0xD105, 0x0F);
+    t.glyph(1, 0, 0xFF);
+    t.cell(0, 0x01, 0, 0, 5);
+    t.render();
+    ASSERT_EQ(t.at(0), t.f.vic.getPaletteRGBA(5, 3));   // $D030 bit 2 clear: bank 3
+    t.f.vic.ioWrite(nullptr, 0xD030, VIC3::D030_PAL);
+    t.render();
+    ASSERT_EQ(t.at(0), t.f.vic.getPaletteRGBA(5, 0));
+    ASSERT(t.f.vic.getPaletteRGBA(5, 0) != t.f.vic.getPaletteRGBA(5, 3));
+}
+
+TEST_CASE(vic4_pixel_source_follows_gotox) {
+    Chr16 t;
+    t.glyph(1, 0, 0xFF);
+    t.cell(0, 0x01, 0, 0, 5);
+    t.cell(1, 0x04, 0, 0x10, 0);                     // GOTOX 4
+    t.cell(2, 0x01, 0, 0, 7);
+    t.cell(3, 0x40, 0x01, 0x10, 0);
+    t.f.vic.setPixelSourceTracking(true);
+    t.render();
+    IVideoInspect::PixelSource s;
+    ASSERT(t.f.vic.pixelSource(VIC4::V4_DISPLAY_X + 2 * 5, VIC4::V4_DISPLAY_Y, s));
+    ASSERT_EQ(s.column, 2);
+    ASSERT_EQ(s.screenAddr, 0x0404u);
+    ASSERT_EQ(s.colorAddr, 4u);
+    ASSERT_EQ(s.dataAddr, 0x2008u);
+    ASSERT_EQ(s.bit, 6);
+    ASSERT_EQ(s.color, 7);
+    ASSERT(t.f.vic.pixelSource(VIC4::V4_DISPLAY_X + 2 * 2, VIC4::V4_DISPLAY_Y, s));
+    ASSERT_EQ(s.column, 0);
 }
