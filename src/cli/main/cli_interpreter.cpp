@@ -21,6 +21,7 @@ volatile sig_atomic_t g_interrupted = 0;
 #include "libdevices/main/iaudio_output.h"
 #include "libdevices/main/ikeyboard_matrix.h"
 #include "libdevices/main/io_registry.h"
+#include "libdevices/main/disk_file.h"
 #include "libdevices/main/idevice_inspectable.h"
 #include "plugin_command_registry.h"
 #include "libdebug/main/expression_evaluator.h"
@@ -681,6 +682,29 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
             m_output("Stopped after " + std::to_string(steps) + " steps.\n");
         }
         showRegisters();
+    } else if (cmd == "ready") {
+        // Run until BASIC waits at READY, on a machine that can tell (#455)
+        if (!m_ctx.machine || !m_ctx.cpu) { m_output("No machine created.\n"); return; }
+        if (!m_ctx.machine->atReadyPrompt) { m_output("This machine has no READY check.\n"); return; }
+        uint64_t maxSteps = 300000000;
+        if (std::string n; ss >> n) maxSteps = std::stoull(n);
+        uint64_t steps = 0;
+        g_interrupted = 0;
+        while (!m_ctx.machine->atReadyPrompt() && steps < maxSteps && !g_interrupted) {
+            if (m_ctx.machine->schedulerStep) m_ctx.machine->schedulerStep(*m_ctx.machine);
+            else m_ctx.cpu->step();
+            ++steps;
+            if (m_ctx.dbg && m_ctx.dbg->isPaused()) break;
+        }
+        if (m_ctx.machine->atReadyPrompt())
+            m_output("READY after " + std::to_string(steps) + " steps.\n");
+        else if (g_interrupted)
+            m_output("Interrupted.\n");
+        else if (m_ctx.dbg && m_ctx.dbg->isPaused())
+            m_output("Breakpoint hit before READY.\n");
+        else
+            m_output("No READY after " + std::to_string(steps) + " steps.\n");
+        g_interrupted = 0;
     } else if (cmd == "load") {
         if (!m_ctx.bus) { m_output("No machine created.\n"); return; }
         std::string path, expr;
@@ -700,7 +724,40 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
             // address translation (C64, VIC-20) this is the same as the
             // CPU's dataBus.
             IBus* loadBus = m_ctx.machine->buses[0].bus;
-            if (auto* loader = ImageLoaderRegistry::instance().findLoader(path)) {
+            m_ctx.lastLoadBasic = false;
+            auto* loader = ImageLoaderRegistry::instance().findLoader(path);
+            // A disk image goes on the default drive (unit 8 on the CBM
+            // machines), not to a loader that copies its first file in (#455)
+            static const char* const kDiskExts[] = {"d64", "d71", "d80", "d81", "d82", "g64", "g71", "p64", "dnp"};
+            const std::string ext = diskfile::imageExt(path);
+            int diskUnit = 0;
+            IOHandler* diskDrive = nullptr;
+            if (!hasAddr && m_ctx.machine->ioRegistry && m_ctx.machine->ioRegistry->defaultDiskUnit() >= 0 &&
+                std::find(std::begin(kDiskExts), std::end(kDiskExts), ext) != std::end(kDiskExts))
+                diskDrive = m_ctx.machine->ioRegistry->mountDiskDefault(path, &diskUnit);
+            // A PRG at READY: in as LOAD puts it, with BASIC's pointers set
+            std::vector<uint8_t> prg;
+            if (!diskDrive && !hasAddr && loader && std::string(loader->name()).find("PRG") != std::string::npos &&
+                m_ctx.machine->atReadyPrompt && m_ctx.machine->injectPrg && m_ctx.machine->atReadyPrompt()) {
+                std::ifstream f(path, std::ios::binary);
+                prg.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+            }
+            if (diskDrive) {
+                m_output("Mounted '" + path + "' on " + diskDrive->name() + " unit " + std::to_string(diskUnit) + "\n");
+            } else if (prg.size() >= 3) {
+                bool basic = false;
+                std::string err;
+                if (m_ctx.machine->injectPrg(prg, &basic, err)) {
+                    const uint32_t load = prg[0] | (prg[1] << 8);
+                    char range[40];
+                    snprintf(range, sizeof range, "$%04X-$%04X", load, (unsigned)(load + prg.size() - 3));
+                    m_output("Loaded '" + path + "' at READY, " + range + (basic ? " (BASIC: RUN starts it)" : "") + "\n");
+                    m_ctx.lastLoadBasic = basic;
+                    m_ctx.lastLoadAddr = basic ? 0 : load;
+                } else {
+                    m_output("Can't load '" + path + "': " + err + "\n");
+                }
+            } else if (loader) {
                 if (loader->load(path, loadBus, m_ctx.machine, addr)) {
                     m_output("Loaded '" + path + "' using " + loader->name() + "\n");
                     // Extract load address if not provided (for .prg)
@@ -3596,7 +3653,9 @@ void CliInterpreter::printHelpOverview() {
 void CliInterpreter::printHelpCategory(const std::string& category) {
     if (category == "loading") {
         m_output("LOADING - Program and Cartridge Loading Commands:\n"
-                 "  load <path> [addr]  - Load a program/binary file at address (quote a path with spaces)\n"
+                 "  load <path> [addr]  - Load a program/binary file at address (quote a path with spaces);\n"
+                 "                        a CBM disk image goes on the default drive, a PRG at READY sets BASIC's pointers\n"
+                 "  ready [steps]       - Run until BASIC waits at READY (Commodore machines)\n"
                  "  load-vice <path>    - Load a VICE snapshot (.vsf) file\n"
                  "  save-vice <path>    - Save current state to VICE snapshot file\n"
                  "  cart <path>         - Attach a cartridge image\n"

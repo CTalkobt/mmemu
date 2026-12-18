@@ -23,6 +23,7 @@ struct CliContext {
     IAssembler* assem = nullptr;
     DebugContext* dbg = nullptr;
     uint32_t lastLoadAddr = 0;
+    bool lastLoadBasic = false;     // the last `load` put a BASIC program in at READY: `RUN` starts it
     bool quit = false;
     std::string assemblerOverride;  // Set by "config assembler <name>"
     std::string startSpeed;         // applied to each created machine ("real", "max", MHz; "" = leave as created)

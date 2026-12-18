@@ -9,6 +9,7 @@
 #include <csignal>
 #include <cstdlib>
 #include "cli_interpreter.h"
+#include "libcore/main/image_loader.h"
 #include "gdb_server.h"
 #include "serial_monitor_server.h"
 #include "vice_monitor_server.h"
@@ -150,15 +151,26 @@ int main(int argc, char *argv[]) {
     uint16_t serialMonitorPort = 0;
     uint16_t viceMonitorPort = 0;
     bool autoRun = false;
+    auto bootToReady = [&]() {
+        if (ctx.machine && ctx.machine->atReadyPrompt && !ctx.machine->atReadyPrompt())
+            interpreter.processLine("ready");
+    };
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if ((arg == "--machine" || arg == "-m") && i + 1 < argc) {
             interpreter.processLine("create " + std::string(argv[++i]));
         } else if ((arg == "--mount" || arg == "-i") && i + 1 < argc) {
+            const std::string path = argv[++i];
+            // A PRG on a machine whose boot clears memory (the Commodores):
+            // boot to READY first, then it goes in as LOAD puts it (#455)
+            if (const auto* loader = ImageLoaderRegistry::instance().findLoader(path);
+                loader && std::string(loader->name()).find("PRG") != std::string::npos)
+                bootToReady();
             std::ostringstream cmd;                     // quoted: the path may have spaces
-            cmd << "load " << std::quoted(std::string(argv[++i]));
+            cmd << "load " << std::quoted(path);
             interpreter.processLine(cmd.str());
         } else if ((arg == "--type" || arg == "-t") && i + 1 < argc) {
+            bootToReady();                              // keys typed during the boot are lost
             interpreter.processLine("type " + std::string(argv[++i]));
         } else if (arg == "--run") {
             autoRun = true;
@@ -173,8 +185,10 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    // Auto-start: run from the loaded PRG address
+    // Auto-start: RUN a BASIC program put in at READY, else run from the
+    // loaded PRG's address
     if (autoRun && ctx.cpu) {
+        if (ctx.lastLoadBasic) interpreter.processLine("type RUN\\n");
         interpreter.processLine("run");
     }
 
