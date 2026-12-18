@@ -159,8 +159,10 @@ which on the MEGA65 is the 28-bit memory, whatever the CPU's MAP shows.
   16-bit view (`m10000` is `m0`).
 - `Z0,80002010,1` stops only when the instruction at the CPU address is
   fetched from physical `$2010`: ROM mapped at the same CPU address doesn't
-  fire it. The address comes from the MAP registers; ROM switched in by
-  `$D030` or the CPU port is not told apart.
+  fire it. The address is the one the read comes from: a MAP'd block, else
+  ROM the CPU port or `$D030` banks in (KERNAL `$2E000`, BASIC `$2A000`,
+  character ROM `$2D000`, `$D030`'s `$28000`-`$2FFFF`), else the CPU address.
+  While the hypervisor runs, `$8000`-`$BFFF` is `$FFF8000`-`$FFFBFFF`.
 
 ### Stepping (#439, #444)
 

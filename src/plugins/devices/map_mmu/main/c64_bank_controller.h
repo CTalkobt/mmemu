@@ -57,6 +57,14 @@ public:
      * 1 it serves all 256 bytes from `*rom`, -1 anything else.
      */
     int pageSource(int page, const uint8_t** rom) const;
+    /** Where the full ROM image lives in physical memory (the MEGA65: $20000). */
+    void setRomPhysBase(uint32_t phys) { m_romPhys = phys; m_romPhysKnown = true; }
+    /**
+     * Whether a read of CPU address `addr` comes from the ROM now ($01, $D030,
+     * MAP and the hypervisor as ioRead() sees them), and if so its physical
+     * address. False for ROM outside the full image or with no base set.
+     */
+    bool romPhysical(uint32_t addr, uint32_t* phys) const;
     /** Called when anything pageSource() depends on here changes ($00, $01, the ROMs, reset). */
     void setOnChange(std::function<void()> fn) { m_onChange = std::move(fn); }
 
@@ -102,7 +110,12 @@ private:
     bool charen() const { return (effectivePort() >> 2) & 1; }
     uint8_t effectivePort() const { return m_portOut | ~m_portDDR; }
 
+    uint32_t m_romPhys = 0;
+    bool     m_romPhysKnown = false;
+
     bool isBlockMapped(int block) const;
+    /** The ROM byte a read of `addr` gets, or nullptr if the ROM doesn't claim it. */
+    const uint8_t* romAt(uint32_t addr) const;
     void updateOverlays();
 
     std::function<uint8_t()> m_d030Query;

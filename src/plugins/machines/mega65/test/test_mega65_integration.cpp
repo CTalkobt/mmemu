@@ -1282,3 +1282,70 @@ TEST_CASE(mega65_fast_reads_match_through_a_boot) {
     ASSERT_EQ(mismatches, 0L);
     delete desc;
 }
+
+// Physical breakpoints (#443): an instruction's physical address follows the
+// ROM that $01 and $D030 bank in (gs4510.vhdl resolve_address_to_long: KERNAL
+// $2E000, BASIC $2A000, $D030 $28000/$2A000/$2C000/$2E000, reads only), the
+// MAP'd blocks over both, and the hypervisor's memory at $FFF8000.
+#include "libdebug/main/debug_context.h"
+#include "libdebug/main/breakpoint_list.h"
+TEST_CASE(mega65_physical_address_follows_rom_banking) {
+    ensureMega65Registered();
+    auto* desc = MachineRegistry::instance().createMachine("mega65");
+    ASSERT(desc != nullptr);
+    auto* cpu  = static_cast<MOS45GS02*>(desc->cpus[0].cpu);
+    auto* bank = dynamic_cast<C64BankController*>(desc->ioRegistry->findHandler("C64BankCtrl"));
+    ASSERT(bank);
+    IMapController* mmu = cpu->getMapMmu();
+    ASSERT(mmu != nullptr);
+    auto* io = desc->ioRegistry;
+
+    if (cpu->isHypervisor()) {                     // reset enters HYPPO (if installed)
+        ASSERT_EQ(mmu->resolvePhysical(0x8123), 0xFFF8123u);
+        cpu->exitHypervisor();
+    }
+    mmu->clearMapState();
+    io->dispatchWrite(nullptr, 0xD02F, 0x47);      // MEGA65 I/O: $D030 banks
+    io->dispatchWrite(nullptr, 0xD02F, 0x53);
+    io->dispatchWrite(nullptr, 0xD030, 0x00);
+
+    bank->setPort(0x2F, 0x37);                     // BASIC + KERNAL + I/O
+    ASSERT_EQ(mmu->resolvePhysical(0xE123), 0x2E123u);
+    ASSERT_EQ(mmu->resolvePhysical(0xA456), 0x2A456u);
+    ASSERT_EQ(mmu->resolvePhysical(0x8000), 0x8000u);
+    ASSERT_EQ(mmu->resolvePhysical(0x2010), 0x2010u);
+    bank->setPort(0x2F, 0x33);                     // character ROM at $D000
+    ASSERT_EQ(mmu->resolvePhysical(0xD010), 0x2D010u);
+    bank->setPort(0x2F, 0x34);                     // all RAM
+    ASSERT_EQ(mmu->resolvePhysical(0xE123), 0xE123u);
+    ASSERT_EQ(mmu->resolvePhysical(0xA456), 0xA456u);
+    ASSERT_EQ(mmu->resolvePhysical(0xD010), 0xD010u);
+
+    io->dispatchWrite(nullptr, 0xD030, 0xB8);      // ROM8 + ROMA + ROMC + ROME
+    ASSERT_EQ(mmu->resolvePhysical(0x8001), 0x28001u);
+    ASSERT_EQ(mmu->resolvePhysical(0xA001), 0x2A001u);
+    ASSERT_EQ(mmu->resolvePhysical(0xC001), 0x2C001u);
+    ASSERT_EQ(mmu->resolvePhysical(0xF001), 0x2F001u);
+
+    MapState ms{};                                 // MAP block 7 to $3E000
+    ms.enables = 0x80;
+    ms.offsets[7] = 0x30000;
+    mmu->setMapState(ms);
+    ASSERT_EQ(mmu->resolvePhysical(0xF001), 0x3F001u);
+    ASSERT_EQ(mmu->resolvePhysical(0xC001), 0x2C001u);
+
+    // A physical breakpoint on the KERNAL fires for the ROM, not the RAM under it
+    mmu->clearMapState();
+    io->dispatchWrite(nullptr, 0xD030, 0x00);
+    DebugContext dbg(cpu, desc->cpus[0].dataBus);
+    BreakpointList bps;
+    bps.add(0x2E123, BreakpointType::EXEC, true);
+    bank->setPort(0x2F, 0x37);
+    ASSERT(bps.checkExec(0xE123, &dbg) != nullptr);
+    bank->setPort(0x2F, 0x34);
+    ASSERT(bps.checkExec(0xE123, &dbg) == nullptr);
+    bps.add(0xE123, BreakpointType::EXEC, true);
+    ASSERT(bps.checkExec(0xE123, &dbg) != nullptr);
+
+    delete desc;
+}
