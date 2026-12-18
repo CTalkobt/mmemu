@@ -37,10 +37,11 @@ void VIC4::reset() {
     m_extRegs[0x24] = 0x00; // COLPTRLSB
     m_extRegs[0x25] = 0x00; // COLPTRMSB
 
-    // $D068-$D06A: CHARPTR — character set base (24-bit), default $02D000
+    // $D068-$D06A: CHARPTR, character_set_address: 0 at power-on
+    // (viciv.vhdl); bits 15-14 follow the VIC-II bank, $D018 sets 13-11
     m_extRegs[0x28] = 0x00; // CHARPTRLSB
-    m_extRegs[0x29] = 0xD0; // CHARPTRMSB
-    m_extRegs[0x2A] = 0x02; // CHARPTRBNK
+    m_extRegs[0x29] = 0x00; // CHARPTRMSB
+    m_extRegs[0x2A] = 0x00; // CHARPTRBNK
 
     // $D06C-$D06E: sprite pointer address (viciv.vhdl vicii_sprite_pointer_address
     // reset x"00013F8"); re-derived by the legacy registers below
@@ -512,7 +513,8 @@ void VIC4::paintCharLine(int row, int cy) {
     const uint32_t rowOff = (uint32_t)row * lineStep;          // first_card_of_row
     const uint32_t scr = screenBase() + rowOff;
     const uint32_t colBase = (uint32_t)getColBase() + rowOff;
-    const uint32_t charBase = charBitmapBase();
+    // glyph_data_address is 20 bits: CHARPTR bits 23-20 aren't used
+    const uint32_t charBase = charBitmapBase() & 0xFFFFF;
     const uint32_t bitmapBase = charBase & (h640 ? ~0x3FFFu : ~0x1FFFu);
     const uint8_t screenCol = m_regs[BGCOL0];
     const uint8_t mc1Col = m_regs[BGCOL1], mc2Col = m_regs[BGCOL2], mc3Col = m_regs[BGCOL3];
@@ -680,7 +682,7 @@ void VIC4::paintCharLine(int row, int cy) {
         uint32_t dataAddr;
         if (text) {
             const int gy = vflip ? 7 - cy : cy;
-            dataAddr = charBase + (uint32_t)glyph * 8 + (uint32_t)gy;
+            dataAddr = (charBase + (uint32_t)glyph * 8 + (uint32_t)gy) & 0xFFFFF;
             cell.charNum = glyph; cell.charRow = (uint8_t)gy;
             if (!mcm) {
                 fg = colour; bg = ecm ? bgColour : screenCol;
@@ -694,7 +696,7 @@ void VIC4::paintCharLine(int row, int cy) {
         } else {
             // Bitmap: the cell's 8 bytes at bitmap base + card * 8 (16-bit
             // screen RAM counts two cards a cell)
-            dataAddr = bitmapBase + ((uint32_t)n * bpc + rowOff) * 8 + (uint32_t)cy;
+            dataAddr = (bitmapBase + ((uint32_t)n * bpc + rowOff) * 8 + (uint32_t)cy) & 0xFFFFF;
             cell.charRow = (uint8_t)cy;
             const uint8_t bfg = chr16 ? lo : (uint8_t)(lo >> 4);
             const uint8_t bbg = chr16 ? hi : (uint8_t)(lo & 0x0F);
@@ -1229,31 +1231,29 @@ void VIC4::renderBitplanes16(uint32_t* buf) {
             if (fx + pixScale <= geo.x0 || fx >= geo.x1) continue;
             const uint32_t off = lineOff + (uint32_t)(x >> 3) * 8;
             const int bitIdx = 7 - (x & 7);
-            uint8_t finalColor = 0;
-            for (int pair = 0; pair < 4; ++pair) {
-                if (!(bp16ens & (1 << pair))) {
-                    // One bit per plane
-                    for (int sub = 0; sub < 2; ++sub) {
-                        int bp = pair * 2 + sub;
-                        if (!(bpEnable & (1 << bp))) {
-                            if (bpComp & (1 << bp)) finalColor |= (1 << bp);
-                            continue;
-                        }
-                        int bit = (dmaPeek(addr[bp] + off) >> bitIdx) & 1;
-                        if (bpComp & (1 << bp)) bit ^= 1;
-                        if (bit) finalColor |= (1 << bp);
-                    }
+            // bitplanes.vhdl: the pixel starts as the border colour (viciv.vhdl
+            // draws the border under bitplanes), then planes 0-7 in turn: a
+            // plane sets its bit (its complement if disabled); a 16-colour
+            // plane ($D071) sets bits (i mod 4)+3..(i mod 4) to its 4-bit
+            // pixel unless that is 0. Plane 2 is the foreground flag.
+            uint8_t finalColor = m_regs[EXTCOL];
+            bool fg = false;
+            for (int bp = 0; bp < 8; ++bp) {
+                const uint8_t m = (uint8_t)(1 << bp);
+                if (!(bpEnable & m)) {
+                    finalColor = (uint8_t)((finalColor & ~m) | (bpComp & m));
+                    if (bp == 2) fg = (bpComp & m) != 0;
+                } else if (!(bp16ens & m)) {
+                    const bool bit = (((dmaPeek(addr[bp] + off) >> bitIdx) & 1) != 0) != ((bpComp & m) != 0);
+                    finalColor = (uint8_t)((finalColor & ~m) | (bit ? m : 0));
+                    if (bp == 2) fg = bit;
                 } else {
-                    // 16-colour: the pair is a layer, 0 transparent
-                    uint8_t nibble = 0;
-                    for (int sub = 0; sub < 2; ++sub) {
-                        int bp = pair * 2 + sub;
-                        if (!(bpEnable & (1 << bp))) continue;
-                        int bit = (dmaPeek(addr[bp] + off) >> bitIdx) & 1;
-                        if (bpComp & (1 << bp)) bit ^= 1;
-                        if (bit) nibble |= (1 << sub);
-                    }
-                    if (nibble) finalColor = (finalColor & ~(0x03 << (pair * 2))) | (nibble << (pair * 2));
+                    // bitplane.vhdl's 16-colour stream: a byte's low nibble,
+                    // then 0 till the next byte (taken as one byte every two
+                    // pixels, bytes 8 apart as the fetch steps them)
+                    const uint8_t nib = (x & 1) ? 0 : (dmaPeek(addr[bp] + lineOff + (uint32_t)(x >> 1) * 8) & 0x0F);
+                    const int sh = bp & 3;
+                    if (nib) finalColor = (uint8_t)((finalColor & ~(0x0F << sh)) | (nib << sh));
                 }
             }
             const uint32_t color = paletteRgb(finalColor, bpPal);
@@ -1262,6 +1262,7 @@ void VIC4::renderBitplanes16(uint32_t* buf) {
             for (int s2 = 0; s2 < pixScale; ++s2)
                 if (fx + s2 >= geo.x0 && fx + s2 < geo.x1) {
                     row[fx + s2] = color;
+                    m_fgMaskV4[(size_t)fy * V4_FRAME_W + fx + s2] = fg;
                     noteSrc(fx + s2, fy, planes);
                 }
         }

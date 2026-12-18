@@ -1114,66 +1114,73 @@ TEST_CASE(vic4_raster_delay_bit) {
 
 // --- 16-colour bitplanes ---
 
-TEST_CASE(vic4_bitplane16_basic) {
+// bitplanes.vhdl: the pixel starts as the border colour; planes 0-7 in turn
+// set their bit (the complement when disabled); a 16-colour plane ($D071)
+// sets bits (i mod 4)+3..(i mod 4) to its 4-bit pixel unless it is 0.
+// bitplane.vhdl's 16-colour stream gives a byte's low nibble, then 0.
+namespace {
+struct Planes {
     Vic4Fixture f;
-    f.unlock();
+    std::vector<uint32_t> buf = std::vector<uint32_t>((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    explicit Planes(uint8_t enable, uint8_t sixteen, uint8_t border) {
+        f.unlock();
+        f.vic.ioWrite(nullptr, 0xD031, VIC3::D031_BPM);
+        f.vic.ioWrite(nullptr, 0xD020, border);
+        f.vic.ioWrite(nullptr, 0xD032, enable);
+        for (int i = 0; i < 8; ++i) f.vic.ioWrite(nullptr, 0xD033 + i, 0x00);   // scan set 0
+        f.vic.ioWrite(nullptr, 0xD03B, 0);
+        f.vic.ioWrite(nullptr, 0xD03C, 0);
+        f.vic.ioWrite(nullptr, 0xD03D, 0);
+        f.vic.ioWrite(nullptr, 0xD071, sixteen);
+    }
+    /** Plane bp's byte at offset off (odd planes from the second 64 KB). */
+    void byte(int bp, uint32_t off, uint8_t v) { f.bus.write8((uint32_t)(bp & 1) << 16 | off, v); }
+    void render() { f.vic.renderFrame(buf.data()); }
+    uint32_t at(int x, int y = 0) const { return buf[(size_t)(VIC4::V4_DISPLAY_Y + 2 * y) * VIC4::V4_FRAME_W + VIC4::V4_DISPLAY_X + 2 * x]; }
+    uint32_t pal(uint8_t c) const { return f.vic.getPaletteRGBA(c, c < 16 ? 3 : f.vic.getChargenPalBank()); }
+};
+} // namespace
 
-    // Enable BPM
-    f.vic.ioWrite(nullptr, 0xD031, VIC3::D031_BPM);
-    f.vic.ioWrite(nullptr, 0xD020, 0x00);
-
-    // Enable bitplanes 0 and 1
-    f.vic.ioWrite(nullptr, 0xD032, 0x03);
-    // Plane 0 at $0000, plane 1 at $2000
-    f.vic.ioWrite(nullptr, 0xD033, 0x00); // plane 0 even
-    f.vic.ioWrite(nullptr, 0xD034, 0x01); // plane 1 even at $2000
-    f.vic.ioWrite(nullptr, 0xD03B, 0);    // no complement
-    f.vic.ioWrite(nullptr, 0xD03C, 0);
-    f.vic.ioWrite(nullptr, 0xD03D, 0);
-
-    // Enable 16-colour for pair 0 (planes 0+1)
-    f.vic.ioWrite(nullptr, 0xD071, 0x01); // BP16ENS bit 0
-
-    // Plane 0: first byte = 0xFF (all bits set → bit 0 of nibble)
-    f.bus.write8(0x0000, 0xFF);
-    // Plane 1 (odd planes from the second 64 KB): first byte = 0xFF
-    f.bus.write8(0x10000, 0xFF);
-
-    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
-    f.vic.renderFrame(buf);
-
-    int px = VIC4::V4_DISPLAY_X;
-    int py = VIC4::V4_DISPLAY_Y;
-    // Both planes set → nibble = 0b11 = 3 → palette index 3
-    ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(3));
+TEST_CASE(vic4_bitplane16_low_nibble_then_border) {
+    Planes t(0x80, 0x80, 0x8F);                      // plane 7 only, 16-colour
+    t.byte(7, 0, 0xA5);                              // pixels 0-1: nibble 5, then 0
+    t.byte(7, 8, 0x0C);                              // pixels 2-3: the next byte, 8 on
+    t.render();
+    // planes 0-6 disabled: bits 0-6 their complements (0); bit 7 the border's;
+    // plane 7's nibble in bits 6-3
+    ASSERT_EQ(t.at(0), t.pal(0x80 | (0x05 << 3)));
+    ASSERT_EQ(t.at(1), t.pal(0x80));                 // nibble 0: what is under it
+    ASSERT_EQ(t.at(2), t.pal(0x80 | (0x0C << 3)));
+    ASSERT_EQ(t.at(3), t.pal(0x80));
 }
 
-TEST_CASE(vic4_bitplane16_transparent) {
-    Vic4Fixture f;
-    f.unlock();
+TEST_CASE(vic4_bitplane16_later_planes_win) {
+    // Plane 0 16-colour sets bits 3-0, then planes 1-3 (disabled, complement
+    // 0) clear bits 1-3 again: only bit 0 is left of its nibble
+    Planes t(0x01, 0x01, 0x00);
+    t.byte(0, 0, 0x0F);
+    t.render();
+    ASSERT_EQ(t.at(0), t.pal(0x01));
+    // With the complements set, bits 1-3 come from them
+    t.f.vic.ioWrite(nullptr, 0xD03B, 0x0E);
+    t.byte(0, 0, 0x00);
+    t.render();
+    ASSERT_EQ(t.at(0), t.pal(0x0E));                 // nibble 0, border 0, complements
+}
 
-    f.vic.ioWrite(nullptr, 0xD031, VIC3::D031_BPM);
-    f.vic.ioWrite(nullptr, 0xD020, 0x06); // blue border
-
-    f.vic.ioWrite(nullptr, 0xD032, 0x03);
-    f.vic.ioWrite(nullptr, 0xD033, 0x00);
-    f.vic.ioWrite(nullptr, 0xD034, 0x01);
-    f.vic.ioWrite(nullptr, 0xD03B, 0);
-    f.vic.ioWrite(nullptr, 0xD03C, 0);
-    f.vic.ioWrite(nullptr, 0xD03D, 0);
-    f.vic.ioWrite(nullptr, 0xD071, 0x01);
-
-    // Both planes zero → nibble = 0 → colour 0 (palette 0 = black, not border)
-    // In 16-colour bitplane, 0 is still rendered (not transparent in basic mode)
-    f.bus.write8(0x0000, 0x00);
-    f.bus.write8(0x10000, 0x00);
-
-    uint32_t buf[VIC4::V4_FRAME_W * VIC4::V4_FRAME_H];
-    f.vic.renderFrame(buf);
-
-    int px = VIC4::V4_DISPLAY_X;
-    int py = VIC4::V4_DISPLAY_Y;
-    ASSERT_EQ(buf[py * VIC4::V4_FRAME_W + px], f.vic.getPaletteRGBA(0));
+TEST_CASE(vic4_bitplane_plane2_is_foreground) {
+    Planes t(0x04, 0x00, 0x00);                      // plane 2 only
+    for (int y = 0; y < 8; ++y) t.byte(2, (uint32_t)y, 0xF0);   // plane 2: pixels 0-3 of the first card
+    t.f.vic.ioWrite(nullptr, 0xD015, 0x01);
+    t.f.vic.ioWrite(nullptr, 0xD000, 24);
+    t.f.vic.ioWrite(nullptr, 0xD001, 50);
+    t.f.vic.ioWrite(nullptr, 0xD027, 0x01);
+    t.f.vic.ioWrite(nullptr, 0xD01B, 0x01);          // behind the foreground
+    t.f.bus.write8(0x07F8, 0x0D);
+    for (int i = 0; i < 63; ++i) t.f.bus.write8(0x0340 + i, 0xFF);
+    t.render();
+    ASSERT_EQ(t.at(0, 3), t.pal(0x04));              // plane 2 set: the bitplane covers the sprite
+    ASSERT_EQ(t.at(5, 3), t.pal(0x01));              // plane 2 clear: the sprite shows
 }
 
 // ---------------------------------------------------------------------------
@@ -1819,7 +1826,7 @@ TEST_CASE(vic4_pixel_source_bitplanes) {
     f.vic.ioWrite(nullptr, 0xD03B, 0);
     f.vic.ioWrite(nullptr, 0xD03C, 0);
     f.vic.ioWrite(nullptr, 0xD03D, 0);
-    f.vic.ioWrite(nullptr, 0xD071, 0x01);
+    f.vic.ioWrite(nullptr, 0xD071, 0x00);
     f.bus.write8(0x0008, 0x80);                       // the second card's first pixel
     f.bus.write8(0x12008, 0x80);
     f.vic.setPixelSourceTracking(true);
@@ -2216,4 +2223,23 @@ TEST_CASE(vic4_pixel_source_follows_gotox) {
     ASSERT_EQ(s.color, 7);
     ASSERT(t.f.vic.pixelSource(VIC4::V4_DISPLAY_X + 2 * 2, VIC4::V4_DISPLAY_Y, s));
     ASSERT_EQ(s.column, 0);
+}
+
+// viciv.vhdl: character_set_address is 0 at power-on, and glyph addresses
+// are 20 bits (CHARPTR bits 23-20 unused)
+TEST_CASE(vic4_charptr_reset_and_20_bit_glyphs) {
+    Chr16 t;
+    VIC4 fresh;
+    fresh.reset();
+    fresh.setLocked(false);
+    for (uint32_t a = 0xD068; a <= 0xD06A; ++a) {
+        uint8_t v = 0xAA;
+        ASSERT(fresh.ioRead(nullptr, a, &v));
+        ASSERT_EQ(v, 0x00);
+    }
+    t.glyph(1, 0, 0xFF);                             // at $2000 + 8
+    t.cell(0, 0x01, 0, 0, 5);
+    t.f.vic.ioWrite(nullptr, 0xD06A, 0xF0);          // CHARPTR $F02000: read at $02000
+    t.render();
+    ASSERT_EQ(t.at(0), t.pal(5));
 }
