@@ -183,9 +183,9 @@ Run from the repository directory: copies under `~/.local/share/mmsim/machines/`
 
 ---
 
-## Current State (2026-12-09)
+## Current State (2026-12-17)
 
-- Build clean; 2088/2088 unit tests, MCP, GDB (8085, SM83) and Game Boy test-ROM suites pass.
-- Recent work: #395 one device per plugin; #391 GUI machine switching, `SampleQueue`; CoCo NitrOS-9 / DriveWire 4 (#356); Model 100 REXCPM, RAMPAC, TPDD2, Disk/Video Interface (#358); Alice 32/90 (#357); TRS-80 DOSes (#372).
-- Open: leftovers #355 (CoCo 1/2, Dragon), #356 (CoCo 3/6309), #358 (Model 100), #372 (TRS-80); new machines #397-#410 (8-bit consoles), #413 (LOBO Max-80).
+- Build clean; 2088/2088 unit tests, MCP, GDB (6502, 45GS02, SM83, 8085) and serial/VICE monitor suites pass.
+- Recent work: VIC-IV text modes through the raster rewrite buffer and a per-pixel source report in `IVideoInspect` (#467); GDB server step/continue through the machine's scheduler, real-time continue, machine switches, IDE fixes and protocol fixes (#438-#453); serial/VICE monitors follow machine switches and step the whole machine (#459, #465); GUI `-i`/`-t` wait for READY on the Commodore machines (#455, #468); 45GS02 timing and interrupts from a GHDL run of gs4510.vhdl (#2); MEGA65 Ethernet, F011 format, GeoRAM, OPL2, VDC simulation, audio DMA (#423-#434).
+- Open: physical GDB breakpoints follow only the MAP registers, not ROM switched in by `$D030` or the CPU port (#443 caveat); the CLI's `-i` loads at once rather than waiting for READY; leftovers #355 (CoCo 1/2, Dragon), #356 (CoCo 3/6309), #358 (Model 100), #372 (TRS-80); new machines #397-#410 (8-bit consoles), #413 (LOBO Max-80), #425 (C64 Ultimate).
 - No GitHub release has been published yet.
