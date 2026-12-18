@@ -169,15 +169,18 @@ TEST_CASE(toolchain_registry_create_unknown_isa) {
     ASSERT(reg.createDisassembler("_no_such_isa_") == nullptr);
 }
 
+// The resolve tests register an ISA of their own: re-registering "6502"
+// would replace the real 6502 disassembler for every later test once the
+// plugins are loaded (MCP disassemble then fails on a C64)
 TEST_CASE(toolchain_resolve_isa_default) {
     auto& reg = ToolchainRegistry::instance();
 
-    reg.registerToolchain("6502",
+    reg.registerToolchain("_test6502",
         []() -> IDisassembler* { return new StubDisassembler(); },
         []() -> IAssembler* { return new StubAssembler("asm6502"); });
 
     // No override, no machine preferred — falls back to ISA default
-    IAssembler* a = resolveAssembler("6502", "", "");
+    IAssembler* a = resolveAssembler("_test6502", "", "");
     ASSERT(a != nullptr);
     ASSERT(std::string(a->name()) == "asm6502");
     delete a;
@@ -187,7 +190,7 @@ TEST_CASE(toolchain_resolve_isa_default) {
 TEST_CASE(toolchain_resolve_machine_preferred) {
     auto& reg = ToolchainRegistry::instance();
 
-    reg.registerToolchain("6502",
+    reg.registerToolchain("_test6502",
         nullptr,
         []() -> IAssembler* { return new StubAssembler("isaDefault"); });
     reg.registerAssemblerByName("preferred", []() -> IAssembler* {
@@ -195,7 +198,7 @@ TEST_CASE(toolchain_resolve_machine_preferred) {
     });
 
     // Machine preferred wins over ISA default
-    IAssembler* a = resolveAssembler("6502", "preferred", "");
+    IAssembler* a = resolveAssembler("_test6502", "preferred", "");
     ASSERT(a != nullptr);
     ASSERT(std::string(a->name()) == "preferred");
     delete a;
@@ -205,7 +208,7 @@ TEST_CASE(toolchain_resolve_machine_preferred) {
 TEST_CASE(toolchain_resolve_runtime_override) {
     auto& reg = ToolchainRegistry::instance();
 
-    reg.registerToolchain("6502",
+    reg.registerToolchain("_test6502",
         nullptr,
         []() -> IAssembler* { return new StubAssembler("isaDefault"); });
     reg.registerAssemblerByName("preferred", []() -> IAssembler* {
@@ -216,7 +219,7 @@ TEST_CASE(toolchain_resolve_runtime_override) {
     });
 
     // Runtime override wins over everything
-    IAssembler* a = resolveAssembler("6502", "preferred", "override");
+    IAssembler* a = resolveAssembler("_test6502", "preferred", "override");
     ASSERT(a != nullptr);
     ASSERT(std::string(a->name()) == "override");
     delete a;
@@ -235,18 +238,18 @@ TEST_CASE(toolchain_resolve_nothing_available) {
 TEST_CASE(toolchain_resolve_fallback_chain) {
     auto& reg = ToolchainRegistry::instance();
 
-    reg.registerToolchain("6502",
+    reg.registerToolchain("_test6502",
         nullptr,
         []() -> IAssembler* { return new StubAssembler("isaDefault"); });
 
     // Machine preferred name doesn't exist — falls back to ISA default
-    IAssembler* a = resolveAssembler("6502", "nonexistent", "");
+    IAssembler* a = resolveAssembler("_test6502", "nonexistent", "");
     ASSERT(a != nullptr);
     ASSERT(std::string(a->name()) == "isaDefault");
     delete a;
 
     // Runtime override doesn't exist, machine preferred doesn't exist — ISA default
-    a = resolveAssembler("6502", "nope", "alsoNope");
+    a = resolveAssembler("_test6502", "nope", "alsoNope");
     ASSERT(a != nullptr);
     ASSERT(std::string(a->name()) == "isaDefault");
     delete a;
