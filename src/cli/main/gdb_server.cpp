@@ -30,6 +30,13 @@
 // Helpers
 // ---------------------------------------------------------------------------
 
+// PacketSize and other qSupported numbers are hex, with no leading zeros
+static std::string hexNumber(uint32_t v) {
+    char b[12];
+    std::snprintf(b, sizeof b, "%x", v);
+    return b;
+}
+
 std::string GdbServer::toHexByte(uint8_t v) {
     char buf[3];
     std::snprintf(buf, sizeof(buf), "%02x", v);
@@ -192,12 +199,24 @@ void GdbServer::sendPacket(int fd, const std::string& data) {
     if (send(fd, pkt.c_str(), pkt.size(), MSG_NOSIGNAL) < 0) return;
     if (m_noAck) return;
 
-    // Wait for ACK ('+') — non-blocking with timeout
-    quickAck(fd);
-    struct pollfd pfd = {fd, POLLIN, 0};
-    if (poll(&pfd, 1, 1000) > 0) {
-        char ack;
-        if (read(fd, &ack, 1) < 0) return;
+    // Wait up to a second for the client's ack. Only an ack is taken: '+'
+    // ends the wait and '-' asks for the packet again. A Ctrl-C that crossed
+    // the reply is dropped, as gdbserver does, because the target has
+    // already stopped and this reply answers it. Anything else, such as the
+    // '$' of the next packet, stays for recvPacket.
+    for (int resends = 0;;) {
+        quickAck(fd);
+        struct pollfd pfd = {fd, POLLIN, 0};
+        if (poll(&pfd, 1, 1000) <= 0) return;
+        char c;
+        if (recv(fd, &c, 1, MSG_PEEK) <= 0) return;
+        if (c != '+' && c != '-' && c != 0x03) return;
+        if (read(fd, &c, 1) <= 0) return;
+        if (c == '+') return;
+        if (c == '-') {
+            if (++resends > 3) return;
+            if (send(fd, pkt.c_str(), pkt.size(), MSG_NOSIGNAL) < 0) return;
+        }
     }
 }
 
@@ -212,7 +231,7 @@ void GdbServer::sendError(int fd, int code) {
 std::string GdbServer::handleQuery(const std::string& pkt) {
     if (pkt.find("qSupported") == 0) {
         // Advertise mmemu-specific extensions for metadata; a register description for CPUs other than the 6502's
-        return std::string("PacketSize=4096;swbreak+;hwbreak-;mmemu-symbols+;mmemu-variables+;mmemu-frame+;"
+        return std::string("PacketSize=" + hexNumber(MAX_PACKET) + ";swbreak+;hwbreak-;mmemu-symbols+;mmemu-variables+;mmemu-frame+;"
                            "mmemu-physical+;QStartNoAckMode+") +
                (hasTargetXml() ? ";qXfer:features:read+" : "");
     }
@@ -309,7 +328,7 @@ std::string GdbServer::handleReadMem(const std::string& params) {
     if (comma == std::string::npos) return "E01";
     uint32_t addr = std::stoul(params.substr(0, comma), nullptr, 16);
     uint32_t len = std::stoul(params.substr(comma + 1), nullptr, 16);
-    if (len > 0x10000) len = 0x10000;
+    if (len > MAX_MEM_READ) len = MAX_MEM_READ;   // a shorter reply is allowed
     IBus* bus = busFor(addr);
 
     std::string result;

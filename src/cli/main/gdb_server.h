@@ -29,6 +29,10 @@ class GdbServer {
 public:
     /** Marks an m/M/Z0/z0 address as physical (qSupported: mmemu-physical+). */
     static constexpr uint32_t PHYS_FLAG = 0x80000000u;
+    /** The largest `m` read: replies are 2 hex digits a byte */
+    static constexpr uint32_t MAX_MEM_READ = 0x10000;
+    /** qSupported's PacketSize: the largest packet either way, with its $, # and checksum */
+    static constexpr uint32_t MAX_PACKET = 2 * MAX_MEM_READ + 4;
     /** Most scheduler ticks one `s` runs while waiting for an instruction to retire. */
 
     /**
