@@ -7,6 +7,12 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### CLI: `-i` and `-t` wait for READY, as the GUI does (#455)
+
+- On a Commodore machine, `-i game.prg` first runs the boot to READY, then puts the PRG in as LOAD does, setting BASIC's end-of-program pointers. Before, it was loaded at once and the boot cleared it. `--run` then types `RUN` for a BASIC program and runs the machine. `-t` text is typed once BASIC is at READY.
+- `-i` (and `load`) put a CBM disk image (`d64`, `d71`, `d81`, ...) on the default drive (unit 8). Before, a loader copied the image's first file into memory.
+- New command `ready [steps]`: run until BASIC waits at READY. `load` of a PRG at READY uses the machine's READY injection.
+
 ### GDB server: packet size and acks
 
 - `qSupported` advertised `PacketSize=4096`, which is hex (16534 bytes), while an `m` reply can be up to 64 KB (128 KB of hex). It now advertises `20004`, enough for the largest `m` reply with its framing.

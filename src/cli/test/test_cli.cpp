@@ -11,6 +11,7 @@
 #include "libcore/main/machine_desc.h"
 #include "libdevices/main/io_registry.h"
 #include "plugins/devices/sid6581/main/sid6581.h"
+#include "plugin_loader/main/plugin_loader.h"
 #include <vector>
 #include <string>
 #include <algorithm>
@@ -903,4 +904,42 @@ TEST_CASE(cli_immediate_instruction_not_6502) {
     interp.processLine(".LDA #$42");                      // 6502: A9 42, not Z80
     EXPECT_TRUE(output.find("Assembly failed") != std::string::npos);
     EXPECT_EQ(bus.peek8(0x0200), 0x5A);
+}
+
+// `ready` boots a Commodore to READY; `load` then puts a PRG in as LOAD does,
+// setting BASIC's pointers, and a CBM disk image goes on unit 8, as -i does
+// in the GUI (#455)
+TEST_CASE(cli_ready_and_load_at_ready) {
+    PluginLoader::instance().loadFromDir("./lib");
+    CliContext ctx;
+    std::string output;
+    CliInterpreter cli(ctx, [&](const std::string& s) { output += s; });
+    cli.processLine("create c64");
+    ASSERT(ctx.machine && ctx.machine->atReadyPrompt);
+    const std::string path = "/tmp/mmemu_cli_ready_test.prg";
+    {   // 10 END
+        const uint8_t prg[] = {0x01, 0x08, 0x07, 0x08, 0x0A, 0x00, 0x80, 0x00, 0x00, 0x00};
+        std::ofstream f(path, std::ios::binary);
+        f.write((const char*)prg, sizeof prg);
+    }
+    // Before READY: the loader, as before
+    cli.processLine("load " + path);
+    EXPECT_TRUE(output.find("using") != std::string::npos);
+    EXPECT_TRUE(!ctx.lastLoadBasic);
+    EXPECT_EQ(ctx.lastLoadAddr, 0x0801u);
+    output.clear();
+    cli.processLine("ready");
+    EXPECT_TRUE(output.find("READY after") != std::string::npos);
+    ASSERT(ctx.machine->atReadyPrompt());
+    output.clear();
+    cli.processLine("load " + path);
+    EXPECT_TRUE(output.find("at READY, $0801-$0808 (BASIC") != std::string::npos);
+    EXPECT_TRUE(ctx.lastLoadBasic);
+    EXPECT_EQ(ctx.lastLoadAddr, 0u);                    // `run` doesn't move the PC
+    IBus* bus = ctx.machine->buses[0].bus;
+    EXPECT_EQ(bus->peek8(0x2D) | (bus->peek8(0x2E) << 8), 0x0809);
+    output.clear();
+    cli.processLine("load tests/resources/1541-demo.d64");
+    EXPECT_TRUE(output.find("Mounted") != std::string::npos && output.find("unit 8") != std::string::npos);
+    std::remove(path.c_str());
 }
