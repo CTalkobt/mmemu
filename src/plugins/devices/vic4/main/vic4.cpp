@@ -543,7 +543,8 @@ void VIC4::paintCharLine(int row, int cy) {
         const uint32_t colAddr = colBase + (uint32_t)n * bpc;
         const uint8_t lo = m_dmaBus ? m_dmaBus->peek8(scrAddr) : 0;
         const uint8_t hi = (chr16 && m_dmaBus) ? m_dmaBus->peek8(scrAddr + 1) : 0;
-        if (chr16 && text && lo == 0xFF && hi == 0xFF) break;   // end of line marker
+        // $FFFF is no end of line: viciv.vhdl's case for it is `null`, and
+        // the cell paints as glyph $1FFF trimmed to 1 pixel (#467)
         const uint8_t c0 = chr16 ? colourRam(colAddr) : 0;
         const uint8_t c1 = colourRam(chr16 ? colAddr + 1 : colAddr);
 
