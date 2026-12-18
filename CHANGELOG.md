@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### GDB server: packet size and acks
+
+- `qSupported` advertised `PacketSize=4096`, which is hex (16534 bytes), while an `m` reply can be up to 64 KB (128 KB of hex). It now advertises `20004`, enough for the largest `m` reply with its framing.
+- After a reply, only an ack is read: `+`, or `-`, which now gets the reply sent again (up to 3 times). Before, any byte was taken as the ack. If the client sent its next packet without acking, the `$` was swallowed and the packet lost. A Ctrl-C crossing a stop reply is still dropped, as gdbserver drops it.
+
 ### MEGA65: VIC-IV text modes through the raster rewrite buffer (#467, part 2)
 
 - The VIC-IV's text and bitmap modes are drawn as viciv.vhdl draws them: each raster line the character generator paints the row's cells, one after another, into a 1024-pixel raster buffer, which the display reads from TEXTXPOS at CHRXSCL (`$D05A`, now reset to 120). New: GOTOX and its flags (transparent, behind sprites, row mask, the full-colour Y offset), the right-hand trim, horizontal and vertical flips, alpha glyphs (blended with `$D054` bit 7), the VIC-III attributes (blink, reverse, bold, underline, the alternate palette, `$D053` bit 4 BOLDISALT), the `$FFFF` end of line, `$D07C` bit 3 (no buffer wrap), 10-bit CHRCOUNT, and the VIC-II multicolour, ECM and bitmap modes unlocked (before, they were drawn as plain text). The line ends at the last pixel painted, as on the hardware.

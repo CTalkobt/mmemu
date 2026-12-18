@@ -104,6 +104,30 @@ def run_tests():
         assert 'PacketSize' in reply, f"Expected PacketSize in qSupported, got: {reply}"
         print("  ✓ qSupported OK")
 
+        # PacketSize is hex and covers the largest `m` reply, framing included
+        size = int(next(f for f in reply.split(';') if f.startswith('PacketSize=')).split('=')[1], 16)
+        big = client.command('m0,10000')
+        assert len(big) == 0x20000 and size >= len(big) + 4, (size, len(big))
+        assert len(client.command('m0,20000')) == 0x20000, "m past the limit should return less"
+        print("  ✓ PacketSize covers m replies OK")
+
+        # A '-' gets the reply again; the '$' of a packet sent before the ack,
+        # or a Ctrl-C crossing the reply, is not taken for the ack
+        client.send('m0,1')
+        time.sleep(0.2)
+        first = client.sock.recv(16).lstrip(b'+')    # the server's ack, then the reply
+        client.sock.sendall(b'-')
+        again = client.sock.recv(16)
+        assert again == first and first.startswith(b'$'), (first, again)
+        client.sock.sendall(b'\x03+')
+        assert client.command('?') == 'S05'
+        client.send('m0,1')
+        time.sleep(0.2)
+        client.sock.recv(16)
+        client.send('?')          # no '+' before it
+        assert client.recv() == 'S05', "a packet sent before the ack was lost"
+        print("  ✓ Acks OK")
+
         # --- Test 3: Read registers ---
         reply = client.command('g')
         # 6502 regs: A(2) X(2) Y(2) SP(2) PC(4) P(2) = 14 hex chars

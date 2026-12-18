@@ -138,7 +138,7 @@ Hex:    7b22706322 3a223078 32303030 227d
 
 mmemu now advertises in `qSupported` response:
 ```
-PacketSize=4096;swbreak+;hwbreak-;mmemu-symbols+;mmemu-variables+;mmemu-frame+;mmemu-physical+;QStartNoAckMode+
+PacketSize=20004;swbreak+;hwbreak-;mmemu-symbols+;mmemu-variables+;mmemu-frame+;mmemu-physical+;QStartNoAckMode+
 ```
 
 This tells the client that mmemu supports:
