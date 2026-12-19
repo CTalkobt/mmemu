@@ -7,6 +7,13 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: idle devices cost less every cycle (#483)
+
+- The VIC-II's sprite DMA lookup (`sprDma0In`, asked several times a cycle and once a pixel by the collision check) tried each of the eight sprites with a modulo; it is now one subtraction.
+- The Ethernet controller syncs its 50 MHz clock only while something is pending (a frame in or out, an MIIM access, a beacon, a TAP or NAT link). Every register access and host frame syncs first, so the controller behaves the same.
+- The machine skips working out the CPU's free chip-RAM clocks for the audio DMA while no channel is enabled and no fetch is waiting.
+- In the m65ide benchmark (raster-asm), mmsim alone runs about 37% faster at max speed, and real time goes from 35% to 38%.
+
 ### MEGA65: the VIC-IV raster buffer's halves and raster time; `$FFFF` ends a CHR16 text row (#467 follow-up)
 
 - The raster buffer has two halves, as in viciv.vhdl: each physical line is painted into one while the other is shown. A pixel that no cell paints keeps what that half held two lines earlier, where it used to show the screen colour. Pixels past the last one painted still show the screen colour. The buffer starts each frame with the screen colour; on the hardware it holds what the lines above the text painted.

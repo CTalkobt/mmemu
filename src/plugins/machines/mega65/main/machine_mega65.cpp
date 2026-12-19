@@ -1297,7 +1297,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
         int cycles = cpu->step();
         // The clocks the CPU used chip RAM in hold off an audio fetch (at
         // 40.5 MHz a cycle is a clock; below it fetches wait anyway)
-        if (real == 81) audio->addCpuBus((uint32_t)cycles, cpu45->busFree());
+        if (real == 81 && audio->needsCpuBus()) audio->addCpuBus((uint32_t)cycles, cpu45->busFree());
         // Interrupts below full speed (gs4510.vhdl InterruptPushPCL): with
         // $D710 bit 1 (SLIEN) they are charged 7 cycles at the CPU's speed,
         // a BRK on top of its own (an IRQ/NMI's charge is the CPU's,

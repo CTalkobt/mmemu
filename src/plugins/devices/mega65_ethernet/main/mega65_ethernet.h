@@ -74,7 +74,9 @@ public:
     bool ioRead (IBus* bus, uint32_t addr, uint8_t* val) override;
     bool ioPeek (IBus* bus, uint32_t addr, uint8_t* val) override;
     bool ioWrite(IBus* bus, uint32_t addr, uint8_t val) override;
-    void tick(uint64_t) override { sync(); }
+    // With nothing pending nothing happens until a register access or a
+    // frame from the host, which sync first: the time can wait for them
+    void tick(uint64_t) override { if (!idle()) sync(); }
     void getDeviceInfo(DeviceInfo& out) const override;
     void setIrqLine(ISignalLine* l) override { m_irq = l; updateIrq(); }
     bool deviceCommand(const std::string& verb, const std::vector<std::string>& args,
@@ -133,6 +135,10 @@ public:
 
     // ---- state (tests, CLI) ------------------------------------------------
     void sync();
+    bool idle() const {
+        return !m_rxActive && m_rxQueue.empty() && m_tx.state == TxState::Idle && !m_miimBusy
+               && !m_txTrigger && !(m_remoteControl && m_loadEnable) && m_tapFd < 0 && !m_nat;
+    }
     int  cpuBuffer() const { return m_cpuSide; }
     int  ethBuffer() const { return m_ethSide; }
     int  freeBuffers() const;

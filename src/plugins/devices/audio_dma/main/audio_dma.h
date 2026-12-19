@@ -132,6 +132,9 @@ public:
      *  fetch takes 3 clocks on an idle bus. Clocks no instruction covers
      *  (stalls, DMA jobs) are free. */
     void addCpuBus(uint32_t clocks, uint32_t freeMask);
+    /** Whether addCpuBus would record anything: a channel is enabled or a
+     *  fetch is waiting (the caller can skip working out the free mask). */
+    bool needsCpuBus() const { return !idle(); }
     /** pending_dma_busy, for the F018 DMA, which pauses a copy or fill while
      *  a fetch is in flight (DMAgicCopyPauseForAudioDMA): only while it can
      *  complete (at 40 MHz), so a job below full speed never stalls. */
@@ -148,7 +151,12 @@ private:
     void     mix(int32_t& l, int32_t& r) const;
     void     readReg(uint32_t off, uint8_t* val) const;
     bool     writeReg(IBus* bus, uint32_t off, uint8_t val);
-    bool     idle() const;
+    bool     idle() const {
+        if (m_fetch.active) return false;
+        for (const auto& c : m_ch)
+            if (c.enabled || c.pending) return false;
+        return true;
+    }
     bool     busFreeAt(uint64_t clk) const;
     uint64_t firstFree(uint64_t from, uint64_t until) const;
     uint64_t now() const { return m_clockSrc ? *m_clockSrc : m_now ? m_now() : 0; }
