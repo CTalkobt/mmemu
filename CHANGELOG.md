@@ -7,6 +7,13 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: idle devices cost less every cycle (#483)
+
+- The VIC-II's sprite DMA lookup (`sprDma0In`, asked several times a cycle and once a pixel by the collision check) tried each of the eight sprites with a modulo; it is now one subtraction.
+- The Ethernet controller syncs its 50 MHz clock only while something is pending (a frame in or out, an MIIM access, a beacon, a TAP or NAT link). Every register access and host frame syncs first, so the controller behaves the same.
+- The machine skips working out the CPU's free chip-RAM clocks for the audio DMA while no channel is enabled and no fetch is waiting.
+- In the m65ide benchmark (raster-asm), mmsim alone runs about 37% faster at max speed, and real time goes from 35% to 38%.
+
 ### MEGA65: the VIC-IV live renderer keeps its palette and character line map (#481)
 
 - With the screen live the VIC-IV renders each raster line as it starts, and every line rebuilt the character line map for the whole frame and turned every pixel's palette entry into RGBA through a call into the VIC-III plugin. The VIC-III now keeps each palette entry as RGBA, updated on a `$D100`-`$D3FF` write, and the VIC-IV rebuilds the line map only when TEXTYPOS, the row count or CHRYSCL changes. In the m65ide benchmark (raster-asm) mmsim alone runs about 5% faster.

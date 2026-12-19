@@ -971,10 +971,12 @@ int VIC2::cycleXpos(int c) const {
 // 0), and the one whose last two bytes are; -1 for none (VICE SprPtr/SprDma0,
 // SprDma1/SprDma2: PAL sprite 0 in cycles 58 and 59, 3 in cycles 1 and 2)
 int VIC2::sprDma0In(int c) const {
+    // Sprite n's is first + 2n (mod the line): the even distances 0-14
     const int first = m_cyclesPerLine == NTSC_CYCLES_PER_LINE ? 58 : 57;    // sprite 0's (from 0)
-    for (int n = 0; n < 8; ++n)
-        if ((first + 2 * n) % m_cyclesPerLine == c) return n;
-    return -1;
+    if (c < 0 || c >= m_cyclesPerLine) return -1;
+    int d = c - first;
+    if (d < 0) d += m_cyclesPerLine;
+    return (d & 1) || d >= 16 ? -1 : d >> 1;
 }
 
 // In sprite X: a graphics pixel at 24 + XSCROLL + 8 * column + bit. A sprite
