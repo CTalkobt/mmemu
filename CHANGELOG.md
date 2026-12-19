@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### 45GS02: the interrupt window from a table (#479)
+
+- `noteInterruptWindow` searched three opcode lists (about 120 compares) on every instruction, about a fifth of the MEGA65's time at real speed. A 256-entry table built from the same lists gives the same result; the m65ide benchmark's real-time setting went from 27% to 32% of real speed.
+
 ### GDB: MEGA65 physical breakpoints see ROM banked in by `$01` and `$D030` (#443 follow-up)
 
 - A physical breakpoint (`Z0` with bit 31 set) compares the address the instruction is fetched from, which used to come from the MAP registers alone. It now also follows the ROM that the CPU port (`$01`) and `$D030` bank in, as gs4510.vhdl resolves reads: the KERNAL at `$2E000`, BASIC at `$2A000` and the character ROM at `$2D000`; `$D030` puts `$28000`, `$2A000`, `$2C000` and `$2E000` at `$8000`-`$FFFF`. A MAP'd block still wins. While the hypervisor runs, `$8000`-`$BFFF` is its memory at `$FFF8000`. So a breakpoint on the RAM at `$E123` no longer fires while the KERNAL ROM is there, and one on `$2E123` does. The CLI's logical-address memory view and a DMA list read through the CPU's MAP use the same addresses.
