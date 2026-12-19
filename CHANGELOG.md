@@ -7,6 +7,13 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### Debugger: breakpoint checks and fast reads while the bus is observed (#480, #482)
+
+- Breakpoint checks return at once when no breakpoint of their type exists (the list counts read and write watchpoints as it counts exec breakpoints), and a physical breakpoint's address is resolved once a check rather than once per breakpoint.
+- MEGA65: the CPU's fast page reads no longer stop when a debugger observes the CPU bus or the physical bus. A fast read tells the observers what the slow path would: the physical bus's observer at the RAM's physical address (not for a ROM page, which the slow path takes from the bank controller), then the CPU bus's. The resolver reports which pages are RAM. A test boots two machines to READY, one without fast reads, and compares every read the observers see.
+- The bank controller's ROM lookup returns before the `$D030` query below `$8000` and in `$D000-$DFFF`, and the query reads the VIC-IV's register directly rather than through `ioPeek`.
+- In the m65ide benchmark real time goes from 38% to 47% (raster-asm) and from 22% to 31% (hello-c).
+
 ### MEGA65: idle devices cost less every cycle (#483)
 
 - The VIC-II's sprite DMA lookup (`sprDma0In`, asked several times a cycle and once a pixel by the collision check) tried each of the eight sprites with a modulo; it is now one subtraction.
