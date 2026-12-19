@@ -82,7 +82,9 @@ public:
 
     // Palette access
     /** Palette entry as 0xAARRGGBB (the frame pixel format). */
-    uint32_t getPaletteRGBA(uint8_t index, uint8_t bank = 0) const;
+    uint32_t getPaletteRGBA(uint8_t index, uint8_t bank = 0) const {
+        return m_paletteRgba[((uint32_t)(bank & 3) << 8) | index];
+    }
 
     // IVideoInspect: 256-entry palette (bank 0), returned as 0xAARRGGBB
     int      paletteSize() const override { return 256; }
@@ -107,4 +109,7 @@ protected:
     uint8_t m_paletteR[1024];
     uint8_t m_paletteG[1024];
     uint8_t m_paletteB[1024];
+    // The entries as 0xAARRGGBB, kept in step with R/G/B by updatePaletteRgba
+    uint32_t m_paletteRgba[1024];
+    void updatePaletteRgba(uint32_t fullIdx);
 };
