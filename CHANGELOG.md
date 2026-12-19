@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: the VIC-IV live renderer keeps its palette and character line map (#481)
+
+- With the screen live the VIC-IV renders each raster line as it starts, and every line rebuilt the character line map for the whole frame and turned every pixel's palette entry into RGBA through a call into the VIC-III plugin. The VIC-III now keeps each palette entry as RGBA, updated on a `$D100`-`$D3FF` write, and the VIC-IV rebuilds the line map only when TEXTYPOS, the row count or CHRYSCL changes. In the m65ide benchmark (raster-asm, real time) rendering went from about a third of the time to about 7%.
+
 ### MEGA65: the VIC-IV raster buffer's halves and raster time; `$FFFF` ends a CHR16 text row (#467 follow-up)
 
 - The raster buffer has two halves, as in viciv.vhdl: each physical line is painted into one while the other is shown. A pixel that no cell paints keeps what that half held two lines earlier, where it used to show the screen colour. Pixels past the last one painted still show the screen colour. The buffer starts each frame with the screen colour; on the hardware it holds what the lines above the text painted.
