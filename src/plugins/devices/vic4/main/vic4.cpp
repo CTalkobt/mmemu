@@ -165,6 +165,9 @@ void VIC4::charLineMap(int textY, int rows) {
     // when the character line wraps from 7. Scale 2 restarts the count at 1
     // after an odd line (lines of 3 and 2).
     const int scale = m_extRegs[0x1B];
+    // The live renderer asks once a line: rebuild only when an input changed
+    if (textY == m_clmTextY && rows == m_clmRows && scale == m_clmScale) return;
+    m_clmTextY = textY; m_clmRows = rows; m_clmScale = scale;
     m_rowStart.assign(rows, 0);
     m_rowEnd.assign(rows, 0);
     m_charLine.assign(V4_FRAME_H, 0);
@@ -483,13 +486,6 @@ bool VIC4::isPalNtsc() const { return (m_extRegs[0x2F] & 0x80) != 0; } // $D06F 
 // mask (else bold + reverse swaps the palettes), screen 1 bits 7-5 are a
 // full-colour glyph's Y offset, upward unless screen 1 bit 4.
 // ---------------------------------------------------------------------------
-
-uint32_t VIC4::paletteRgb(uint8_t c, uint8_t bank) const {
-    // viciv.vhdl: colours 0-15 come from bank 3 (the C64 colours) unless
-    // $D030 bit 2 (PALROM) is set
-    if (c < 16 && !(m_regs[REG_D030] & D030_PAL)) bank = 3;
-    return getPaletteRGBA(c, bank);
-}
 
 void VIC4::RasterBuffer::reset(const RrbPixel& fill) {
     for (auto& h : half) {

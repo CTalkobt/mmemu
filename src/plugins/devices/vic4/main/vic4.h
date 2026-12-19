@@ -103,7 +103,12 @@ public:
     uint8_t getMapEdPalBank() const;    // bits 7-6 MAPEDPAL: the bank $D100-$D3FF edits
     /** Palette entry `c` of `bank` as drawn: colours 0-15 from bank 3
      *  unless $D030 bit 2 (PALROM) is set (viciv.vhdl). */
-    uint32_t paletteRgb(uint8_t c, uint8_t bank) const;
+    uint32_t paletteRgb(uint8_t c, uint8_t bank) const {
+        // viciv.vhdl: colours 0-15 come from bank 3 (the C64 colours) unless
+        // $D030 bit 2 (PALROM) is set
+        if (c < 16 && !(m_regs[REG_D030] & D030_PAL)) bank = 3;
+        return getPaletteRGBA(c, bank);
+    }
 
     // System flags
     bool isVfast() const;           // $D054.6
@@ -206,6 +211,7 @@ private:
     void charLineMap(int textY, int rows);
     std::vector<int16_t> m_rowStart, m_rowEnd;
     std::vector<int8_t>  m_charLine;
+    int m_clmTextY = 0, m_clmRows = -1, m_clmScale = -1;   // what the map was built for
     void renderBitplanes16(uint32_t* buf);
     /** Text and bitmap modes, line by line through the raster buffer (#467). */
     void renderTextModes(uint32_t* buf);

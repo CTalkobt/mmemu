@@ -36,6 +36,7 @@ void VIC3::initPalette() {
             m_paletteB[idx] = ((b & 0x0F) << 4) | ((b >> 4) & 0x0F);
         }
     }
+    for (uint32_t i = 0; i < 1024; ++i) updatePaletteRgba(i);
 }
 
 void VIC3::reset() {
@@ -53,17 +54,15 @@ void VIC3::reset() {
     // Reset to 0 — OS will set them after unlock.
 }
 
-uint32_t VIC3::getPaletteRGBA(uint8_t index, uint8_t bank) const {
+void VIC3::updatePaletteRgba(uint32_t fullIdx) {
     // 0xAARRGGBB like every IVideoOutput frame (alpha=0xFF, R in bits 23-16)
     // Per VHDL (viciv.vhdl line 3846-3854): VIC-III palette stores values with
     // "reversed nybl order" — the low nybl holds the C65 4-bit colour value,
     // the high nybl holds VIC-IV extended bits. Output swaps the nibbles:
     //   output(7:4) = stored(3:0),  output(3:0) = stored(7:4)
-    uint32_t fullIdx = ((uint32_t)bank << 8) | index;
-    uint8_t r = ((m_paletteR[fullIdx] & 0x0F) << 4) | ((m_paletteR[fullIdx] >> 4) & 0x0F);
-    uint8_t g = ((m_paletteG[fullIdx] & 0x0F) << 4) | ((m_paletteG[fullIdx] >> 4) & 0x0F);
-    uint8_t b = ((m_paletteB[fullIdx] & 0x0F) << 4) | ((m_paletteB[fullIdx] >> 4) & 0x0F);
-    return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+    auto swap = [](uint8_t v) { return (uint32_t)(((v & 0x0F) << 4) | ((v >> 4) & 0x0F)); };
+    m_paletteRgba[fullIdx] = 0xFF000000u | (swap(m_paletteR[fullIdx]) << 16)
+                           | (swap(m_paletteG[fullIdx]) << 8) | swap(m_paletteB[fullIdx]);
 }
 
 // ---------------------------------------------------------------------------
@@ -205,6 +204,7 @@ bool VIC3::ioWrite(IBus* bus, uint32_t addr, uint8_t val) {
         if (m_locked) return true;
         uint32_t fullIdx = ((uint32_t)getEditPalBank() << 8) | (offset & 0xFF);
         m_paletteR[fullIdx] = val;
+        updatePaletteRgba(fullIdx);
         return true;
     }
 
@@ -213,6 +213,7 @@ bool VIC3::ioWrite(IBus* bus, uint32_t addr, uint8_t val) {
         if (m_locked) return true;
         uint32_t fullIdx = ((uint32_t)getEditPalBank() << 8) | (offset & 0xFF);
         m_paletteG[fullIdx] = val;
+        updatePaletteRgba(fullIdx);
         return true;
     }
 
@@ -221,6 +222,7 @@ bool VIC3::ioWrite(IBus* bus, uint32_t addr, uint8_t val) {
         if (m_locked) return true;
         uint32_t fullIdx = ((uint32_t)getEditPalBank() << 8) | (offset & 0xFF);
         m_paletteB[fullIdx] = val;
+        updatePaletteRgba(fullIdx);
         return true;
     }
 
