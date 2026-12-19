@@ -1382,6 +1382,10 @@ void VIC4::paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint
 }
 
 void VIC4::renderFrame(uint32_t* buffer) {
+    // A frame is read with the render thread idle: the shown frame and its
+    // sources are complete whatever the thread's timing (it never writes
+    // them; this keeps it so for anything reading after a stop)
+    drainRenderThread();
     m_liveFrames = LIVE_FRAMES;
     if (m_shownValid) {
         const bool fresh = m_framesDone != m_framesSeen;

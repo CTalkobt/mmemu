@@ -2369,4 +2369,21 @@ TEST_CASE(vic4_render_thread_draws_the_same_frames) {
     }
     ASSERT(compared > 0);
     ASSERT(sprites > 1000);                                  // (the sprites were drawn)
+
+    // Stopped partway through a frame (a breakpoint): the pictures and their
+    // sources, the recorded frame and then memory as it is, are the same
+    for (int c = 0; c < 150 * 63 + 20; ++c) { a.vic.tick(1); b.vic.tick(1); }
+    for (Vic4Fixture* x : {&a, &b}) x->bus.write8(0x0400 + 41, 0x2A);
+    for (int call = 0; call < 5; ++call) {
+        a.vic.renderFrame(fa.data());
+        b.vic.renderFrame(fb.data());
+        ASSERT(fa == fb);
+        for (int y = 0; y < VIC4::V4_FRAME_H; y += 3)
+            for (int x = 0; x < VIC4::V4_FRAME_W; x += 3) {
+                IVideoInspect::PixelSource sa, sb;
+                ASSERT(a.vic.pixelSource(x, y, sa) == b.vic.pixelSource(x, y, sb));
+                ASSERT(sa.kind == sb.kind && sa.dataAddr == sb.dataAddr && sa.screenAddr == sb.screenAddr &&
+                       sa.color == sb.color && sa.sprite == sb.sprite);
+            }
+    }
 }
