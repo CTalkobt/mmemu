@@ -7,6 +7,13 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: the VIC-IV draws its live frames on a render thread
+
+- While something shows the screen the VIC-IV draws each raster line as it starts. The emulation thread still reads everything the line needs from memory then (the raster buffer's fetch and paint, the sprites' rows, the registers and the palette), so the frames are the same; a second VIC-IV on a thread of its own turns that into pixels: the background, the text read out of the raster buffer, alpha, sprites and pixel sources. A frame is shown once the thread has drawn all its lines. The VIC-II personality and bitplanes are still drawn on the emulation thread. `MMSIM_VIC4_RENDER_THREAD=0` turns the thread off.
+- `renderTextModes` is split into the fetch (`fetchTextLine`) and the display (`textFill`, `composeTextLine`); sprites take their rows from the job (`fetchSprites`). The VIC-III counts palette changes, so a job carries the palette as its line saw it.
+- A test draws four frames of text and sprites with palette, memory and register changes during them, threaded and not: every pixel and pixel source is the same. The VIC-IV and MEGA65 tests run clean under ThreadSanitizer.
+- In the m65ide benchmark max speed goes from 330% to 380% (raster-asm) and 512% to 628% (hello-c), with pixel sources 222% to 297% and 314% to 438%; real time, held by the CPU, is unchanged.
+
 ### MEGA65: idle devices cost less every cycle (#483)
 
 - The VIC-II's sprite DMA lookup (`sprDma0In`, asked several times a cycle and once a pixel by the collision check) tried each of the eight sprites with a modulo; it is now one subtraction.

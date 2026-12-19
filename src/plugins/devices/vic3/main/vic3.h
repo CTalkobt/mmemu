@@ -111,5 +111,6 @@ protected:
     uint8_t m_paletteB[1024];
     // The entries as 0xAARRGGBB, kept in step with R/G/B by updatePaletteRgba
     uint32_t m_paletteRgba[1024];
+    uint32_t m_paletteVersion = 0;   // bumped on every palette change (a renderer's snapshot)
     void updatePaletteRgba(uint32_t fullIdx);
 };

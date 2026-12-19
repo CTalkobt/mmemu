@@ -2301,3 +2301,72 @@ TEST_CASE(vic4_charptr_reset_and_20_bit_glyphs) {
     t.render();
     ASSERT_EQ(t.at(0), t.pal(5));
 }
+
+// The render thread draws the same frames, pixel sources included: text,
+// sprites (multicolour, expanded, behind the text) and changes during the
+// frame to the palette, screen memory, sprite data and registers
+TEST_CASE(vic4_render_thread_draws_the_same_frames) {
+    Vic4Fixture a, b;
+    a.vic.setRenderThread(true);
+    b.vic.setRenderThread(false);
+    for (Vic4Fixture* x : {&a, &b}) {
+        x->unlock();
+        for (int i = 0; i < 4096; ++i) x->charRom[i] = (uint8_t)(i * 37 + (i >> 3));
+        for (int i = 0; i < 1000; ++i) { x->bus.write8(0x0400 + i, (uint8_t)(i & 0x3F)); x->colorRam[i] = (uint8_t)(i & 15); }
+        x->vic.ioWrite(nullptr, 0xD030, 0x04);               // PALROM: colours 0-15 from the bank edited
+        x->vic.ioWrite(nullptr, 0xD06C, 0xF8);               // sprite pointers at $07F8
+        x->vic.ioWrite(nullptr, 0xD06D, 0x07);
+        x->vic.ioWrite(nullptr, 0xD06E, 0x00);
+        x->vic.ioWrite(nullptr, 0xD015, 0xFF);               // all sprites
+        for (int sp = 0; sp < 8; ++sp) {
+            x->vic.ioWrite(nullptr, 0xD000 + sp * 2, (uint8_t)(30 + sp * 28));
+            x->vic.ioWrite(nullptr, 0xD001 + sp * 2, (uint8_t)(60 + sp * 17));
+            x->vic.ioWrite(nullptr, 0xD027 + sp, (uint8_t)(sp + 2));
+            x->bus.write8(0x07F8 + sp, (uint8_t)(13 + sp));
+        }
+        for (int i = 0; i < 8 * 64; ++i) x->bus.write8(13 * 64 + i, (uint8_t)(i * 29 + 5));
+        x->vic.ioWrite(nullptr, 0xD01C, 0x0F);               // multicolour
+        x->vic.ioWrite(nullptr, 0xD017, 0x33);               // Y expanded
+        x->vic.ioWrite(nullptr, 0xD01D, 0x55);               // X expanded
+        x->vic.ioWrite(nullptr, 0xD01B, 0xA0);               // behind the text
+        x->vic.setPixelSourceTracking(true);
+    }
+    std::vector<uint32_t> fa((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H), fb(fa.size());
+    a.vic.renderFrame(fa.data());                            // someone watches: line by line
+    b.vic.renderFrame(fb.data());
+    long compared = 0, sprites = 0;
+    for (int frame = 0; frame < 4; ++frame) {
+        for (int line = 0; line < 313; ++line) {
+            for (int c = 0; c < 63; ++c) { a.vic.tick(1); b.vic.tick(1); }
+            for (Vic4Fixture* x : {&a, &b}) {
+                const uint8_t k = (uint8_t)(line + frame * 7);
+                if (line % 23 == 5) x->vic.ioWrite(nullptr, 0xD100 + (k & 15), k);   // palette red
+                if (line % 31 == 9) x->vic.ioWrite(nullptr, 0xD021, k & 15);
+                if (line % 17 == 3) x->bus.write8(0x0400 + (k * 7) % 1000, k);
+                if (line % 19 == 2) x->bus.write8(13 * 64 + (k * 5) % 512, k);
+                if (line % 41 == 7) x->vic.ioWrite(nullptr, 0xD000 + (k & 7) * 2, k);
+            }
+        }
+        a.vic.renderFrame(fa.data());
+        b.vic.renderFrame(fb.data());
+        for (size_t i = 0; i < fa.size(); ++i)
+            if (fa[i] != fb[i]) {
+                printf("  frame %d: pixel %zu,%zu $%08X threaded, $%08X not\n", frame,
+                       i % VIC4::V4_FRAME_W, i / VIC4::V4_FRAME_W, fa[i], fb[i]);
+                ASSERT(false);
+            }
+        for (int y = 0; y < VIC4::V4_FRAME_H; ++y)
+            for (int x = 0; x < VIC4::V4_FRAME_W; ++x) {
+                IVideoInspect::PixelSource sa, sb;
+                ASSERT(a.vic.pixelSource(x, y, sa) == b.vic.pixelSource(x, y, sb));
+                ASSERT(sa.kind == sb.kind && sa.mode == sb.mode && sa.sprite == sb.sprite && sa.color == sb.color &&
+                       sa.bit == sb.bit && sa.bits == sb.bits && sa.column == sb.column && sa.row == sb.row &&
+                       sa.charRow == sb.charRow && sa.charNum == sb.charNum && sa.screenAddr == sb.screenAddr &&
+                       sa.colorAddr == sb.colorAddr && sa.dataAddr == sb.dataAddr);
+                if (sa.kind == IVideoInspect::PixelFetch::SPRITE) ++sprites;
+                ++compared;
+            }
+    }
+    ASSERT(compared > 0);
+    ASSERT(sprites > 1000);                                  // (the sprites were drawn)
+}
