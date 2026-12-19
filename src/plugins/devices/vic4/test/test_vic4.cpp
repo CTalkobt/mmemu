@@ -1996,9 +1996,10 @@ TEST_CASE(vic4_gotox_line_ends_at_the_last_pixel_painted) {
     ASSERT_EQ(t.at(20), t.pal(6));
 }
 
-// $FFFF is a glyph, not an end of line (viciv.vhdl): the cells after a closing
-// GOTOX paint off the right edge, so the line runs to the edge (#467)
-TEST_CASE(vic4_ffff_is_no_end_of_line) {
+// $FFFF ends a 16-bit text row (viciv.vhdl FetchTextCell short_line, then
+// PaintMemWait3): the cell isn't painted, the line ends at the last pixel
+// painted, and the next row starts after the $FFFF (#467)
+TEST_CASE(vic4_ffff_ends_a_chr16_text_row) {
     Chr16 t;
     t.glyph(1, 0, 0xFF);
     t.glyph(0x1FFF, 0, 0xFF);
@@ -2006,20 +2007,77 @@ TEST_CASE(vic4_ffff_is_no_end_of_line) {
     t.cell(4, 0x00, 0, 0x90, 0);                     // GOTOX 0, transparent
     t.cell(5, 0x01, 0, 0, 7);                        // 0-7 again
     t.cell(6, 0x40, 0x01, 0x10, 0);                  // GOTOX 320
-    t.cell(7, 0xFF, 0xFF, 0, 0);                     // $FFFF, then blanks to CHRCOUNT
+    t.cell(7, 0xFF, 0xFF, 0, 2);                     // $FFFF
+    t.cell(8, 0x01, 0, 0, 3);                        // after the end: not painted
     t.render();
     ASSERT_EQ(t.at(7), t.pal(7));
-    ASSERT_EQ(t.at(8), t.pal(5));                    // the first layer shows
-    ASSERT_EQ(t.at(31), t.pal(5));
+    ASSERT_EQ(t.at(8), t.pal(6));                    // past the last pixel painted
+    ASSERT_EQ(t.at(31), t.pal(6));
 
-    // In the row: glyph $1FFF trimmed by 7, one pixel wide
-    t.cell(6, 0xFF, 0xFF, 0, 2);
+    // A cell after the closing GOTOX paints off the edge, so the line runs on
     t.cell(7, 0x01, 0, 0, 3);
+    t.cell(8, 0xFF, 0xFF, 0, 0);
     t.render();
-    ASSERT_EQ(t.at(8), t.pal(2));
-    ASSERT_EQ(t.at(9), t.pal(3));
-    ASSERT_EQ(t.at(16), t.pal(3));
-    ASSERT_EQ(t.at(17), t.pal(5));
+    ASSERT_EQ(t.at(8), t.pal(5));
+    ASSERT_EQ(t.at(31), t.pal(5));
+}
+
+TEST_CASE(vic4_ffff_short_row_moves_the_next_row) {
+    Chr16 t;
+    t.glyph(1, 0, 0xFF);
+    t.cell(0, 0x01, 0, 0, 5);
+    t.cell(1, 0xFF, 0xFF, 0, 0);                     // row 0 ends: 4 bytes
+    t.cell(2, 0x01, 0, 0, 7);                        // row 1 starts here
+    t.cell(0, 0x01, 0, 0, 2, 1);                     // where LINESTEP would start it
+    t.render();
+    ASSERT_EQ(t.at(0), t.pal(5));
+    ASSERT_EQ(t.at(8), t.pal(6));
+    ASSERT_EQ(t.at(0, 8), t.pal(7));                 // row 1, from screen and colour byte 4
+    t.cell(1, 0x20, 0, 0, 0);
+    t.render();
+    ASSERT_EQ(t.at(0, 8), t.pal(2));
+}
+
+// The raster buffer has two halves, one painted while the other is shown: a
+// pixel no cell paints shows what the half held two lines before (#467)
+TEST_CASE(vic4_unpainted_pixels_keep_an_earlier_line) {
+    Chr16 t;
+    t.glyph(1, 0, 0xFF);                             // character line 0 set, line 1 clear
+    t.cell(0, 0x00, 0, 0x90, 0);                     // GOTOX 0: background pixels not painted
+    t.cell(1, 0x01, 0, 0, 5);
+    t.cell(2, 0x02, 0, 0, 7);
+    t.glyph(2, 0, 0xFF);
+    t.glyph(2, 1, 0xFF);
+    t.render();
+    ASSERT_EQ(t.at(0, 0), t.pal(5));
+    ASSERT_EQ(t.at(0, 1), t.pal(5));                 // line 1 painted nothing there
+    ASSERT_EQ(t.at(8, 1), t.pal(7));
+    t.render();                                      // the same again
+    ASSERT_EQ(t.at(0, 1), t.pal(5));
+}
+
+// A line has the time from its fetch start to the next line's (2592 clocks
+// of 81 MHz in PAL) to paint in; a badline's screen row fetch takes its
+// share. Pairs of GOTOX 0 and a character take 20 clocks (#467).
+TEST_CASE(vic4_line_runs_out_of_raster_time) {
+    Chr16 t;
+    t.glyph(1, 0, 0xFF);
+    t.glyph(1, 1, 0xFF);
+    t.f.vic.ioWrite(nullptr, 0xD05E, 0x90);          // CHRCOUNT 400
+    t.f.vic.ioWrite(nullptr, 0xD063, 0x10);
+    auto pairs = [&](int from) {
+        for (int k = 0; k < 200; ++k) {
+            t.cell(2 * k, 0x00, 0, 0x10, 0);
+            t.cell(2 * k + 1, 0x01, 0, 0, k >= from ? 7 : 5);
+        }
+    };
+    pairs(110);
+    t.render();
+    ASSERT_EQ(t.at(0, 1), t.pal(7));                 // pair 110 paints in time
+    ASSERT_EQ(t.at(0, 0), t.pal(5));                 // not after the badline's 800-byte fetch
+    pairs(130);
+    t.render();
+    ASSERT_EQ(t.at(0, 1), t.pal(5));                 // pair 130 is too late
 }
 
 TEST_CASE(vic4_gotox_rowmask) {

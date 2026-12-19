@@ -7,6 +7,13 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: the VIC-IV raster buffer's halves and raster time; `$FFFF` ends a CHR16 text row (#467 follow-up)
+
+- The raster buffer has two halves, as in viciv.vhdl: each physical line is painted into one while the other is shown. A pixel that no cell paints keeps what that half held two lines earlier, where it used to show the screen colour. Pixels past the last one painted still show the screen colour. The buffer starts each frame with the screen colour; on the hardware it holds what the lines above the text painted.
+- A line has until the next line's fetch starts to paint: 2592 clocks of the 81 MHz pixel clock in PAL (864 pixels at 27 MHz), 2574 in NTSC. Clocks are counted as the fetch and paint state machines spend them. Each cell takes 7 fetch clocks, 8 with CHR16, plus 8 for a full-colour glyph's bytes. It then waits for the paint of the cell before: 1 pixel a clock, plus 2 or 3 clocks around it. So a CHR16 mono cell takes 12 clocks, a full-colour one 16, a 16-pixel NCM one 19 and a GOTOX 8. The first line of a character row also fetches the screen row first, a clock per byte. Whatever isn't painted when the time runs out is lost. Before, a line could paint any number of cells.
+- `$FFFF` in a CHR16 text row ends the row: viciv.vhdl's FetchTextCell marks the line short and PaintMemWait3 ends it, so the cell isn't painted. The next row starts right after the `$FFFF` cell, not LINESTEP on (`row_advance`). This undoes the unreleased #475 change, which read only the screen-row fetch's empty `$FFFF` case and missed FetchTextCell. xemu has the check compiled out (`#if 0`), but the VHDL decides. To show the layers to the right edge, put a cell after the closing GOTOX (it paints off the edge), then `$FFFF`.
+- Not modelled: the rest of a glyph that was cut off mid-paint (the hardware paints it at the start of the next line), the sprite fetch that a long line delays, and glyphs fetched from HyperRAM.
+
 ### 45GS02: the interrupt window from a table (#479)
 
 - `noteInterruptWindow` searched three opcode lists (about 120 compares) on every instruction, about a fifth of the MEGA65's time at real speed. A 256-entry table built from the same lists gives the same result; the m65ide benchmark's real-time setting went from 27% to 32% of real speed.
@@ -20,10 +27,6 @@ The canonical version is defined in the `VERSION` file at the repository root.
 - Bitplanes (bitplanes.vhdl): the pixel starts as the border colour and planes 0-7 are applied in order. A 16-colour plane (`$D071` bit n, one per plane, not per pair) sets colour bits (n mod 4)+3 to (n mod 4) to its 4-bit pixel unless it is 0, and a later plane overrides an earlier one. Plane 2 is the foreground for sprite priority: a `$D01B` sprite now goes behind it. Before, `$D071` paired planes into 2-bit layers, and bitplanes were never foreground.
 - The 16-colour pixel stream follows bitplane.vhdl where it is deterministic: a byte's low nibble, then 0 (transparent) until the next byte. mmsim assumes one byte every two pixels, bytes 8 apart. That timing is a guess, since xemu has no 16-colour bitplanes and no hardware measurement exists.
 - `$D068-$D06A` (CHARPTR) is 0 at power-on, as `character_set_address` in viciv.vhdl (it was `$02D000`). Glyph and bitmap addresses are 20 bits: CHARPTR bits 23-20 are ignored. The MEGA65 boot screen is unchanged.
-
-### MEGA65: `$FFFF` is no end of line in a CHR16 row (#467 follow-up)
-
-- mmsim stopped a CHR16 row at a `$FFFF` cell. viciv.vhdl has no such marker (its case for `$FFFF` is `null`): the cell paints as glyph `$1FFF` trimmed to 1 pixel, and the row runs on to CHRCOUNT. With the old stop, a row of layer, GOTOX back, overlay, GOTOX to the right edge, then `$FFFF` showed only the overlay, since a GOTOX paints nothing and the line ends at the last pixel painted. Now the cells after the closing GOTOX paint past the edge and the first layer shows, as in xemu. Reported by the MEGA65 IDE.
 
 ### CLI: `-i` and `-t` wait for READY, as the GUI does (#455)
 

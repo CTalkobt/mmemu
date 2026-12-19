@@ -209,11 +209,6 @@ private:
     void renderBitplanes16(uint32_t* buf);
     /** Text and bitmap modes, line by line through the raster buffer (#467). */
     void renderTextModes(uint32_t* buf);
-    /** Paint text row `row`'s character line `cy` into m_rrb, as viciv.vhdl's
-     *  character generator does; m_rrbMax is the last pixel painted. */
-    void paintCharLine(int row, int cy);
-    /** Characters per row: CHRCOUNT ($D05E, $D063 bits 5-4); 0 = 40 or 80. */
-    int  rowChars() const;
     static constexpr int RRB_SIZE = 1024;
     struct RrbPixel {
         uint8_t colour = 0, bg = 0;     ///< the pixel and the cell's background (for alpha)
@@ -221,9 +216,35 @@ private:
         bool    fg = false;             ///< foreground, for sprite priority
         bool    alt = false;            ///< the alternate palette
     };
-    RrbPixel m_rrb[RRB_SIZE];
-    std::vector<PixelFetch> m_rrbSrc;   ///< each buffer pixel's source, while tracking
-    int  m_rrbMax = -1;
+    /** One half of viciv.vhdl's raster buffer: a line is painted into one
+     *  half while the other is shown, and a pixel nothing paints keeps what
+     *  the half held before (#467). */
+    struct RrbHalf {
+        RrbPixel px[RRB_SIZE];
+        std::vector<PixelFetch> src;    ///< each pixel's source, while tracking
+        int max = -1;                   ///< raster_buffer_max_write_address: the last pixel painted
+    };
+    /** The raster buffer and what carries from line to line in a frame. */
+    struct RasterBuffer {
+        RrbHalf half[2];
+        std::vector<int> rowAdv;        ///< bytes to the next row a short ($FFFF) row gave, or -1
+        int  lastRow = -1, lastCy = -1, lastHalf = -1;
+        bool lastCut = false;           ///< the last paint ran out of raster time
+        std::vector<int16_t> written;   ///< the pixels the last paint wrote
+        void reset(const RrbPixel& fill);
+    };
+    /** Clocks of the 81 MHz pixel clock from one line's fetch start to the
+     *  next (864 or 858 pixels at 27 MHz): what a line has to paint in. */
+    static constexpr int RASTER_CLOCKS_PAL = 864 * 3, RASTER_CLOCKS_NTSC = 858 * 3;
+    /** Paint text row `row`'s character line `cy` into `h` as viciv.vhdl's
+     *  character generator does, clock by clock: what isn't painted when the
+     *  next line's fetch starts is lost. `badline` adds the screen row fetch.
+     *  True if the line ran out of time. */
+    bool paintCharLine(int row, int cy, bool badline, RrbHalf& h);
+    /** Characters per row: CHRCOUNT ($D05E, $D063 bits 5-4); 0 = 40 or 80. */
+    int  rowChars() const;
+    RasterBuffer  m_rbShown, m_rbLive;  ///< the recorded frame's and the live line renderer's
+    RasterBuffer* m_rb = &m_rbShown;
     bool m_blinkPhase = false;          ///< viciv.vhdl viciii_blink_phase
     int  m_blinkFrames = 0;
     /** renderFrame's work for the registers as they are, rows m_clipY0-m_clipY1. */
