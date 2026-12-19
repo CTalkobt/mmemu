@@ -14,6 +14,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 - The machine skips working out the CPU's free chip-RAM clocks for the audio DMA while no channel is enabled and no fetch is waiting.
 - In the m65ide benchmark (raster-asm), mmsim alone runs about 37% faster at max speed, and real time goes from 35% to 38%.
 
+### MEGA65: the VIC-IV live renderer keeps its palette and character line map (#481)
+
+- With the screen live the VIC-IV renders each raster line as it starts, and every line rebuilt the character line map for the whole frame and turned every pixel's palette entry into RGBA through a call into the VIC-III plugin. The VIC-III now keeps each palette entry as RGBA, updated on a `$D100`-`$D3FF` write, and the VIC-IV rebuilds the line map only when TEXTYPOS, the row count or CHRYSCL changes. In the m65ide benchmark (raster-asm) mmsim alone runs about 5% faster.
+
 ### MEGA65: the VIC-IV raster buffer's halves and raster time; `$FFFF` ends a CHR16 text row (#467 follow-up)
 
 - The raster buffer has two halves, as in viciv.vhdl: each physical line is painted into one while the other is shown. A pixel that no cell paints keeps what that half held two lines earlier, where it used to show the screen colour. Pixels past the last one painted still show the screen colour. The buffer starts each frame with the screen colour; on the hardware it holds what the lines above the text painted.
