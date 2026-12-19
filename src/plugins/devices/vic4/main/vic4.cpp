@@ -491,7 +491,20 @@ uint32_t VIC4::paletteRgb(uint8_t c, uint8_t bank) const {
     return getPaletteRGBA(c, bank);
 }
 
-void VIC4::paintCharLine(int row, int cy) {
+void VIC4::RasterBuffer::reset(const RrbPixel& fill) {
+    for (auto& h : half) {
+        std::fill(std::begin(h.px), std::end(h.px), fill);
+        h.src.clear();
+        h.max = -1;
+    }
+    rowAdv.clear();
+    lastRow = lastCy = lastHalf = -1;
+    lastCut = false;
+    written.clear();
+}
+
+bool VIC4::paintCharLine(int row, int cy, bool badline, RrbHalf& h) {
+    RasterBuffer& rb = *m_rb;
     const uint8_t ctrl54 = d054();
     const bool chr16  = (ctrl54 & D054_CHR16) != 0;
     const bool fclrLo = (ctrl54 & D054_FCLRLO) != 0;
@@ -510,7 +523,11 @@ void VIC4::paintCharLine(int row, int cy) {
     const uint32_t bpc = chr16 ? 2 : 1;
     uint32_t lineStep = getLineStep();
     if (lineStep == 0) lineStep = (uint32_t)cols * bpc;
-    const uint32_t rowOff = (uint32_t)row * lineStep;          // first_card_of_row
+    // first_card_of_row: each row before adds LINESTEP, or a short row's
+    // length up to its $FFFF (viciv.vhdl row_advance)
+    uint32_t rowOff = 0;
+    for (int r = 0; r < row; ++r)
+        rowOff += (r < (int)rb.rowAdv.size() && rb.rowAdv[r] >= 0) ? (uint32_t)rb.rowAdv[r] : lineStep;
     const uint32_t scr = screenBase() + rowOff;
     const uint32_t colBase = (uint32_t)getColBase() + rowOff;
     // glyph_data_address is 20 bits: CHARPTR bits 23-20 aren't used
@@ -519,15 +536,27 @@ void VIC4::paintCharLine(int row, int cy) {
     const uint8_t screenCol = m_regs[BGCOL0];
     const uint8_t mc1Col = m_regs[BGCOL1], mc2Col = m_regs[BGCOL2], mc3Col = m_regs[BGCOL3];
 
-    // The line starts with nothing painted: the screen colour (the
-    // hardware shows what an earlier line left in pixels nothing paints)
-    for (auto& p : m_rrb) p = RrbPixel{screenCol, screenCol, 0xFF, false, false};
-    if (m_src) {
-        m_rrbSrc.resize(RRB_SIZE);
-        std::fill(m_rrbSrc.begin(), m_rrbSrc.end(), srcColour(PixelFetch::BACKGROUND, screenCol));
-    }
+    // The half keeps what it held: a pixel nothing paints shows what an
+    // earlier line left there
+    if (m_src && h.src.size() != RRB_SIZE) h.src.assign(RRB_SIZE, srcColour(PixelFetch::BACKGROUND, screenCol));
     int wr = RRB_SIZE - 1;          // raster_buffer_write_address: wraps to 0 for the first pixel
-    m_rrbMax = -1;                  // nothing painted
+    h.max = -1;                     // nothing painted
+    rb.written.clear();
+    if ((int)rb.rowAdv.size() <= row) rb.rowAdv.resize(row + 1, -1);
+    rb.rowAdv[row] = -1;
+
+    // Raster time, in clocks of the 81 MHz pixel clock from the fetch start
+    // (the FSM's states take one each): the screen row fetch on a badline
+    // (FetchScreenRamLine, a clock per byte), FetchFirstCharacter, then per
+    // character the fetch states up to PaintDispatch, which waits for the
+    // paint FSM to be idle. The next line's fetch start ends the line.
+    const int budget = isPalNtsc() ? RASTER_CLOCKS_NTSC : RASTER_CLOCKS_PAL;
+    int clk = 1;
+    if (badline) clk += 1 + cols * (int)bpc + 1;
+    int dispatched = clk;           // FetchFirstCharacter's clock: the first FetchNextCharacter follows
+    int readyAt = 0;                // paint_ready from this clock
+    int pixClk = 0;                 // the clock of the next pixel the paint FSM writes
+    bool cut = false;
 
     // GOTOX state for the rest of the line
     bool paintBg = true, altInv = false, forceFg = true, forceBg = false;
@@ -540,13 +569,11 @@ void VIC4::paintCharLine(int row, int cy) {
         return m_colorRam ? m_colorRam[off & 0x7FFF] : m_colorRamExt[off & 0x7FFF];
     };
 
-    for (int n = 0; n < cols; ++n) {
+    for (int n = 0; n < cols && !cut; ++n) {
         const uint32_t scrAddr = scr + (uint32_t)n * bpc;
         const uint32_t colAddr = colBase + (uint32_t)n * bpc;
         const uint8_t lo = m_dmaBus ? m_dmaBus->peek8(scrAddr) : 0;
         const uint8_t hi = (chr16 && m_dmaBus) ? m_dmaBus->peek8(scrAddr + 1) : 0;
-        // $FFFF is no end of line: viciv.vhdl's case for it is `null`, and
-        // the cell paints as glyph $1FFF trimmed to 1 pixel (#467)
         const uint8_t c0 = chr16 ? colourRam(colAddr) : 0;
         const uint8_t c1 = colourRam(chr16 ? colAddr + 1 : colAddr);
 
@@ -574,6 +601,24 @@ void VIC4::paintCharLine(int row, int cy) {
                 fullColour = fclrLo;
             }
         }
+
+        // The fetch reaches PaintDispatch: FetchNextCharacter (and
+        // FetchCharHighByte), FetchTextCell or FetchBitmapCell, the colour
+        // state, PaintMemWait, PaintMemWait2, 8 glyph bytes for full colour,
+        // PaintMemWait3; then it waits for paint_ready
+        const int fetched = dispatched + (chr16 ? 8 : 7) + (fullColour ? 8 : 0);
+
+        // $FFFF in a 16-bit text row: FetchTextCell marks the line short, so
+        // the next row starts after this cell, and PaintMemWait3 ends the
+        // line without painting it (viciv.vhdl short_line)
+        if (text && chr16 && lo == 0xFF && hi == 0xFF) {
+            if (dispatched + 3 < budget) rb.rowAdv[row] = (n + 1) * 2;
+            break;
+        }
+
+        const int d = std::max(fetched, readyAt);
+        if (d >= budget) { cut = true; break; }
+        dispatched = d;
 
         if (gotox) {
             // PaintDispatch: a tab stop, painting nothing
@@ -614,13 +659,17 @@ void VIC4::paintCharLine(int row, int cy) {
         const bool altPal = (boldIsAlt ? bold : (reverse && bold)) != altInv;
         const bool revVideo = reverse && (!bold || boldIsAlt);
 
-        // The paint position: as the FSM, one pixel on before each is written
+        // The paint position: as the FSM, one pixel on before each is
+        // written, a clock each, none once the line's time is up
         auto put = [&](uint8_t c, uint8_t bgc, uint8_t a, bool fg, bool write, bool alt, const PixelFetch* src) {
+            if (cut) return;
+            if (pixClk++ >= budget) { cut = true; return; }
             if (wr != RRB_SIZE - 2 || wrap) wr = (wr + 1) & (RRB_SIZE - 1);
-            m_rrbMax = wr;
+            h.max = wr;
             if (!write) return;
-            m_rrb[wr] = RrbPixel{c, bgc, a, fg, alt};
-            if (m_src && src) m_rrbSrc[wr] = *src;
+            h.px[wr] = RrbPixel{c, bgc, a, fg, alt};
+            rb.written.push_back((int16_t)wr);
+            if (m_src && src) h.src[wr] = *src;
         };
 
         uint8_t bgColour = screenCol;
@@ -648,6 +697,9 @@ void VIC4::paintCharLine(int row, int cy) {
             const bool revBg = revVideo && !alpha;
             const uint8_t transparent = revBg ? colour : bgColour;
             const int width = ncm ? 16 - deduct : 8 - (deduct & 7);
+            // PaintFullColour, then a pixel a clock, then Idle
+            pixClk = d + 2;
+            readyAt = d + 3 + width;
             PixelFetch f = cell;
             f.mode = ncm ? PixelFetch::NCM : PixelFetch::FCM;
             f.charNum = glyph; f.charRow = (uint8_t)gy;
@@ -713,6 +765,9 @@ void VIC4::paintCharLine(int row, int cy) {
         f.dataAddr = dataAddr;
         if (!multi) {
             const int width = 8 - (deduct & 7);
+            // PaintMono, PaintMonoDrive, a pixel a clock, then Idle
+            pixClk = d + 3;
+            readyAt = d + 4 + width;
             f.mode = (text && ecm) ? PixelFetch::ECM : PixelFetch::HIRES;
             f.bits = 1;
             for (int p = 0; p < width; ++p) {
@@ -723,6 +778,9 @@ void VIC4::paintCharLine(int row, int cy) {
             }
         } else {
             const int pairs = (8 - (deduct & 7)) / 2;
+            // PaintMultiColour, PaintMultiColourDrive, Bits and Hold a pixel each
+            pixClk = d + 3;
+            readyAt = d + 4 + 2 * pairs;
             f.mode = PixelFetch::MULTICOLOR;
             f.bits = 2;
             for (int k = 0; k < pairs; ++k) {
@@ -738,6 +796,7 @@ void VIC4::paintCharLine(int row, int cy) {
             }
         }
     }
+    return cut;
 }
 
 int VIC4::rowChars() const {
@@ -765,7 +824,11 @@ void VIC4::renderTextModes(uint32_t* buf) {
     const uint32_t scale = h640 ? m_extRegs[0x1A] : (uint32_t)(m_extRegs[0x1A] >> 1);   // CHRXSCL
     const PixelFetch bgSrc = srcColour(PixelFetch::BACKGROUND, m_regs[BGCOL0]);
 
-    int row = 0, lastRow = -1, lastCy = -1;
+    // The raster buffer carries from line to line through the frame
+    RasterBuffer& rb = *m_rb;
+    bool canReplay = false;         // the last paint was with these registers
+
+    int row = 0;
     for (int fy = std::max(geo.y0, pClip0()); fy < std::min(geo.y1, pClip1()); ++fy) {
         uint32_t* line = buf + (size_t)fy * V4_FRAME_W;
         std::fill(line + geo.x0, line + geo.x1, bgCol);
@@ -773,10 +836,28 @@ void VIC4::renderTextModes(uint32_t* buf) {
         while (row < rows && m_rowEnd[row] <= fy) ++row;
         if (row >= rows || fy < m_rowStart[row]) continue;   // above or below the text
         const int cy = m_charLine[fy];
-        if (row != lastRow || cy != lastCy) {                // a new raster buffer
-            paintCharLine(row, cy);
-            lastRow = row; lastCy = cy;
+        // viciv.vhdl paints every physical line into the other half. A
+        // line repeating the last one's row and character line paints the
+        // same pixels, unless the last ran out of time (a badline's screen
+        // fetch comes first), so those are copied across.
+        const int hi = fy & 1;
+        RrbHalf& h = rb.half[hi];
+        if (canReplay && row == rb.lastRow && cy == rb.lastCy && !rb.lastCut) {
+            if (rb.lastHalf != hi) {
+                const RrbHalf& o = rb.half[rb.lastHalf];
+                for (int16_t i : rb.written) h.px[i] = o.px[i];
+                if (m_src && o.src.size() == RRB_SIZE) {
+                    if (h.src.size() != RRB_SIZE) h.src.assign(RRB_SIZE, bgSrc);
+                    for (int16_t i : rb.written) h.src[i] = o.src[i];
+                }
+                h.max = o.max;
+            }
+        } else {
+            rb.lastCut = paintCharLine(row, cy, row != rb.lastRow, h);
+            rb.lastRow = row; rb.lastCy = cy;
+            canReplay = true;
         }
+        rb.lastHalf = hi;
         // The display reads the buffer from TEXTXPOS while it holds pixels
         uint32_t sub = 0;
         int addr = 0;
@@ -786,8 +867,8 @@ void VIC4::renderTextModes(uint32_t* buf) {
                 const uint64_t k = (uint64_t)(geo.x0 - geo.textX) * scale;
                 addr = (int)(k / 120); sub = (uint32_t)(k % 120);
             }
-            if (addr > m_rrbMax) break;
-            const RrbPixel& p = m_rrb[addr & (RRB_SIZE - 1)];
+            if (addr > h.max) break;
+            const RrbPixel& p = h.px[addr & (RRB_SIZE - 1)];
             const uint8_t bank = p.alt ? altBank : chBank;
             uint32_t rgb = paletteRgb(p.colour, bank);
             if (alphaOn && p.alpha != 0xFF) {
@@ -800,7 +881,7 @@ void VIC4::renderTextModes(uint32_t* buf) {
             }
             line[x] = rgb;
             m_fgMaskV4[(size_t)fy * V4_FRAME_W + x] = p.fg;
-            if (m_src) m_src[(size_t)fy * V4_FRAME_W + x] = m_rrbSrc[addr & (RRB_SIZE - 1)];
+            if (m_src && h.src.size() == RRB_SIZE) m_src[(size_t)fy * V4_FRAME_W + x] = h.src[addr & (RRB_SIZE - 1)];
             sub += scale;
             while (sub >= 120) { sub -= 120; ++addr; }
         }
@@ -1022,7 +1103,9 @@ void VIC4::onLineStart() {
         if (y >= 0 && y < FRAME_H) {
             m_clipY0 = y; m_clipY1 = y + 1;
             srcTarget(m_srcLive);
+            m_rb = &m_rbLive;
             renderWithRegisters(m_liveFrame.data());
+            m_rb = &m_rbShown;
             m_src = nullptr;
             m_clipY0 = 0; m_clipY1 = FRAME_H;
             m_liveWin[2 * y] = borderSpan(2 * y);
@@ -1124,6 +1207,9 @@ void VIC4::renderRecorded(uint32_t* buffer) {
 }
 
 void VIC4::renderWithRegisters(uint32_t* buffer) {
+    // The raster buffer starts each frame with the screen colour (the
+    // hardware has what the lines above the text painted)
+    if (m_clipY0 == 0) m_rb->reset(RrbPixel{m_regs[BGCOL0], m_regs[BGCOL0], 0xFF, false, false});
     if (isLocked()) {
         // VIC-II personality renders a FRAME_W x FRAME_H frame; the output is
         // twice as wide and twice as high, so each pixel is doubled both ways.
