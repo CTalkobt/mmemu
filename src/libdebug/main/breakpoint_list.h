@@ -57,10 +57,16 @@ public:
     const std::vector<Breakpoint>& breakpoints() const { return m_breakpoints; }
     bool hasExecBreakpoints() const { return m_execCount > 0; }
     bool hasValueWatches() const { return m_watchCount > 0; }
+    bool hasReadWatches() const { return m_readCount > 0; }
+    bool hasWriteWatches() const { return m_writeCount > 0; }
 
 private:
     std::vector<Breakpoint> m_breakpoints;
     int m_nextId = 1;
     int m_execCount = 0;
     int m_watchCount = 0;
+    int m_readCount = 0;
+    int m_writeCount = 0;
+    void count(BreakpointType type, int d);
+    Breakpoint* check(uint32_t addr, BreakpointType type, DebugContext* dbg);
 };

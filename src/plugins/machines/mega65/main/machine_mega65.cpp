@@ -361,11 +361,9 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // Wire $D030 ROM banking query from VIC3 to bank controller.
     // When VIC-III is locked (C64 mode), $D030 reads as $FF but the ROM
     // banking bits are not functional — return $00 so only $01 port controls banking.
+    // Unlocked, $D030 reads the register (VIC3::ioRead), so read it directly.
     bankCtrl->setD030Query([vic4]() -> uint8_t {
-        if (vic4->isLocked()) return 0x00;
-        uint8_t val = 0;
-        vic4->ioPeek(nullptr, 0xD030, &val);
-        return val;
+        return vic4->isLocked() ? 0x00 : vic4->d030();
     });
 
     // Wire $D030 bit 0 (CRAM2K) query to IOStub for color RAM view switching.
@@ -571,7 +569,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // Fast reads: a page that only the bank controller can claim is either
     // its ROM, as $00/$01, $D030, MAP and the hypervisor select it, or the RAM
     // MAP translates it to. Anything that changes those clears the table.
-    mmu->setFastPageResolver([io, bankCtrl, mmu, physBus](int page) -> const uint8_t* {
+    mmu->setFastPageResolver([io, bankCtrl, mmu, physBus](int page, bool* ram) -> const uint8_t* {
         const auto* hs = io->pageHandlers(page);
         if (!hs) return nullptr;
         bool bank = false;
@@ -585,6 +583,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
             if (r < 0) return nullptr;
             if (r == 1) return rom;
         }
+        *ram = true;
         return physBus->directPage(mmu->translate((uint32_t)page << 8));
     });
     io->setOnChange([mmu]() { mmu->invalidateFastPages(); });
@@ -791,7 +790,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     dma->setCpuBus(mmu);
     dma->setPcHooks([cpu45]() { return (uint16_t)cpu45->pc(); },
                     [cpu45](uint16_t pc) { cpu45->setPc(pc); });
-    cpu45->setFastReadPages(mmu->fastPages(), physBus, mmu->fastPagesChip());
+    cpu45->setFastReadPages(mmu->fastPages(), physBus, mmu->fastPagesChip(), mmu->fastPagesPhys());
 
     // Set experimental prefix mode: default (false) = NEG/NEG always consumes as QUAD prefix
     // (current "buggy" behavior for compatibility); experimental (true) = NEG/NEG only consumes

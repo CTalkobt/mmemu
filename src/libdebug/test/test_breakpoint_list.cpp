@@ -122,3 +122,28 @@ TEST_CASE(bplist_unique_ids) {
     ASSERT(id2 != id3);
     ASSERT(id1 != id3);
 }
+
+// Watchpoint counts (#482): checks return at once without a watchpoint of
+// their type, and a removed one stops matching
+TEST_CASE(bplist_watch_counts_follow_add_and_remove) {
+    BreakpointList bl;
+    ASSERT(!bl.hasReadWatches());
+    ASSERT(!bl.hasWriteWatches());
+    const int r = bl.add(0x1000, BreakpointType::READ_WATCH);
+    const int w = bl.add(0x2000, BreakpointType::WRITE_WATCH);
+    bl.add(0x3000, BreakpointType::EXEC);
+    ASSERT(bl.hasReadWatches());
+    ASSERT(bl.hasWriteWatches());
+    ASSERT(bl.checkRead(0x1000, nullptr) != nullptr);
+    ASSERT(bl.checkRead(0x2000, nullptr) == nullptr);       // a write watch
+    ASSERT(bl.checkWrite(0x2000, nullptr) != nullptr);
+    ASSERT(bl.checkWrite(0x3000, nullptr) == nullptr);      // an exec breakpoint
+    bl.remove(r);
+    ASSERT(!bl.hasReadWatches());
+    ASSERT(bl.checkRead(0x1000, nullptr) == nullptr);
+    bl.removeByAddress(0x2000);
+    ASSERT(!bl.hasWriteWatches());
+    ASSERT(bl.checkWrite(0x2000, nullptr) == nullptr);
+    ASSERT(bl.hasExecBreakpoints());
+    (void)w;
+}
