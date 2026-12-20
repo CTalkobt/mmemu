@@ -611,7 +611,7 @@ public:
         else if (m_plus1 && (a == 0xFC70 || a == 0xFC72)) { syncNow(); v = m_plus1->read(a, m_devCycle); }
         else v = peekMem(a);
         ++m_access;
-        if (m_observer) m_observer->onMemoryRead(this, a, v);
+        if (m_readObserver) m_readObserver->onMemoryRead(this, a, v);
         return v;
     }
     uint8_t peek8(uint32_t addr) override {

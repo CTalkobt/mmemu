@@ -98,9 +98,24 @@ public:
      */
     virtual bool isPlainMemory(uint32_t addr) const { (void)addr; return false; }
 
-    void setObserver(ExecutionObserver* obs) { m_observer = obs; }
+    /** One observer for reads and writes. */
+    void setObserver(ExecutionObserver* obs) { m_observer = m_readObserver = obs; }
+    /**
+     * Separate observers for reads and writes (#501), either may be null: a
+     * client that only needs writes takes no part in every read. A later
+     * setObserver() sets both again.
+     */
+    void setObservers(ExecutionObserver* reads, ExecutionObserver* writes) {
+        m_readObserver = reads;
+        m_observer = writes;
+    }
+    /** The write observer (the only one, unless setObservers() split them). */
     ExecutionObserver* getObserver() const { return m_observer; }
+    ExecutionObserver* getReadObserver() const { return m_readObserver; }
+    /** True when anything observes reads or writes. */
+    bool isObserved() const { return m_observer || m_readObserver; }
 
 protected:
-    ExecutionObserver* m_observer = nullptr;
+    ExecutionObserver* m_observer = nullptr;       ///< writes
+    ExecutionObserver* m_readObserver = nullptr;   ///< reads
 };

@@ -28,7 +28,7 @@ void GbBus::write8(uint32_t addr, uint8_t v) {
 }
 
 void GbBus::cpuRead(uint16_t addr, uint8_t v) {
-    if (m_observer) m_observer->onMemoryRead(this, addr, v);
+    if (m_readObserver) m_readObserver->onMemoryRead(this, addr, v);
 }
 
 void GbBus::cpuWrite(uint16_t addr, uint8_t before, uint8_t v) {
@@ -149,7 +149,7 @@ int Sm83Core::step() {
     auto& cpu = m_gb->cpu();
     auto& s = cpu.state();
     const uint64_t start = cpu.cycles();
-    m_gb->setAccessHook(m_bus->getObserver() ? m_bus : nullptr);
+    m_gb->setAccessHook(m_bus->isObserved() ? m_bus : nullptr);
 
     // An interrupt's dispatch is a step of its own (exec() returns after it)
     if (!cpu.irqDispatchPending()) {

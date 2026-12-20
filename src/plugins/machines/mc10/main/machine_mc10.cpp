@@ -636,7 +636,7 @@ uint8_t System::read8(uint32_t addr) {
         return v;
     }
     if (!(m_cart && m_cart->read(a, v))) v = decodeRead(a);
-    if (m_observer) m_observer->onMemoryRead(this, a, v);
+    if (m_readObserver) m_readObserver->onMemoryRead(this, a, v);
     return v;
 }
 

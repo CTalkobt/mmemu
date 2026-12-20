@@ -55,14 +55,14 @@ uint8_t SparseMemoryBus::read8(uint32_t addr) {
     if (const IoWindow* w = ioWindow(addr)) {
         uint8_t v = 0;
         if (w->read && w->read(addr, &v)) {
-            if (m_observer) m_observer->onMemoryRead(this, addr, v);
+            if (m_readObserver) m_readObserver->onMemoryRead(this, addr, v);
             return v;
         }
     }
 
-    if (m_observer) {
+    if (m_readObserver) {
         uint8_t val = peek8(addr);
-        m_observer->onMemoryRead(this, addr, val);
+        m_readObserver->onMemoryRead(this, addr, val);
         return val;
     }
     return peek8(addr);
@@ -71,8 +71,8 @@ uint8_t SparseMemoryBus::read8(uint32_t addr) {
 uint8_t SparseMemoryBus::read8Raw(uint32_t addr) {
     addr &= m_addrMask;
     uint8_t val = peek8Raw(addr);
-    if (m_observer) {
-        m_observer->onMemoryRead(this, addr, val);
+    if (m_readObserver) {
+        m_readObserver->onMemoryRead(this, addr, val);
     }
     return val;
 }

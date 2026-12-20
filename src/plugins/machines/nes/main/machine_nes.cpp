@@ -77,7 +77,7 @@ public:
     void clockCycle() override { m_apu->clock(1); }
     uint8_t read(uint16_t a) override {
         const uint8_t v = busRead(a);
-        if (m_observer) m_observer->onMemoryRead(this, a, v);
+        if (m_readObserver) m_readObserver->onMemoryRead(this, a, v);
         return v;
     }
     void write(uint16_t a, uint8_t v) override {
