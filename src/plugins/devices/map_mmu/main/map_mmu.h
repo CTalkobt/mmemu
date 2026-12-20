@@ -125,12 +125,13 @@ public:
      * Fast reads: a table of 256 page pointers. An entry, when set, holds the
      * page's 256 bytes exactly as read8() would return them (no I/O, no side
      * effects), except that $0000/$0001 and the hypervisor's overlay must
-     * still go through read8(), as must any read while an observer watches
-     * this bus or the physical one. Entries are filled lazily by read8() from
+     * still go through read8(). Entries are filled lazily by read8() from
      * the resolver (nullptr: the page stays slow) and cleared by
      * invalidateFastPages() whenever anything the resolver depends on changes.
+     * The resolver sets `*ram` when the page is the RAM MAP translates it to
+     * (read8() would read it from the physical bus), false for a ROM.
      */
-    void setFastPageResolver(std::function<const uint8_t*(int page)> resolver) {
+    void setFastPageResolver(std::function<const uint8_t*(int page, bool* ram)> resolver) {
         m_fastResolver = std::move(resolver);
         invalidateFastPages();
     }
@@ -138,6 +139,13 @@ public:
     /** For each fast page: whether it is chip RAM (the first 512 KB, ROM
      *  included), which the audio DMA's fetches share with the CPU. */
     const bool* fastPagesChip() const { return m_fastChip; }
+    /** For each fast page: the physical address of its first byte when
+     *  read8() would read it from the physical bus, else NOT_PHYS (a ROM,
+     *  which read8() takes from the bank controller). A fast read tells the
+     *  observers what read8() would have: the physical bus's at this
+     *  address, then this bus's. */
+    const uint32_t* fastPagesPhys() const { return m_fastPhys; }
+    static constexpr uint32_t NOT_PHYS = ~0u;
     static constexpr uint32_t CHIP_RAM_END = 0x80000;   // gs4510.vhdl: shadow RAM below $80000
     /** The physical address of a 16-bit CPU address under the current MAP. */
     uint32_t translate(uint32_t vaddr) const;
@@ -168,10 +176,11 @@ private:
 
     // Debug logging control
     bool m_logTranslations = false;
-    std::function<const uint8_t*(int)> m_fastResolver;
+    std::function<const uint8_t*(int, bool*)> m_fastResolver;
     const uint8_t* m_fastPage[256] = {};
     bool m_fastResolved[256] = {};
     bool m_fastChip[256] = {};
+    uint32_t m_fastPhys[256] = {};
     void resolveFastPage(int page);
     bool m_logMemAccess = false;
 

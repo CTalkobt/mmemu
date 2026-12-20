@@ -111,6 +111,18 @@ const uint8_t* C64BankController::romAt(uint32_t addr) const {
     // In hypervisor mode, ROM banking is disabled except for block 7 ($E000-$FFFF)
     // which KERNAL uses via the trampoline to fetch boot vectors.
     if (inHypervisor() && addr < 0xE000) return nullptr;
+    // No ROM below $8000: return before the $D030 query (every RAM read
+    // while the bus is observed comes here)
+    if (addr < 0x8000) return nullptr;
+
+    // Character ROM: $D000-$DFFF when HIRAM=1 && CHAREN=0 && block 6 not MAP'd
+    if (addr >= 0xD000 && addr <= 0xDFFF) {
+        if (hiram() && !charen() && m_charRom && !isBlockMapped(6)) {
+            uint32_t off = (addr - 0xD000) & (m_charSize - 1);
+            return &m_charRom[off];
+        }
+        return nullptr;
+    }
 
     // C65 ROM banking via $D030 (VIC-III) and C64 $01 port.
     // MAP block mapping overrides both — if block is MAP'd, ROM is not visible.
@@ -149,14 +161,6 @@ const uint8_t* C64BankController::romAt(uint32_t addr) const {
             uint32_t off = addr - 0xC000;
             if (m_fullRom && off + 0xC000 < m_fullRomSize)
                 { return &m_fullRom[off + 0xC000]; }
-        }
-    }
-
-    // Character ROM: $D000-$DFFF when HIRAM=1 && CHAREN=0 && block 6 not MAP'd
-    if (addr >= 0xD000 && addr <= 0xDFFF) {
-        if (hiram() && !charen() && m_charRom && !isBlockMapped(6)) {
-            uint32_t off = (addr - 0xD000) & (m_charSize - 1);
-            return &m_charRom[off];
         }
     }
 

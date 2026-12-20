@@ -205,10 +205,13 @@ public:
      *  instruction at `pc` runs as a 6502 (C64 I/O, $D67D bit 5 clear, no
      *  MAP, ...). Never in the hypervisor. */
     void setPersonality6502(std::function<bool(uint16_t pc)> is6502) { m_is6502 = std::move(is6502); }
-    /** Fast reads through the MAP unit's page table (MapMmu::fastPages()),
-     *  unless an observer watches `m_bus` or `physBus`. */
-    void setFastReadPages(const uint8_t* const* pages, IBus* physBus, const bool* chip = nullptr) {
-        m_fastPages = pages; m_fastPhysBus = physBus; m_fastChip = chip;
+    /** Fast reads through the MAP unit's page table (MapMmu::fastPages()).
+     *  With `phys` (MapMmu::fastPagesPhys()) a fast read tells the observers
+     *  of `physBus` and `m_bus` what the slow read would have; without it a
+     *  read takes the slow path while either is observed. */
+    void setFastReadPages(const uint8_t* const* pages, IBus* physBus, const bool* chip = nullptr,
+                          const uint32_t* phys = nullptr) {
+        m_fastPages = pages; m_fastPhysBus = physBus; m_fastChip = chip; m_fastPhys = phys;
     }
     /** The last step's clocks (at 40.5 MHz) that left chip RAM free, bit i
      *  for its clock i: an audio DMA fetch takes only such a clock
@@ -261,6 +264,7 @@ private:
     IMapController* m_mapMmu = nullptr;
     const uint8_t* const* m_fastPages = nullptr;
     const bool* m_fastChip = nullptr;
+    const uint32_t* m_fastPhys = nullptr;
     uint32_t m_chipAccesses = 0;    // this step's chip-RAM accesses (physical < $80000)
     uint32_t m_otherReads = 0;      // and its reads of anything else
     uint32_t m_busFree = 0;

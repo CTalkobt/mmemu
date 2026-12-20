@@ -15,6 +15,7 @@
 #include "plugins/devices/f018b_dma/main/f018b_dma.h"
 #include "plugins/devices/map_mmu/main/c64_bank_controller.h"
 #include "plugins/devices/map_mmu/main/key_register.h"
+#include "libdebug/main/execution_observer.h"
 #include <cstring>
 #include <cstdio>
 #include <vector>
@@ -1221,6 +1222,67 @@ TEST_CASE(mega65_swiftlink_modem) {
     ASSERT(slot->install("", "", err));
     EXPECT_TRUE(desc->ioRegistry->findHandler("SwiftLink") == nullptr);
     delete desc;
+}
+
+// A fast read (#480) tells the observers what the slow path would: the
+// physical bus's for RAM, then the CPU bus's. Two machines boot side by
+// side, one without fast reads, each with an observer on both buses; their
+// reads, in order, must be the same. Passes trivially without HICKUP.M65.
+namespace {
+struct ReadLog : ExecutionObserver {
+    IBus* phys = nullptr;
+    uint64_t hash = 1469598103934665603ull, reads = 0, physReads = 0;
+    void onMemoryRead(IBus* bus, uint32_t addr, uint8_t val) override {
+        const bool p = bus == phys;
+        physReads += p;
+        ++reads;
+        for (uint32_t x : {(uint32_t)p, addr, (uint32_t)val}) { hash ^= x; hash *= 1099511628211ull; }
+    }
+};
+}
+
+TEST_CASE(mega65_fast_reads_tell_observers_as_slow_reads) {
+    ensureMega65Registered();
+    MachineDescriptor* d[2] = {MachineRegistry::instance().createMachine("mega65"),
+                               MachineRegistry::instance().createMachine("mega65")};
+    ASSERT(d[0] && d[1]);
+    if (!d[0]->warnings.empty()) {
+        printf("  (skipped: %s)\n", d[0]->warnings[0].c_str());
+        delete d[0]; delete d[1];
+        return;
+    }
+    ReadLog log[2];
+    for (int i = 0; i < 2; i++) {
+        if (d[i]->onReset) d[i]->onReset(*d[i]);
+        auto* cpu = static_cast<MOS45GS02*>(d[i]->cpus[0].cpu);
+        log[i].phys = d[i]->buses[0].bus;
+        log[i].phys->setObserver(&log[i]);
+        auto* mmu = dynamic_cast<MapMmu*>(cpu->getMapMmu());
+        ASSERT(mmu != nullptr);
+        mmu->setObserver(&log[i]);
+    }
+    static_cast<MOS45GS02*>(d[1]->cpus[0].cpu)->setFastReadPages(nullptr, nullptr);
+    // To the READY prompt: the hypervisor, then the KERNAL and BASIC from ROM
+    const uint8_t ready[] = { 0x12, 0x05, 0x01, 0x04, 0x19, 0x2E };
+    bool found = false;
+    for (long s = 0; s < 10000000 && !found; s++) {
+        for (auto* m : d) m->schedulerStep(*m);
+        if (s % 100000 == 0)
+            for (uint32_t a = 0x0800; a < 0x1000 && !found; a++) {
+                bool m = true;
+                for (int k = 0; k < 6 && m; k++) m = log[0].phys->peek8(a + k) == ready[k];
+                found = m;
+            }
+    }
+    ASSERT(found);
+    printf("  %llu reads (%llu physical)\n", (unsigned long long)log[0].reads,
+           (unsigned long long)log[0].physReads);
+    ASSERT(log[0].reads > 100000);
+    ASSERT(log[0].physReads > 0);
+    ASSERT_EQ(log[0].reads, log[1].reads);
+    ASSERT_EQ(log[0].physReads, log[1].physReads);
+    ASSERT(log[0].hash == log[1].hash);
+    for (auto* m : d) delete m;
 }
 
 // The MAP unit's fast-read table against the full read path, all through a

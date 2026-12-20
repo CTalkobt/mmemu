@@ -18,7 +18,7 @@ int BreakpointList::add(uint32_t addr, BreakpointType type, bool physical) {
     bp.id = id;
     bp.watchSize = 0;
     m_breakpoints.push_back(bp);
-    if (type == BreakpointType::EXEC) m_execCount++;
+    count(type, 1);
     return id;
 }
 
@@ -35,7 +35,7 @@ int BreakpointList::addWatch(uint32_t addr, uint32_t size) {
     bp.id = id;
     bp.watchSize = size;
     m_breakpoints.push_back(bp);
-    m_watchCount++;
+    count(BreakpointType::VALUE_WATCH, 1);
     return id;
 }
 
@@ -48,12 +48,20 @@ static uint32_t toPhysical(uint32_t vaddr, DebugContext* dbg) {
     return vaddr;
 }
 
+void BreakpointList::count(BreakpointType type, int d) {
+    switch (type) {
+    case BreakpointType::EXEC:        m_execCount += d; break;
+    case BreakpointType::READ_WATCH:  m_readCount += d; break;
+    case BreakpointType::WRITE_WATCH: m_writeCount += d; break;
+    case BreakpointType::VALUE_WATCH: m_watchCount += d; break;
+    }
+}
+
 void BreakpointList::remove(int id) {
     auto it = std::find_if(m_breakpoints.begin(), m_breakpoints.end(),
                            [id](const Breakpoint& b) { return b.id == id; });
     if (it != m_breakpoints.end()) {
-        if (it->type == BreakpointType::EXEC) m_execCount--;
-        if (it->type == BreakpointType::VALUE_WATCH) m_watchCount--;
+        count(it->type, -1);
         m_breakpoints.erase(it);
     }
 }
@@ -62,8 +70,7 @@ void BreakpointList::removeByAddress(uint32_t addr) {
     auto it = std::find_if(m_breakpoints.begin(), m_breakpoints.end(),
                            [addr](const Breakpoint& b) { return b.addr == addr; });
     if (it != m_breakpoints.end()) {
-        if (it->type == BreakpointType::EXEC) m_execCount--;
-        if (it->type == BreakpointType::VALUE_WATCH) m_watchCount--;
+        count(it->type, -1);
         m_breakpoints.erase(it);
     }
 }
@@ -119,11 +126,16 @@ void BreakpointList::clearHitCounts() {
     }
 }
 
-Breakpoint* BreakpointList::checkExec(uint32_t addr, DebugContext* dbg) {
+// Called on every instruction and memory access: nothing to do without a
+// breakpoint of the type, and the physical address is resolved once, only
+// for a physical breakpoint
+Breakpoint* BreakpointList::check(uint32_t addr, BreakpointType type, DebugContext* dbg) {
+    bool havePhys = false;
+    uint32_t phys = addr;
     for (auto& b : m_breakpoints) {
-        if (!b.enabled || b.type != BreakpointType::EXEC) continue;
-        uint32_t cmpAddr = b.physical ? toPhysical(addr, dbg) : addr;
-        if (b.addr == cmpAddr) {
+        if (!b.enabled || b.type != type) continue;
+        if (b.physical && !havePhys) { phys = toPhysical(addr, dbg); havePhys = true; }
+        if (b.addr == (b.physical ? phys : addr)) {
             if (ExpressionEvaluator::evaluateCondition(b.condition, dbg)) {
                 b.hitCount++;
                 return &b;
@@ -131,34 +143,18 @@ Breakpoint* BreakpointList::checkExec(uint32_t addr, DebugContext* dbg) {
         }
     }
     return nullptr;
+}
+
+Breakpoint* BreakpointList::checkExec(uint32_t addr, DebugContext* dbg) {
+    return m_execCount > 0 ? check(addr, BreakpointType::EXEC, dbg) : nullptr;
 }
 
 Breakpoint* BreakpointList::checkWrite(uint32_t addr, DebugContext* dbg) {
-    for (auto& b : m_breakpoints) {
-        if (!b.enabled || b.type != BreakpointType::WRITE_WATCH) continue;
-        uint32_t cmpAddr = b.physical ? toPhysical(addr, dbg) : addr;
-        if (b.addr == cmpAddr) {
-            if (ExpressionEvaluator::evaluateCondition(b.condition, dbg)) {
-                b.hitCount++;
-                return &b;
-            }
-        }
-    }
-    return nullptr;
+    return m_writeCount > 0 ? check(addr, BreakpointType::WRITE_WATCH, dbg) : nullptr;
 }
 
 Breakpoint* BreakpointList::checkRead(uint32_t addr, DebugContext* dbg) {
-    for (auto& b : m_breakpoints) {
-        if (!b.enabled || b.type != BreakpointType::READ_WATCH) continue;
-        uint32_t cmpAddr = b.physical ? toPhysical(addr, dbg) : addr;
-        if (b.addr == cmpAddr) {
-            if (ExpressionEvaluator::evaluateCondition(b.condition, dbg)) {
-                b.hitCount++;
-                return &b;
-            }
-        }
-    }
-    return nullptr;
+    return m_readCount > 0 ? check(addr, BreakpointType::READ_WATCH, dbg) : nullptr;
 }
 
 Breakpoint* BreakpointList::checkValueChange(uint32_t addr, uint32_t size, DebugContext* dbg) {
