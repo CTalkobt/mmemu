@@ -14,6 +14,13 @@ The canonical version is defined in the `VERSION` file at the repository root.
 - Where they differ the VHDL wins: colours come from the VIC-IV palette (0-15 from bank 3 without PALROM; the ROM's GO64 writes the C64 colours there, an older ROM leaves the C65's), glyphs from CHARPTR's full address (a pointer left above 64 KB reads RAM there, not the character ROM), and an illegal mode (ECM with multicolour or bitmap) paints palette entry 0, not the screen colour.
 - CHARY16 (`$D07A` bit 4, cc45 #902) is modelled: in V200 the repeated physical line of a character line reads the character ROM's second 2 KB (the first line its first 2 KB), and in 16-bit text shows the glyph after a full-colour one, as viciv.vhdl's `charaddress` and FetchCharHighByte do.
 
+### Debugger: a debugger attached costs less on every instruction (#490)
+
+- With a debugger attached (the IDE always has one) every instruction is decoded for it and every memory access reported to it. On the MEGA65 at its READY prompt at 40.5 MHz this took real time from 99% to 39% on the test host; it now takes it to about 64% (3 emulated seconds: 29.1 to 17.9 billion host cycles, 96.9 to 63.9 billion instructions). Without a debugger nothing changes.
+- The 45GS02 decodes the instruction for the debugger from its fast-read table (plain RAM and ROM pages) instead of peeking each byte through the MAP unit, I/O dispatch and the bank controller. A test boots two machines to READY, one with the table off, and every decoded entry must be the same.
+- `DebugContext` looks up the global observer list once, checks for read, write and execution breakpoints before calling into the breakpoint list, checks the KERNAL/BASIC call logs' level before calling their monitors, and keeps the register indices its stack trace needs; the rare paths (a breakpoint hit, forwarding to global observers) are out of line, so the per-access hooks need no stack frame.
+- A benchmark, run only when asked: `MMSIM_BENCH=3 bin/mmemu-test "*bench_real_time*"` (`MMSIM_BENCH_DEBUG=1` attaches a debugger) prints how much of real time the MEGA65 runs at its READY prompt with the screen watched.
+
 ### Plugins: the binary's own lib directory comes first
 
 - Plugins were looked up in `./lib` first, relative to the working directory, so `bin/mmemu-cli` started from another directory loaded the older copies in `~/.local/lib/mmsim/plugins` instead of its own (one of them crashed the CLI with "malloc(): invalid size"). The CLI, GUI and MCP server now search `../lib` beside the running binary first, when it holds mmsim plugins, then `./lib` and the installed directories as before.

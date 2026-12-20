@@ -16,7 +16,11 @@
 #include "plugins/devices/map_mmu/main/c64_bank_controller.h"
 #include "plugins/devices/map_mmu/main/key_register.h"
 #include "libdebug/main/execution_observer.h"
+#include "libdebug/main/debug_context.h"
 #include <cstring>
+#include <chrono>
+#include <memory>
+#include <cstdlib>
 #include <cstdio>
 #include <vector>
 
@@ -1285,6 +1289,64 @@ TEST_CASE(mega65_fast_reads_tell_observers_as_slow_reads) {
     for (auto* m : d) delete m;
 }
 
+// A debugger's view of each instruction (#490): decodeEntry reads the
+// instruction bytes from the fast-read table, not through a peek. Through a
+// HYPPO boot to READY, every decoded entry must be the same as with the
+// table off (every byte peeked through the MAP unit). Passes trivially
+// without HICKUP.M65.
+namespace {
+struct DecodeLog : ExecutionObserver {
+    uint64_t hash = 1469598103934665603ull, steps = 0;
+    void mix(uint32_t x) { hash ^= x; hash *= 1099511628211ull; }
+    bool onStep(ICore*, IBus*, const DisasmEntry& e) override {
+        ++steps;
+        mix(e.addr); mix((uint32_t)e.bytes); mix(e.targetAddr); mix(e.rawLen);
+        mix((uint32_t)e.isCall | (uint32_t)e.isReturn << 1 | (uint32_t)e.isBranch << 2 | (uint32_t)e.stackOp << 3);
+        for (int i = 0; i < e.rawLen; ++i) mix(e.raw[i]);
+        return true;
+    }
+};
+}
+
+TEST_CASE(mega65_decoded_entries_same_without_fast_reads) {
+    ensureMega65Registered();
+    MachineDescriptor* d[2] = {MachineRegistry::instance().createMachine("mega65"),
+                               MachineRegistry::instance().createMachine("mega65")};
+    ASSERT(d[0] && d[1]);
+    if (!d[0]->warnings.empty()) {
+        printf("  (skipped: %s)\n", d[0]->warnings[0].c_str());
+        delete d[0]; delete d[1];
+        return;
+    }
+    DecodeLog log[2];
+    for (int i = 0; i < 2; i++) {
+        if (d[i]->onReset) d[i]->onReset(*d[i]);
+        d[i]->cpus[0].cpu->setObserver(&log[i]);
+    }
+    static_cast<MOS45GS02*>(d[1]->cpus[0].cpu)->setFastReadPages(nullptr, nullptr);
+    const uint8_t ready[] = { 0x12, 0x05, 0x01, 0x04, 0x19, 0x2E };
+    IBus* phys = d[0]->buses[0].bus;
+    bool found = false;
+    for (long s = 0; s < 10000000 && !found; s++) {
+        for (auto* m : d) m->schedulerStep(*m);
+        if (s % 100000 == 0)
+            for (uint32_t a = 0x0800; a < 0x1000 && !found; a++) {
+                bool m = true;
+                for (int k = 0; k < 6 && m; k++) m = phys->peek8(a + k) == ready[k];
+                found = m;
+            }
+    }
+    ASSERT(found);
+    // and a while at READY at 40.5 MHz (the KERNAL's ROM pages)
+    for (auto* m : d) if (m->setWarp) m->setWarp(false);
+    for (long s = 0; s < 500000; s++) for (auto* m : d) m->schedulerStep(*m);
+    printf("  %llu instructions decoded\n", (unsigned long long)log[0].steps);
+    ASSERT(log[0].steps > 1000000);
+    ASSERT_EQ(log[0].steps, log[1].steps);
+    ASSERT(log[0].hash == log[1].hash);
+    for (auto* m : d) { m->cpus[0].cpu->setObserver(nullptr); delete m; }
+}
+
 // The MAP unit's fast-read table against the full read path, all through a
 // HYPPO boot (MAP, $01, $D030, the hypervisor and its traps all change)
 // and then at 40.5 MHz at the READY prompt: every cached page must read
@@ -1409,5 +1471,76 @@ TEST_CASE(mega65_physical_address_follows_rom_banking) {
     bps.add(0xE123, BreakpointType::EXEC, true);
     ASSERT(bps.checkExec(0xE123, &dbg) != nullptr);
 
+    delete desc;
+}
+
+// Benchmark (#490), run only with MMSIM_BENCH set: the READY prompt at
+// 40.5 MHz, unpaced, with the screen watched (a frame drawn every 20 ms of
+// emulated time) as a front end does. Prints emulated time / wall time.
+TEST_CASE(mega65_bench_real_time_headroom) {
+    const char* env = std::getenv("MMSIM_BENCH");
+    if (!env || !*env) { printf("  (skipped: set MMSIM_BENCH to run)\n"); return; }
+    ensureMega65Registered();
+    auto* desc = MachineRegistry::instance().createMachine("mega65");
+    ASSERT(desc != nullptr);
+    if (!desc->warnings.empty()) {
+        printf("  (skipped: %s)\n", desc->warnings[0].c_str());
+        delete desc;
+        return;
+    }
+    if (desc->onReset) desc->onReset(*desc);
+    IBus* phys = desc->buses[0].bus;
+    const uint8_t ready[] = { 0x12, 0x05, 0x01, 0x04, 0x19, 0x2E };
+    bool found = false;
+    for (long s = 0; s < 20000000 && !found; s++) {
+        desc->schedulerStep(*desc);
+        if (s % 100000 == 0)
+            for (uint32_t a = 0x0800; a < 0x1000 && !found; a++) {
+                bool m = true;
+                for (int k = 0; k < 6 && m; k++) m = phys->peek8(a + k) == ready[k];
+                found = m;
+            }
+    }
+    ASSERT(found);
+    desc->setWarp(false);
+    ASSERT_EQ(desc->cpuSpeedMHz(), 40.5);
+    // MMSIM_BENCH_DEBUG: a debugger attached as a front end does (CPU, MAP and physical bus)
+    std::unique_ptr<DebugContext> dbg;
+    const char* dbgEnv = std::getenv("MMSIM_BENCH_DEBUG");
+    if (dbgEnv && *dbgEnv) {
+        ICore* cpu = desc->cpus[0].cpu;
+        IBus* cpuBus = desc->cpus[0].dataBus ? desc->cpus[0].dataBus : phys;
+        dbg = std::make_unique<DebugContext>(cpu, phys);
+        cpu->setObserver(dbg.get());
+        phys->setObserver(dbg.get());
+        if (cpuBus != phys) cpuBus->setObserver(dbg.get());
+        dbg->onMachineLoad(desc);
+    }
+    auto* vout = dynamic_cast<IVideoOutput*>(desc->ioRegistry->findHandler("VIC-IV"));
+    ASSERT(vout != nullptr);
+    const auto dim = vout->getDimensions();
+    std::vector<uint32_t> frame((size_t)dim.width * dim.height);
+    const double seconds = std::atof(env) > 0 ? std::atof(env) : 2.0;
+    const uint64_t frameCycles = desc->clockHz / 50;
+    const uint64_t c0 = desc->deviceCycles();
+    uint64_t nextFrame = c0 + frameCycles;
+    const uint64_t end = c0 + (uint64_t)(seconds * desc->clockHz);
+    const uint64_t i0 = desc->cpus[0].cpu->cycles();
+    const auto t0 = std::chrono::steady_clock::now();
+    for (;;) {
+        for (int k = 0; k < 256; k++) desc->schedulerStep(*desc);
+        const uint64_t c = desc->deviceCycles();
+        if (c >= nextFrame) { vout->renderFrame(frame.data()); nextFrame += frameCycles; }
+        if (c >= end) break;
+    }
+    const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const double emu = (double)(desc->deviceCycles() - c0) / desc->clockHz;
+    printf("  %.2f s emulated in %.2f s: %.0f%% of real time, %.1f M CPU cycles/s\n", emu, wall,
+           100.0 * emu / wall, (desc->cpus[0].cpu->cycles() - i0) / wall / 1e6);
+    if (dbg) {
+        desc->cpus[0].cpu->setObserver(nullptr);
+        phys->setObserver(nullptr);
+        if (desc->cpus[0].dataBus) desc->cpus[0].dataBus->setObserver(nullptr);
+    }
     delete desc;
 }
