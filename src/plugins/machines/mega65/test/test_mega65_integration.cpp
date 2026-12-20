@@ -1289,6 +1289,53 @@ TEST_CASE(mega65_fast_reads_tell_observers_as_slow_reads) {
     for (auto* m : d) delete m;
 }
 
+// Separate read and write observers (#501): a machine whose buses report
+// reads to one observer and writes to another hears the same reads as one
+// with a single observer, and the writes-only observer no reads at all
+// (the CPU's fast reads included). Passes trivially without HICKUP.M65.
+namespace {
+struct WriteLog : ExecutionObserver {
+    uint64_t reads = 0, writes = 0;
+    void onMemoryRead(IBus*, uint32_t, uint8_t) override { ++reads; }
+    void onMemoryWrite(IBus*, uint32_t, uint8_t, uint8_t) override { ++writes; }
+};
+struct BothLog : ReadLog {
+    uint64_t writes = 0;
+    void onMemoryWrite(IBus*, uint32_t, uint8_t, uint8_t) override { ++writes; }
+};
+}
+
+TEST_CASE(mega65_separate_read_and_write_observers) {
+    ensureMega65Registered();
+    MachineDescriptor* d[2] = {MachineRegistry::instance().createMachine("mega65"),
+                               MachineRegistry::instance().createMachine("mega65")};
+    ASSERT(d[0] && d[1]);
+    if (!d[0]->warnings.empty()) {
+        printf("  (skipped: %s)\n", d[0]->warnings[0].c_str());
+        delete d[0]; delete d[1];
+        return;
+    }
+    BothLog both, reads;          // machine 0: one observer; machine 1: reads here...
+    WriteLog writes;              // ...writes here
+    for (int i = 0; i < 2; i++) {
+        if (d[i]->onReset) d[i]->onReset(*d[i]);
+        auto* mmu = dynamic_cast<MapMmu*>(static_cast<MOS45GS02*>(d[i]->cpus[0].cpu)->getMapMmu());
+        ASSERT(mmu != nullptr);
+        IBus* phys = d[i]->buses[0].bus;
+        if (i == 0) { both.phys = phys; phys->setObserver(&both); mmu->setObserver(&both); }
+        else { reads.phys = phys; phys->setObservers(&reads, &writes); mmu->setObservers(&reads, &writes); }
+    }
+    for (long s = 0; s < 3000000; s++) for (auto* m : d) m->schedulerStep(*m);
+    printf("  %llu reads, %llu writes\n", (unsigned long long)both.reads, (unsigned long long)both.writes);
+    ASSERT(both.reads > 10000 && both.writes > 1000);
+    ASSERT_EQ(reads.reads, both.reads);
+    ASSERT(reads.hash == both.hash);
+    ASSERT_EQ(reads.writes, (uint64_t)0);
+    ASSERT_EQ(writes.writes, both.writes);
+    ASSERT_EQ(writes.reads, (uint64_t)0);
+    for (auto* m : d) delete m;
+}
+
 // A debugger's view of each instruction (#490): decodeEntry reads the
 // instruction bytes from the fast-read table, not through a peek. Through a
 // HYPPO boot to READY, every decoded entry must be the same as with the

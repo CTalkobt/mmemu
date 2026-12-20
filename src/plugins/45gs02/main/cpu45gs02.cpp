@@ -225,8 +225,8 @@ uint8_t MOS45GS02::read8(uint16_t addr) {
     }
     if (m_fastPages && addr > 1) {
         if (const uint8_t* p = m_fastPages[addr >> 8]) {
-            ExecutionObserver* busObs = m_bus->getObserver();
-            ExecutionObserver* physObs = m_fastPhysBus ? m_fastPhysBus->getObserver() : nullptr;
+            ExecutionObserver* busObs = m_bus->getReadObserver();
+            ExecutionObserver* physObs = m_fastPhysBus ? m_fastPhysBus->getReadObserver() : nullptr;
             if (!((busObs || physObs) && !m_fastPhys)) {
                 if (m_fastChip && m_fastChip[addr >> 8]) ++m_chipAccesses; else ++m_otherReads;
                 const uint8_t v = p[addr & 0xFF];

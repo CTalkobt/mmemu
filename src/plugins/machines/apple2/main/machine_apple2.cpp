@@ -286,7 +286,7 @@ public:
         else if (a < 0xD000) v = cx(a, at);
         else v = highRead(a);
         if (m_nsc && nscUnder(a)) m_nsc->access(a, false, v);   // a No-Slot Clock under the ROM
-        if (m_observer) m_observer->onMemoryRead(this, a, v);
+        if (m_readObserver) m_readObserver->onMemoryRead(this, a, v);
         return v;
     }
     uint8_t peek8(uint32_t addr) override {

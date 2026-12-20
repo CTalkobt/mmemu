@@ -192,7 +192,7 @@ public:
     uint8_t read8(uint32_t addr) override {
         addr &= 0xFFFF;
         uint8_t v = read((uint16_t)addr, false);
-        if (m_observer) m_observer->onMemoryRead(this, addr, v);
+        if (m_readObserver) m_readObserver->onMemoryRead(this, addr, v);
         return v;
     }
     uint8_t peek8(uint32_t addr) override { return read((uint16_t)(addr & 0xFFFF), true); }

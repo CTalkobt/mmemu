@@ -1041,7 +1041,7 @@ void System::serialInUpdate() {
 uint8_t System::read8(uint32_t addr) {
     const uint16_t a = (uint16_t)addr;
     const uint8_t v = access(a, false, 0);
-    if (m_observer) m_observer->onMemoryRead(this, a, v);
+    if (m_readObserver) m_readObserver->onMemoryRead(this, a, v);
     return v;
 }
 

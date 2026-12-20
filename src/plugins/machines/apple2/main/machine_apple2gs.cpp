@@ -600,7 +600,7 @@ public:
             tick(false);
             v = bank < FAST_BANKS ? m_fast[addr] : addr >= m_romBase ? m_rom[addr - m_romBase] : 0;
         }
-        if (m_observer) m_observer->onMemoryRead(this, addr, v);
+        if (m_readObserver) m_readObserver->onMemoryRead(this, addr, v);
         return v;
     }
     uint8_t peek8(uint32_t addr) override {

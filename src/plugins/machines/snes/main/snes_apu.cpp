@@ -30,7 +30,7 @@ public:
     const char* name() const override { return "aram"; }
     uint8_t read8(uint32_t a) override {
         const uint8_t v = m_apu->smpRead((uint16_t)a);
-        if (m_observer) m_observer->onMemoryRead(this, a & 0xFFFF, v);
+        if (m_readObserver) m_readObserver->onMemoryRead(this, a & 0xFFFF, v);
         return v;
     }
     uint8_t peek8(uint32_t a) override { return m_apu->smpPeek((uint16_t)a); }
