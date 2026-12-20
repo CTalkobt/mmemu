@@ -1025,3 +1025,55 @@ TEST_CASE(vic2_pixel_source_bitmap_and_sprite) {
     ASSERT(f.vic.pixelSource(0, 0, s));
     ASSERT_EQ(s.kind, PS::BORDER);
 }
+
+// The invalid modes (ECM with MCM, BMM or both: VIC-II article 3.7.3) put
+// out black, the border and sprites aside; the graphics still decode, so
+// their foreground covers a sprite behind it
+TEST_CASE(vic2_invalid_modes_draw_black) {
+    for (uint8_t mode : {(uint8_t)0x50, (uint8_t)0x60, (uint8_t)0x70}) {   // ECM|MCM, ECM|BMM, ECM|BMM|MCM
+        VicFixture f;
+        const uint32_t black = pal(f, 0), c3 = pal(f, 3), cE = pal(f, 0x0E);
+        f.vic.ioWrite(nullptr, 0xD020, 0x0E);
+        for (int i = 0; i < 1000; ++i) { f.bus.write8(0x0400 + i, 0x41); f.colorRam[i] = 0x0F; }   // ECM bg 1, colours
+        for (int i = 0; i < 8; ++i) f.charRom[1 * 8 + i] = 0xF0;
+        for (int i = 0; i < 8000; ++i) f.bus.write8(0x2000 + i, 0xF0);
+        f.vic.ioWrite(nullptr, 0xD018, 0x18);              // bitmap at $2000 (text: glyphs from RAM $2000 too)
+        f.vic.ioWrite(nullptr, 0xD021, 0x06);
+        f.vic.ioWrite(nullptr, 0xD022, 0x02);
+        f.vic.ioWrite(nullptr, 0xD023, 0x05);
+        f.vic.ioWrite(nullptr, 0xD024, 0x07);
+        f.vic.ioWrite(nullptr, 0xD011, (uint8_t)(0x1B | (mode & 0x60)));
+        f.vic.ioWrite(nullptr, 0xD016, (uint8_t)(0x08 | (mode & 0x10)));
+        auto [fx, fy] = setupSprite0(f, 24 + 80, 50 + 40);
+        f.bus.write8(0x0340, 0xFF);
+        f.vic.ioWrite(nullptr, 0xD01B, 0x01);              // behind the background
+        std::vector<uint32_t> buf(VIC2::FRAME_W * VIC2::FRAME_H);
+        f.vic.renderFrame(buf.data());
+        for (int y = VIC2::DISPLAY_Y; y < VIC2::DISPLAY_Y + 200; y += 7)
+            for (int x = VIC2::DISPLAY_X; x < VIC2::DISPLAY_X + 320; x += 3)
+                if (y != fy) ASSERT_EQ(buf[(size_t)y * VIC2::FRAME_W + x], black);
+        ASSERT_EQ(buf[0], cE);                             // the border keeps its colour
+        // the glyph's left half is foreground (hires 1s, multicolour 11 pairs): it covers the sprite
+        ASSERT_EQ(buf[(size_t)fy * VIC2::FRAME_W + fx], black);
+        ASSERT_EQ(buf[(size_t)fy * VIC2::FRAME_W + fx + 5], c3);   // background: the sprite shows
+    }
+}
+
+// ECM holds address lines 9 and 10 low in bitmap mode too: cell 64 (offset
+// $200) reads cell 0's bitmap, for the picture and for collisions
+TEST_CASE(vic2_ecm_bitmap_address_lines) {
+    for (bool ecm : {false, true}) {
+        VicFixture f;
+        f.bus.write8(0x2000, 0x80);                        // cell 0, row 0: leftmost pixel
+        f.bus.write8(0x2200, 0x00);                        // cell 64 (row 1, column 24)
+        f.vic.ioWrite(nullptr, 0xD018, 0x18);
+        f.vic.ioWrite(nullptr, 0xD011, (uint8_t)(0x3B | (ecm ? 0x40 : 0)));
+        oneDotSprite(f, 0, 24 + 24 * 8, 0x32 + 8);          // cell 64's first pixel, from line $3B
+        f.vic.ioWrite(nullptr, 0xD015, 0x01);
+        runFrame(f);
+        runFrame(f);
+        uint8_t v;
+        f.vic.ioRead(nullptr, 0xD01F, &v);
+        ASSERT_EQ(v, (uint8_t)(ecm ? 0x01 : 0x00));
+    }
+}

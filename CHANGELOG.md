@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### VIC-II: the invalid modes are black
+
+- ECM with BMM, MCM or both is an invalid mode. The C64, C128 and other VIC-II machines drew ECM+BMM as ECM text in colour, and ECM+MCM as multicolour text in colour. A real VIC-II draws the display window black in all three, while the graphics still decode: their foreground covers sprites behind the background and collides with sprites.
+- In bitmap mode, ECM now holds address lines 9 and 10 low, as it already did for the character code, for both the picture and the collisions. The MEGA65's VIC-IV doesn't do this (viciv.vhdl), and its invalid modes paint palette entry 0.
+
 ### VIC-IV: inspection reports the palette banks it draws with (#494)
 
 - `IVideoInspect::paletteColor()` on the VIC-IV gave palette bank 0. At the BASIC 65 prompt that holds the C64 colours while the screen is drawn from the system palette, so debuggers (the graphics view, m65ide's Graphics tab and sprite editor) showed colours the machine doesn't. It now gives the bank `$D070` BTPALSEL draws text, bitmaps and the border with, colours 0-15 as the VHDL picks them (bank 3 without PALROM), locked or not (locked mode is drawn by the VIC-IV, #491).
