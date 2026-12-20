@@ -30,6 +30,7 @@ static std::string toHex(uint32_t v) {
 DebugContext::DebugContext(ICore* cpu, IBus* bus)
     : m_cpu(cpu), m_bus(bus), m_luaEventRegistry(std::make_unique<LuaEventRegistry>()) {
     m_trace.setCpu(cpu);
+    m_globalObs = &ObserverRegistry::instance().observers();
 }
 
 bool DebugContext::needsDisasm() const {
@@ -54,7 +55,7 @@ void DebugContext::onStepLite(ICore* cpu, uint32_t pc) {
 
 bool DebugContext::onStep(ICore* cpu, IBus* bus, const DisasmEntry& entry) {
     bool cont = true;
-    for (auto* obs : ObserverRegistry::instance().observers()) {
+    for (auto* obs : *m_globalObs) {
         if (!obs->onStep(cpu, bus, entry)) cont = false;
     }
 
@@ -63,7 +64,8 @@ bool DebugContext::onStep(ICore* cpu, IBus* bus, const DisasmEntry& entry) {
     // string formatting or allocation.
     TraceEntry& te = m_trace.pushNew();
     te.addr = entry.addr;
-    te.cycles = cpu->cycles();
+    const uint64_t cycles = cpu->cycles();
+    te.cycles = cycles;
     int n = entry.bytes < TraceEntry::MAX_INSTR_BYTES ? entry.bytes : TraceEntry::MAX_INSTR_BYTES;
     if (entry.rawLen >= n) std::memcpy(te.instr, entry.raw, n > 0 ? n : 0);   // already read by the decoder
     else for (int i = 0; i < n; ++i) te.instr[i] = bus->peek8(entry.addr + i);
@@ -71,14 +73,7 @@ bool DebugContext::onStep(ICore* cpu, IBus* bus, const DisasmEntry& entry) {
     // Registers: one saveState() snapshot when it fits (decoded on read),
     // otherwise the non-internal register values. Both depend only on the CPU,
     // so work out which to use once.
-    if (m_traceRegCpu != cpu) {
-        m_traceRegIdx.clear();
-        for (int i = 0; i < cpu->regCount() && (int)m_traceRegIdx.size() < TraceEntry::MAX_RAW_REGS; ++i)
-            if (!(cpu->regDescriptor(i)->flags & REGFLAG_INTERNAL)) m_traceRegIdx.push_back(i);
-        size_t sz = cpu->stateSize();
-        m_traceStateSize = (sz > 0 && sz <= (size_t)TraceEntry::MAX_CPU_STATE) ? (int)sz : 0;
-        m_traceRegCpu = cpu;
-    }
+    if (m_traceRegCpu != cpu) traceRegsFor(cpu);
     if (m_traceStateSize > 0) {
         cpu->saveState(te.cpuState);
         te.cpuStateLen = (uint8_t)m_traceStateSize;
@@ -89,7 +84,7 @@ bool DebugContext::onStep(ICore* cpu, IBus* bus, const DisasmEntry& entry) {
     }
 
     // Track cycle count for Lua event system
-    m_cycleCounter += cpu->cycles();
+    m_cycleCounter += cycles;
 
     // On resume, skip the breakpoint we just paused on, for the next instruction
     // only: an armed skip never outlives it (#438).
@@ -102,23 +97,15 @@ bool DebugContext::onStep(ICore* cpu, IBus* bus, const DisasmEntry& entry) {
         }
     }
 
-    if (auto* bp = m_breakpoints.checkExec(entry.addr, this)) {
-        m_lastHitMessage = "Execution breakpoint " + std::to_string(bp->id) + " hit at $" + toHex(entry.addr);
-        m_cpu->log(SIM_LOG_INFO, m_lastHitMessage.c_str());
-        m_lastPausedAddr = entry.addr;
-        m_paused = true;
-        cont = false;
-
-        // Issue #24: Execute Lua breakpoint action if present
-        executeLuaBreakpointAction(*bp);
-    }
+    if (m_breakpoints.hasExecBreakpoints())
+        if (auto* bp = m_breakpoints.checkExec(entry.addr, this)) {
+            execHit(*bp, entry.addr);
+            cont = false;
+        }
 
     // Check for BRK instruction (opcode 0x00) if pause-on-BRK is enabled
     if (m_pauseOnBrk && entry.stackOp == StackOp::BRK) {
-        m_lastHitMessage = "BRK instruction at $" + toHex(entry.addr);
-        m_cpu->log(SIM_LOG_INFO, m_lastHitMessage.c_str());
-        m_lastPausedAddr = entry.addr;
-        m_paused = true;
+        brkHit(entry.addr);
         cont = false;
     }
 
@@ -128,17 +115,56 @@ bool DebugContext::onStep(ICore* cpu, IBus* bus, const DisasmEntry& entry) {
     if (!cont) return false;
 
     trackStack(cpu, entry);
-    monitorKernal(cpu, entry);
-    monitorBasic(cpu, entry);
+    // The KERNAL and BASIC call logs run only at debug level: check it here,
+    // not in a call on every step
+    if (!m_kernalLog || !m_basicLog) lookUpCallLogs();
+    if (m_kernalLog->should_log(spdlog::level::debug)) monitorKernal(cpu, entry);
+    if (m_basicLog->should_log(spdlog::level::debug)) monitorBasic(cpu, entry);
     return true;
 }
 
-static uint32_t regByName(ICore* cpu, const char* name) {
-    for (int i = 0; i < cpu->regCount(); ++i) {
-        if (strcmp(cpu->regDescriptor(i)->name, name) == 0)
-            return cpu->regRead(i);
+// onStep's rare paths, out of line so the per-step path stays small
+void DebugContext::traceRegsFor(ICore* cpu) {
+    m_traceRegIdx.clear();
+    for (int i = 0; i < cpu->regCount() && (int)m_traceRegIdx.size() < TraceEntry::MAX_RAW_REGS; ++i)
+        if (!(cpu->regDescriptor(i)->flags & REGFLAG_INTERNAL)) m_traceRegIdx.push_back(i);
+    size_t sz = cpu->stateSize();
+    m_traceStateSize = (sz > 0 && sz <= (size_t)TraceEntry::MAX_CPU_STATE) ? (int)sz : 0;
+    m_traceRegCpu = cpu;
+}
+
+void DebugContext::execHit(const Breakpoint& bp, uint32_t addr) {
+    m_lastHitMessage = "Execution breakpoint " + std::to_string(bp.id) + " hit at $" + toHex(addr);
+    m_cpu->log(SIM_LOG_INFO, m_lastHitMessage.c_str());
+    m_lastPausedAddr = addr;
+    m_paused = true;
+    // Issue #24: Execute Lua breakpoint action if present
+    executeLuaBreakpointAction(bp);
+}
+
+void DebugContext::brkHit(uint32_t addr) {
+    m_lastHitMessage = "BRK instruction at $" + toHex(addr);
+    m_cpu->log(SIM_LOG_INFO, m_lastHitMessage.c_str());
+    m_lastPausedAddr = addr;
+    m_paused = true;
+}
+
+void DebugContext::lookUpCallLogs() {
+    if (!m_kernalLog) m_kernalLog = LogRegistry::instance().getLogger("kernal");
+    if (!m_basicLog) m_basicLog = LogRegistry::instance().getLogger("basic");
+}
+
+uint32_t DebugContext::stackReg(ICore* cpu, int which) {
+    if (m_stackRegCpu != cpu) {
+        static const char* const names[5] = {"A", "X", "Y", "P", "Z"};
+        for (int k = 0; k < 5; ++k) {
+            m_stackRegIdx[k] = -1;
+            for (int i = 0; i < cpu->regCount(); ++i)
+                if (strcmp(cpu->regDescriptor(i)->name, names[k]) == 0) { m_stackRegIdx[k] = i; break; }
+        }
+        m_stackRegCpu = cpu;
     }
-    return 0;
+    return m_stackRegIdx[which] >= 0 ? cpu->regRead(m_stackRegIdx[which]) : 0;
 }
 
 void DebugContext::monitorKernal(ICore* cpu, const DisasmEntry& entry) {
@@ -211,6 +237,7 @@ std::string DebugContext::formatState(ICore* cpu) {
 }
 
 void DebugContext::trackStack(ICore* cpu, const DisasmEntry& entry) {
+    if (entry.stackOp == StackOp::NONE && !entry.isCall && !entry.isReturn) return;
     if (entry.isCall) {
         m_stackTrace.push(StackPushType::CALL, entry.addr, entry.targetAddr);
         return;
@@ -220,11 +247,11 @@ void DebugContext::trackStack(ICore* cpu, const DisasmEntry& entry) {
         return;
     }
     switch (entry.stackOp) {
-        case StackOp::PUSH_A: m_stackTrace.push(StackPushType::PHA, entry.addr, regByName(cpu, "A")); break;
-        case StackOp::PUSH_X: m_stackTrace.push(StackPushType::PHX, entry.addr, regByName(cpu, "X")); break;
-        case StackOp::PUSH_Y: m_stackTrace.push(StackPushType::PHY, entry.addr, regByName(cpu, "Y")); break;
-        case StackOp::PUSH_P: m_stackTrace.push(StackPushType::PHP, entry.addr, regByName(cpu, "P")); break;
-        case StackOp::PUSH_Z: m_stackTrace.push(StackPushType::PHZ, entry.addr, regByName(cpu, "Z")); break;
+        case StackOp::PUSH_A: m_stackTrace.push(StackPushType::PHA, entry.addr, stackReg(cpu, 0)); break;
+        case StackOp::PUSH_X: m_stackTrace.push(StackPushType::PHX, entry.addr, stackReg(cpu, 1)); break;
+        case StackOp::PUSH_Y: m_stackTrace.push(StackPushType::PHY, entry.addr, stackReg(cpu, 2)); break;
+        case StackOp::PUSH_P: m_stackTrace.push(StackPushType::PHP, entry.addr, stackReg(cpu, 3)); break;
+        case StackOp::PUSH_Z: m_stackTrace.push(StackPushType::PHZ, entry.addr, stackReg(cpu, 4)); break;
         case StackOp::BRK:    m_stackTrace.push(StackPushType::BRK, entry.addr, 0); break;
         case StackOp::PULL:   m_stackTrace.pop(); break;
         case StackOp::NONE:   break;
@@ -232,9 +259,7 @@ void DebugContext::trackStack(ICore* cpu, const DisasmEntry& entry) {
 }
 
 void DebugContext::onMemoryWrite(IBus* bus, uint32_t addr, uint8_t before, uint8_t after) {
-    for (auto* obs : ObserverRegistry::instance().observers()) {
-        obs->onMemoryWrite(bus, addr, before, after);
-    }
+    if (!m_globalObs->empty()) forwardWrite(bus, addr, before, after);
 
     // Record memory write for undo support (time-travel debugging)
     if (TraceEntry* cur = m_trace.current()) {
@@ -243,6 +268,12 @@ void DebugContext::onMemoryWrite(IBus* bus, uint32_t addr, uint8_t before, uint8
 
     if (m_heatmap.isEnabled()) m_heatmap.recordWrite(addr);
 
+    if (m_breakpoints.hasWriteWatches()) checkWriteWatch(addr);
+}
+
+// The watchpoint checks and their messages, out of line: the hooks above run
+// on every access and stay small without them
+void DebugContext::checkWriteWatch(uint32_t addr) {
     if (auto* bp = m_breakpoints.checkWrite(addr, this)) {
         m_lastHitMessage = "Write watchpoint " + std::to_string(bp->id) + " hit at $" + toHex(addr);
         m_cpu->log(SIM_LOG_INFO, m_lastHitMessage.c_str());
@@ -250,13 +281,15 @@ void DebugContext::onMemoryWrite(IBus* bus, uint32_t addr, uint8_t before, uint8
     }
 }
 
-void DebugContext::onMemoryRead(IBus* bus, uint32_t addr, uint8_t val) {
-    for (auto* obs : ObserverRegistry::instance().observers()) {
-        obs->onMemoryRead(bus, addr, val);
-    }
+void DebugContext::forwardRead(IBus* bus, uint32_t addr, uint8_t val) {
+    for (auto* obs : *m_globalObs) obs->onMemoryRead(bus, addr, val);
+}
 
-    if (m_heatmap.isEnabled()) m_heatmap.recordRead(addr);
+void DebugContext::forwardWrite(IBus* bus, uint32_t addr, uint8_t before, uint8_t after) {
+    for (auto* obs : *m_globalObs) obs->onMemoryWrite(bus, addr, before, after);
+}
 
+void DebugContext::checkReadWatch(uint32_t addr) {
     if (auto* bp = m_breakpoints.checkRead(addr, this)) {
         m_lastHitMessage = "Read watchpoint " + std::to_string(bp->id) + " hit at $" + toHex(addr);
         m_cpu->log(SIM_LOG_INFO, m_lastHitMessage.c_str());
@@ -264,9 +297,17 @@ void DebugContext::onMemoryRead(IBus* bus, uint32_t addr, uint8_t val) {
     }
 }
 
+void DebugContext::onMemoryRead(IBus* bus, uint32_t addr, uint8_t val) {
+    if (!m_globalObs->empty()) forwardRead(bus, addr, val);
+
+    if (m_heatmap.isEnabled()) m_heatmap.recordRead(addr);
+
+    if (m_breakpoints.hasReadWatches()) checkReadWatch(addr);
+}
+
 void DebugContext::onMachineLoad(MachineDescriptor* desc) {
     m_lastPausedAddr = m_resumeSkipAddr = ~0u;   // a stop on the old machine skips nothing (#438)
-    for (auto* obs : ObserverRegistry::instance().observers()) {
+    for (auto* obs : *m_globalObs) {
         obs->onMachineLoad(desc);
     }
 }
