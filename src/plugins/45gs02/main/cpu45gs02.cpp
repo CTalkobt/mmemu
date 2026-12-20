@@ -2122,7 +2122,16 @@ static void classify45(DisasmEntry* e, uint8_t op) {
 
 int MOS45GS02::decodeEntry(IBus* bus, uint32_t addr, void* entryOut) {
     DisasmEntry* e = (DisasmEntry*)entryOut;
-    uint8_t op = bus->peek8(addr);
+    // The CPU's own bus: plain RAM and ROM pages come from the fast-read table
+    // (the MAP unit keeps it equal to its read path, #480), not through a
+    // full peek; the CPU port ($00/$01) and every other page peek as before
+    const uint8_t* const* fast = (bus == m_bus) ? m_fastPages : nullptr;
+    auto peek = [&](uint32_t a) -> uint8_t {
+        if (fast && a > 1 && a < 0x10000)
+            if (const uint8_t* p = fast[a >> 8]) return p[a & 0xFF];
+        return bus->peek8(a);
+    };
+    uint8_t op = peek(addr);
     // Prefixed instructions ($42 $42 quad, $EA 32-bit indirect) are rare: take
     // the full path for them
     if ((op == 0x42 || op == 0xEA) && prefixBytes45(bus, addr) > 0) {
@@ -2140,7 +2149,7 @@ int MOS45GS02::decodeEntry(IBus* bus, uint32_t addr, void* entryOut) {
     // Read the instruction bytes once; the debugger's trace reuses them
     const uint8_t* b = e->raw;
     e->raw[0] = op;
-    for (int i = 1; i < e->bytes && i < DisasmEntry::MAX_RAW; i++) e->raw[i] = bus->peek8(addr + i);
+    for (int i = 1; i < e->bytes && i < DisasmEntry::MAX_RAW; i++) e->raw[i] = peek(addr + i);
     e->rawLen = (uint8_t)(e->bytes < DisasmEntry::MAX_RAW ? e->bytes : DisasmEntry::MAX_RAW);
 
     // Branch/call/jump target, as disassembleOne() prints it

@@ -1396,7 +1396,7 @@ TEST_CASE(vic4_border_changes_mid_line) {
     ASSERT(px(buf, VIC4::V4_DISPLAY_X + 8, y + 1) != f.vic.getPaletteRGBA(7));
 }
 
-// The VIC-II personality (C64 mode) draws from the line buffer too
+// Locked (C64 mode) draws from the line buffer too
 TEST_CASE(vic4_line_buffer_locked_split) {
     Vic4Fixture f, ref;
     f.vic.ioWrite(nullptr, 0xD021, 0x02);
@@ -1436,8 +1436,10 @@ TEST_CASE(vic4_line_buffer_paused_poke_shows) {
 // written mid-frame shows from the next line
 TEST_CASE(vic4_line_buffer_memory_split) {
     Vic4Fixture f, ref;
-    for (Vic4Fixture* x : {&f, &ref})
+    for (Vic4Fixture* x : {&f, &ref}) {
         for (int i = 8; i < 16; ++i) x->charRom[i] = 0xFF;      // character 1: solid
+        x->vic.ioWrite(nullptr, 0xD018, 0x14);   // CHARPTR resets to $0000 (viciv.vhdl): the KERNAL's $1000
+    }
     std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H), blank(buf.size()), solid(buf.size());
     ref.vic.renderFrame(blank.data());
     for (int i = 0; i < 1000; ++i) ref.bus.write8(0x0400 + i, 1);
@@ -2388,6 +2390,235 @@ TEST_CASE(vic4_render_thread_draws_the_same_frames) {
     }
 }
 
+// Locked (#491): viciv.vhdl draws with the same pipeline whatever the I/O
+// mode (viciii_iomode only chooses the registers a program sees), so the
+// VIC-IV renderer draws locked mode too, from the registers the legacy
+// writes derive. For the VIC-II's modes the picture is the VIC-II's.
+namespace {
+struct LockedVsVic2 {
+    FlatMemoryBus bus2{"system", 16};
+    std::vector<uint8_t> rom = std::vector<uint8_t>(4096, 0), cram2 = std::vector<uint8_t>(1024, 0);
+    VIC2 v2;
+    Vic4Fixture f4;
+    LockedVsVic2() {
+        for (int i = 0; i < 4096; i++) rom[i] = (uint8_t)((i * 37) ^ (i >> 3));
+        f4.charRom = rom;
+        f4.vic.setCharRom(f4.charRom.data(), f4.charRom.size());
+        v2.setDmaBus(&bus2); v2.setCharRom(rom.data(), rom.size()); v2.setColorRam(cram2.data()); v2.reset();
+        reg(0xD011, 0x1B); reg(0xD016, 0xC8); reg(0xD018, 0x14);   // as the KERNAL leaves them
+        for (int i = 0; i < 1000; i++) { mem(0x0400 + i, (uint8_t)(i * 7)); cram(i, (uint8_t)(i % 16)); }
+    }
+    void mem(uint16_t a, uint8_t v) { bus2.write8(a, v); f4.bus.write8(a, v); }
+    void cram(uint16_t a, uint8_t v) { cram2[a & 0x3FF] = v; f4.colorRam[a & 0x3FF] = v; }
+    void reg(uint16_t a, uint8_t v) { v2.ioWrite(nullptr, a, v); f4.vic.ioWrite(nullptr, a, v); }
+    // Pixels of the VIC-II frame that the VIC-IV frame (twice the size) differs in
+    int differ() {
+        std::vector<uint32_t> a((size_t)VIC2::FRAME_W * VIC2::FRAME_H), b((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+        v2.renderFrame(a.data());
+        f4.vic.renderFrame(b.data());
+        int n = 0;
+        for (int y = 0; y < VIC2::FRAME_H; y++)
+            for (int x = 0; x < VIC2::FRAME_W; x++)
+                for (int h = 0; h < 4; h++)
+                    if (a[y * VIC2::FRAME_W + x] != b[(size_t)(2 * y + (h >> 1)) * VIC4::V4_FRAME_W + 2 * x + (h & 1)]) { ++n; break; }
+        return n;
+    }
+};
+}
+
+TEST_CASE(vic4_locked_draws_the_vic2_modes) {
+    ASSERT(LockedVsVic2().f4.vic.isLocked());
+    { LockedVsVic2 c; c.reg(0xD020, 2); c.reg(0xD021, 6); ASSERT_EQ(c.differ(), 0); }
+    { LockedVsVic2 c; c.reg(0xD016, 0xD8); c.reg(0xD022, 3); c.reg(0xD023, 5); ASSERT_EQ(c.differ(), 0); }   // multicolour text
+    { LockedVsVic2 c; c.reg(0xD011, 0x5B); c.reg(0xD022, 3); c.reg(0xD023, 5); c.reg(0xD024, 7); ASSERT_EQ(c.differ(), 0); }   // ECM
+    for (uint8_t d016 : {(uint8_t)0xC8, (uint8_t)0xD8}) {   // bitmap, multicolour bitmap
+        LockedVsVic2 c;
+        for (int i = 0; i < 8000; i++) c.mem(0x2000 + i, (uint8_t)(i * 13));
+        c.reg(0xD018, 0x18); c.reg(0xD011, 0x3B); c.reg(0xD016, d016);
+        ASSERT_EQ(c.differ(), 0);
+    }
+    { LockedVsVic2 c; c.reg(0xD016, 0xC3); ASSERT_EQ(c.differ(), 0); }   // X scroll
+    { LockedVsVic2 c; c.reg(0xD011, 0x1E); ASSERT_EQ(c.differ(), 0); }   // Y scroll
+    { LockedVsVic2 c; c.reg(0xD016, 0xC0); ASSERT_EQ(c.differ(), 0); }   // 38 columns
+    { LockedVsVic2 c; c.reg(0xD011, 0x13); ASSERT_EQ(c.differ(), 0); }   // 24 rows
+    { LockedVsVic2 c; c.reg(0xD011, 0x0B); ASSERT_EQ(c.differ(), 0); }   // blanked
+    {   // VIC bank 1 ($DD00): screen at $4400, glyphs from RAM at $5000
+        LockedVsVic2 c;
+        c.v2.setBankBase(0x4000); c.f4.vic.setBankBase(0x4000);
+        for (int i = 0; i < 1000; i++) c.mem(0x4400 + i, (uint8_t)(i * 3));
+        for (int i = 0; i < 2048; i++) c.mem(0x5000 + i, (uint8_t)(i * 11 + 1));
+        c.reg(0xD018, 0x14);
+        ASSERT_EQ(c.differ(), 0);
+    }
+    {   // sprites: multicolour, expanded, behind the text
+        LockedVsVic2 c;
+        for (int i = 0; i < 63; i++) c.mem(0x0340 + i, (uint8_t)(i * 29 + 1));
+        for (int sp = 0; sp < 8; sp++) {
+            c.mem(0x07F8 + sp, 0x0D);
+            c.reg(0xD000 + 2 * sp, (uint8_t)(40 + sp * 30)); c.reg(0xD001 + 2 * sp, (uint8_t)(70 + sp * 18));
+            c.reg(0xD027 + sp, (uint8_t)(sp + 1));
+        }
+        c.reg(0xD015, 0xFF); c.reg(0xD01C, 0x0F); c.reg(0xD017, 0x33); c.reg(0xD01D, 0x55); c.reg(0xD01B, 0xAA);
+        c.reg(0xD025, 9); c.reg(0xD026, 10);
+        ASSERT_EQ(c.differ(), 0);
+    }
+}
+
+// Locked, colours come from the VIC-IV's palette as unlocked: 0-15 from
+// bank 3 without PALROM (viciv.vhdl), not the VIC-II's fixed colours; an
+// illegal mode (ECM + bitmap) paints palette entry 0, not black
+TEST_CASE(vic4_locked_uses_the_viciv_palette) {
+    Vic4Fixture f;
+    f.unlock();
+    f.vic.ioWrite(nullptr, 0xD070, 0xFF);                    // edit bank 3
+    f.vic.ioWrite(nullptr, 0xD102, 0x0F);                    // colour 2: red $F0 (nibble-swapped), green 1, blue 2
+    f.vic.ioWrite(nullptr, 0xD202, 0x10);
+    f.vic.ioWrite(nullptr, 0xD302, 0x20);
+    f.vic.ioWrite(nullptr, 0xD100, 0x40);                    // colour 0: $04 red
+    f.vic.ioWrite(nullptr, 0xD030, 0x00);                    // PALROM off
+    const uint32_t c2 = f.vic.paletteRgb(2, 3), c0 = f.vic.paletteRgb(0, 3);
+    ASSERT(c0 != 0xFF000000u);                               // not black
+    f.vic.setLocked(true);
+    ASSERT(f.vic.isLocked());
+    f.vic.ioWrite(nullptr, 0xD020, 2);
+    f.vic.ioWrite(nullptr, 0xD011, 0x7B);                    // ECM + bitmap: illegal
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(buf[0], c2);                                   // the border
+    ASSERT_EQ(buf[(size_t)200 * VIC4::V4_FRAME_W + 300], c0);   // the display: entry 0
+}
+
+// Locked, glyphs come from CHARPTR's full address as unlocked: a pointer
+// left above 64 KB (a $D018 write sets only bits 13-11) reads RAM there,
+// not the character ROM the VIC-II would see at $1000
+TEST_CASE(vic4_locked_glyphs_from_the_full_charptr) {
+    Vic4Fixture f;
+    for (int i = 0; i < 4096; i++) f.charRom[i] = 0x00;     // ROM glyphs empty
+    for (int i = 0; i < 2048; i++) f.bus.write8(0x11000 + i, 0xFF);   // RAM glyphs solid
+    for (int i = 0; i < 1000; i++) { f.bus.write8(0x0400 + i, 1); f.colorRam[i] = 2; }
+    f.unlock();
+    f.vic.ioWrite(nullptr, 0xD06A, 0x01);                    // CHARPTR bits 23-16
+    f.vic.setLocked(true);
+    f.vic.ioWrite(nullptr, 0xD011, 0x1B);
+    f.vic.ioWrite(nullptr, 0xD016, 0xC8);
+    f.vic.ioWrite(nullptr, 0xD018, 0x14);                    // screen $0400, chars $1000 -> CHARPTR $011000
+    f.vic.ioWrite(nullptr, 0xD021, 6);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(buf[(size_t)200 * VIC4::V4_FRAME_W + 300], f.vic.paletteRgb(2, f.vic.getChargenPalBank()));
+}
+
+// Locked live frames go through the render thread too: the same pictures
+// and pixel sources with it on and off, with raster-timed register writes
+TEST_CASE(vic4_locked_render_thread_draws_the_same_frames) {
+    Vic4Fixture a, b;
+    a.vic.setRenderThread(true);
+    b.vic.setRenderThread(false);
+    for (Vic4Fixture* x : {&a, &b}) {
+        for (int i = 0; i < 4096; ++i) x->charRom[i] = (uint8_t)(i * 37 + (i >> 3));
+        for (int i = 0; i < 1000; ++i) { x->bus.write8(0x0400 + i, (uint8_t)(i & 0x3F)); x->colorRam[i] = (uint8_t)(i & 15); }
+        x->vic.ioWrite(nullptr, 0xD011, 0x1B);
+        x->vic.ioWrite(nullptr, 0xD016, 0xC8);
+        x->vic.ioWrite(nullptr, 0xD018, 0x14);               // sprite pointers at $07F8
+        x->vic.ioWrite(nullptr, 0xD015, 0xFF);
+        for (int sp = 0; sp < 8; ++sp) {
+            x->vic.ioWrite(nullptr, 0xD000 + sp * 2, (uint8_t)(30 + sp * 28));
+            x->vic.ioWrite(nullptr, 0xD001 + sp * 2, (uint8_t)(60 + sp * 17));
+            x->vic.ioWrite(nullptr, 0xD027 + sp, (uint8_t)(sp + 2));
+            x->bus.write8(0x07F8 + sp, (uint8_t)(13 + sp));
+        }
+        for (int i = 0; i < 8 * 64; ++i) x->bus.write8(13 * 64 + i, (uint8_t)(i * 29 + 5));
+        x->vic.ioWrite(nullptr, 0xD01C, 0x0F);
+        x->vic.ioWrite(nullptr, 0xD017, 0x33);
+        x->vic.ioWrite(nullptr, 0xD01D, 0x55);
+        x->vic.ioWrite(nullptr, 0xD01B, 0xA0);
+        x->vic.setPixelSourceTracking(true);
+        ASSERT(x->vic.isLocked());
+    }
+    std::vector<uint32_t> fa((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H), fb(fa.size());
+    a.vic.renderFrame(fa.data());
+    b.vic.renderFrame(fb.data());
+    long sprites = 0;
+    for (int frame = 0; frame < 4; ++frame) {
+        for (int line = 0; line < 313; ++line) {
+            for (int c = 0; c < 63; ++c) { a.vic.tick(1); b.vic.tick(1); }
+            for (Vic4Fixture* x : {&a, &b}) {
+                const uint8_t k = (uint8_t)(line + frame * 7);
+                if (line % 31 == 9) x->vic.ioWrite(nullptr, 0xD021, k & 15);
+                if (line % 29 == 4) x->vic.ioWrite(nullptr, 0xD020, k & 15);
+                if (line % 37 == 6) x->vic.ioWrite(nullptr, 0xD016, (uint8_t)(0xC8 | (k & 7)));
+                if (line % 17 == 3) x->bus.write8(0x0400 + (k * 7) % 1000, k);
+                if (line % 41 == 7) x->vic.ioWrite(nullptr, 0xD000 + (k & 7) * 2, k);
+            }
+        }
+        a.vic.renderFrame(fa.data());
+        b.vic.renderFrame(fb.data());
+        ASSERT(fa == fb);
+        for (int y = 0; y < VIC4::V4_FRAME_H; ++y)
+            for (int x = 0; x < VIC4::V4_FRAME_W; ++x) {
+                IVideoInspect::PixelSource sa, sb;
+                ASSERT(a.vic.pixelSource(x, y, sa) == b.vic.pixelSource(x, y, sb));
+                ASSERT(sa.kind == sb.kind && sa.mode == sb.mode && sa.sprite == sb.sprite && sa.color == sb.color &&
+                       sa.screenAddr == sb.screenAddr && sa.colorAddr == sb.colorAddr && sa.dataAddr == sb.dataAddr);
+                if (sa.kind == IVideoInspect::PixelFetch::SPRITE) ++sprites;
+            }
+    }
+    ASSERT(sprites > 1000);
+}
+
+// $D07A bit 4 CHARY16 (viciv.vhdl charaddress): in V200 each character line
+// is two physical lines; the first reads the character ROM's first 2 KB
+// (address bits 10-0), the repeat its second 2 KB
+TEST_CASE(vic4_chary16_rom_halves_on_alternate_lines) {
+    for (bool y16 : {false, true}) {
+        Vic4Fixture f;
+        f.unlock();
+        for (int r = 0; r < 8; ++r) { f.charRom[8 + r] = 0x00; f.charRom[0x808 + r] = 0xFF; }   // character 1
+        for (int i = 0; i < 1000; ++i) { f.bus.write8(0x0400 + i, 1); f.colorRam[i] = 1; }
+        f.vic.ioWrite(nullptr, 0xD021, 6);
+        f.vic.ioWrite(nullptr, 0xD068, 0x00);                // CHARPTR $1000: the ROM
+        f.vic.ioWrite(nullptr, 0xD069, 0x10);
+        f.vic.ioWrite(nullptr, 0xD06A, 0x00);
+        f.vic.ioWrite(nullptr, 0xD07A, y16 ? 0x10 : 0x00);
+        std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+        f.vic.renderFrame(buf.data());
+        const uint32_t fg = f.vic.paletteRgb(1, f.vic.getChargenPalBank()), bg = f.vic.paletteRgb(6, f.vic.getChargenPalBank());
+        ASSERT(fg != bg);
+        for (int k = 0; k < 16; ++k) {
+            const uint32_t p = buf[(size_t)(VIC4::V4_DISPLAY_Y + k) * VIC4::V4_FRAME_W + VIC4::V4_DISPLAY_X + 2];
+            ASSERT_EQ(p, (y16 && (k & 1)) ? fg : bg);
+        }
+    }
+}
+
+// CHARY16 with full-colour 16-bit text (#902, FetchCharHighByte): the
+// repeated line of a character line shows the next glyph, so two glyphs
+// interlace
+TEST_CASE(vic4_chary16_interlaces_full_colour_glyphs) {
+    for (bool y16 : {false, true}) {
+        Vic4Fixture f;
+        f.unlock();
+        f.vic.ioWrite(nullptr, 0xD054, VIC4::D054_CHR16 | VIC4::D054_FCLRHI);
+        f.vic.ioWrite(nullptr, 0xD021, 0x00);
+        f.vic.ioWrite(nullptr, 0xD060, 0x00);
+        f.vic.ioWrite(nullptr, 0xD061, 0x04);
+        f.vic.ioWrite(nullptr, 0xD062, 0x00);
+        f.vic.ioWrite(nullptr, 0xD063, 0x00);
+        f.vic.ioWrite(nullptr, 0xD07A, y16 ? 0x10 : 0x00);
+        f.bus.write8(0x0400, 0x00);                          // glyph $100
+        f.bus.write8(0x0401, 0x01);
+        for (int i = 0; i < 64; ++i) { f.bus.write8(0x4000 + i, 3); f.bus.write8(0x4040 + i, 5); }   // glyphs $100, $101
+        f.colorRam[0] = 0x00;
+        f.colorRam[1] = 0x01;
+        std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+        f.vic.renderFrame(buf.data());
+        for (int k = 0; k < 16; ++k) {
+            const uint32_t p = buf[(size_t)(VIC4::V4_DISPLAY_Y + k) * VIC4::V4_FRAME_W + VIC4::V4_DISPLAY_X];
+            ASSERT_EQ(p, f.vic.getPaletteRGBA((y16 && (k & 1)) ? 5 : 3));
+        }
+    }
+}
+
 // IVideoInspect's palette (#494): paletteColor() is the bank $D070 BTPALSEL
 // draws text with, sprites name theirs (SPRPALSEL), and colours 0-15 come
 // from bank 3 without PALROM, as drawn
@@ -2431,4 +2662,9 @@ TEST_CASE(vic4_inspect_palette_follows_the_drawn_banks) {
     const gfx::View v = gfx::buildView(req, &f.bus, &f.vic);
     ASSERT(v.error.empty());
     ASSERT_EQ(v.sheet.argb[(size_t)1 * v.sheet.width + 1], f.vic.paletteColorInBank(20, 1));
+
+    // Locked (C64 mode) draws from the same banks
+    f.vic.setLocked(true);
+    ASSERT_EQ(f.vic.paletteColor(20), f.vic.getPaletteRGBA(20, 2));
+    ASSERT_EQ(f.vic.paletteColor(6), f.vic.getPaletteRGBA(6, 3));
 }

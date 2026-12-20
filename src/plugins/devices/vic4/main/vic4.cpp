@@ -381,14 +381,8 @@ VIC4::Geometry VIC4::geometry() const {
 }
 
 VIC4::Span VIC4::borderSpan(int y) const {
-    int x0, x1, y0, y1;
-    if (isLocked()) {
-        displayWindow(x0, x1, y0, y1);
-        x0 *= 2; x1 *= 2; y0 *= 2; y1 *= 2;
-    } else {
-        const Geometry g = geometry();
-        x0 = g.x0; x1 = g.x1; y0 = g.y0; y1 = g.y1;
-    }
+    const Geometry g = geometry();
+    const int x0 = g.x0, x1 = g.x1, y0 = g.y0, y1 = g.y1;
     if (y < y0 || y >= y1) return {0, 0};
     return {(int16_t)x0, (int16_t)x1};
 }
@@ -468,8 +462,17 @@ void VIC4::setBankBase(uint32_t base) {
     if (m_extRegs[0x1D] & 0x80) { interpretLegacyRegisters(); m_legacyTouched = false; }
 }
 
+// Locked, the VIC-II's own code asks for its 14-bit offsets; the renderer
+// uses the VIC-IV's pointers (screenPtr, charPtr) locked or not
 uint32_t VIC4::screenBase() const {
-    if (isLocked()) return VIC2::screenBase();
+    return isLocked() ? VIC2::screenBase() : screenPtr();
+}
+
+uint32_t VIC4::charBitmapBase() const {
+    return isLocked() ? VIC2::charBitmapBase() : charPtr();
+}
+
+uint32_t VIC4::screenPtr() const {
     // $D060-$D063: SCRNPTR (28-bit physical address)
     return ((uint32_t)(m_extRegs[0x23] & 0x0F) << 24) |
            ((uint32_t)m_extRegs[0x22] << 16) |
@@ -477,8 +480,7 @@ uint32_t VIC4::screenBase() const {
            (uint32_t)m_extRegs[0x20];
 }
 
-uint32_t VIC4::charBitmapBase() const {
-    if (isLocked()) return VIC2::charBitmapBase();
+uint32_t VIC4::charPtr() const {
     // $D068-$D06A: CHARPTR (24-bit physical address)
     return ((uint32_t)m_extRegs[0x2A] << 16) |
            ((uint32_t)m_extRegs[0x29] << 8) |
@@ -486,7 +488,16 @@ uint32_t VIC4::charBitmapBase() const {
 }
 
 uint8_t VIC4::dmaPeek(uint32_t addr) const {
+    // Locked, the VIC-II's own code (collisions, sprite DMA) asks with its
+    // 14-bit offsets into the $DD00 bank
     if (isLocked()) return VIC2::dmaPeek(addr);
+    return vicivPeek(addr);
+}
+
+// The VIC-IV's fetch (viciv.vhdl FetchTextCellColourAndSource): a glyph at
+// $1000-$1FFF or $9000-$9FFF comes from the character ROM, anything else
+// from memory, at the full address, locked or not
+uint8_t VIC4::vicivPeek(uint32_t addr) const {
     if (!m_dmaBus) return 0xFF;
 
     // Handle Char ROM shadow in standard 64KB space (banks 0 and 2)
@@ -494,6 +505,9 @@ uint8_t VIC4::dmaPeek(uint32_t addr) const {
         uint32_t bank = addr & 0xC000;
         uint32_t offset = addr & 0x3FFF;
         if ((bank == 0x0000 || bank == 0x8000) && (offset >= 0x1000 && offset <= 0x1FFF)) {
+            // CHARY16 (charaddress): address bits 10-0, in the ROM's first
+            // 2 KB, or its second on a repeated character line
+            if (m_charY16 >= 0) return m_charRom[(m_charY16 ? 0x800 : 0) | (offset & 0x07FF)];
             return m_charRom[offset & 0x0FFF];
         }
     }
@@ -506,15 +520,12 @@ uint8_t VIC4::peekVideo(uint32_t addr) const {
     return dmaPeek(addr);
 }
 
-// Locked, the VIC-II renderer draws with the C64 palette; otherwise the
-// colours come from the banks $D070 selects (#494)
+// The colours come from the banks $D070 selects, locked or not (#494, #491)
 uint32_t VIC4::paletteColor(int index) const {
-    if (isLocked()) return VIC2::paletteColor(index & 0x0F);
     return paletteRgb((uint8_t)index, getChargenPalBank());
 }
 
 uint32_t VIC4::paletteColorInBank(int index, int bank) const {
-    if (isLocked()) return VIC2::paletteColor(index & 0x0F);
     return paletteRgb((uint8_t)index, (uint8_t)(bank & 3));
 }
 
@@ -704,10 +715,10 @@ bool VIC4::paintCharLine(int row, int cy, bool badline, RrbHalf& h) {
     uint32_t rowOff = 0;
     for (int r = 0; r < row; ++r)
         rowOff += (r < (int)rb.rowAdv.size() && rb.rowAdv[r] >= 0) ? (uint32_t)rb.rowAdv[r] : lineStep;
-    const uint32_t scr = screenBase() + rowOff;
+    const uint32_t scr = screenPtr() + rowOff;
     const uint32_t colBase = (uint32_t)getColBase() + rowOff;
     // glyph_data_address is 20 bits: CHARPTR bits 23-20 aren't used
-    const uint32_t charBase = charBitmapBase() & 0xFFFFF;
+    const uint32_t charBase = charPtr() & 0xFFFFF;
     const uint32_t bitmapBase = charBase & (h640 ? ~0x3FFFu : ~0x1FFFu);
     const uint8_t screenCol = m_regs[BGCOL0];
     const uint8_t mc1Col = m_regs[BGCOL1], mc2Col = m_regs[BGCOL2], mc3Col = m_regs[BGCOL3];
@@ -773,6 +784,11 @@ bool VIC4::paintCharLine(int row, int cy, bool badline, RrbHalf& h) {
                 vflip = c0 & 0x80; hflip = c0 & 0x40; alpha = c0 & 0x20; gotox = c0 & 0x10; ncm = c0 & 0x08;
                 if (c0 & 0x04) deduct |= 8;
                 fullColour = ((hi & 0x1F) == 0 ? fclrLo : fclrHi) || ncm;
+                // CHARY16 on a repeated character line: the next glyph, for
+                // FCLRLO, or FCLRHI above glyph 255, unless colour byte 0 bit 4
+                // (viciv.vhdl FetchCharHighByte, #902)
+                if (m_charY16 == 1 && ((fclrHi && (hi & 0x1F) != 0) || fclrLo) && !(c0 & 0x10))
+                    glyph = (uint16_t)((glyph + 1) & 0x1FFF);
             } else {
                 fullColour = fclrLo;
             }
@@ -932,7 +948,7 @@ bool VIC4::paintCharLine(int row, int cy, bool badline, RrbHalf& h) {
             else if (!mcm) { fg = bfg; bg = bbg; }
             else { bg = screenCol; mc2 = bfg; mc1 = bbg; fg = colour; multi = true; }
         }
-        uint8_t data = text ? dmaPeek(dataAddr) : (m_dmaBus ? m_dmaBus->peek8(dataAddr) : 0);
+        uint8_t data = text ? vicivPeek(dataAddr) : (m_dmaBus ? m_dmaBus->peek8(dataAddr) : 0);
         if (revVideo) data ^= 0xFF;
         if (!visible || maskBlank) data = 0;
         if (underline) data = 0xFF;
@@ -1034,7 +1050,19 @@ const VIC4::RrbHalf* VIC4::fetchTextLine(int fy, TextFetch& tf) {
     RasterBuffer& rb = *m_rb;
     const int hi = fy & 1;
     RrbHalf& h = rb.half[hi];
-    if (tf.canReplay && row == rb.lastRow && cy == rb.lastCy && !rb.lastCut) {
+    // $D07A bit 4 CHARY16: a line repeating the last one's character line
+    // (charrow_repeated: the second physical line of a V200 row) reads the
+    // character ROM's second 2 KB and, in 16-bit text, the glyph after a
+    // full-colour one (#902), so it paints pixels of its own
+    const bool y16 = (m_extRegs[0x3A] & 0x10) != 0;
+    const bool repeated = row == rb.lastRow && cy == rb.lastCy;
+    if (y16) {
+        m_charY16 = repeated ? 1 : 0;
+        rb.lastCut = paintCharLine(row, cy, row != rb.lastRow, h);
+        m_charY16 = -1;
+        rb.lastRow = row; rb.lastCy = cy;
+        tf.canReplay = false;
+    } else if (tf.canReplay && repeated && !rb.lastCut) {
         if (rb.lastHalf != hi) {
             const RrbHalf& o = rb.half[rb.lastHalf];
             for (int16_t i : rb.written) h.px[i] = o.px[i];
@@ -1337,9 +1365,9 @@ void VIC4::onLineStart() {
             m_clipY0 = y; m_clipY1 = y + 1;
             srcTarget(m_srcLive);
             m_rb = &m_rbLive;
-            // Text and bitmap modes on the render thread; the VIC-II
-            // personality and bitplanes here, after the lines queued
-            if (m_threadEnabled && !isLocked() && !(m_regs[REG_D031] & D031_BPM)) {
+            // Text and bitmap modes on the render thread, locked or not;
+            // bitplanes here, after the lines queued
+            if (m_threadEnabled && !(m_regs[REG_D031] & D031_BPM)) {
                 queueLiveLine();
             } else {
                 drainRenderThread();
@@ -1363,8 +1391,7 @@ int VIC4::beamFrameX() const {
 
 void VIC4::paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint8_t& colour,
                            int y0, int y1, const Span* win, PixelFetch* src) {
-    const bool locked = isLocked();
-    auto rgba = [&](uint8_t c) { return locked ? palette(c & 0x0F) : paletteRgb(c, getChargenPalBank()); };
+    auto rgba = [&](uint8_t c) { return paletteRgb(c, getChargenPalBank()); };
     for (int y = y0; y < y1; ++y) {
         const int line = y + FIRST_FRAME_LINE;
         while (next < f.borders.size() && f.borders[next].line < line) colour = f.borders[next++].val;
@@ -1379,7 +1406,7 @@ void VIC4::paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint
             PixelFetch* srow = src ? src + (size_t)fy * V4_FRAME_W : nullptr;
             auto paint = [&](int to) {
                 const uint32_t rgb = rgba(c);
-                const PixelFetch b = srcColour(PixelFetch::BORDER, locked ? (uint8_t)(c & 0x0F) : c);
+                const PixelFetch b = srcColour(PixelFetch::BORDER, c);
                 for (; x < to; ++x)
                     if (x < wx0 || x >= wx1) {
                         row[x] = rgb;
@@ -1454,31 +1481,6 @@ void VIC4::renderWithRegisters(uint32_t* buffer) {
     // The raster buffer starts each frame with the screen colour (the
     // hardware has what the lines above the text painted)
     if (m_clipY0 == 0) m_rb->reset(RrbPixel{m_regs[BGCOL0], m_regs[BGCOL0], 0xFF, false, false});
-    if (isLocked()) {
-        // VIC-II personality renders a FRAME_W x FRAME_H frame; the output is
-        // twice as wide and twice as high, so each pixel is doubled both ways.
-        static_assert(V4_FRAME_W == FRAME_W * 2, "VIC-IV frame must be 2x VIC-II width");
-        m_v2Frame.resize((size_t)FRAME_W * FRAME_H);
-        PixelFetch* const src = m_src;           // the VIC-II's sources at its own size, then doubled
-        if (src) {
-            m_v2Src.resize((size_t)FRAME_W * FRAME_H);
-            m_src = m_v2Src.data();
-            m_srcStride = FRAME_W;
-        }
-        VIC2::renderFrame(m_v2Frame.data());
-        m_src = src;
-        m_srcStride = V4_FRAME_W;
-        for (int y = m_clipY0; y < m_clipY1; ++y)
-            for (int h = 0; h < 2; ++h) {
-                uint32_t* row = buffer + (size_t)(2 * y + h) * V4_FRAME_W;
-                for (int x = 0; x < FRAME_W; ++x) row[2 * x] = row[2 * x + 1] = m_v2Frame[y * FRAME_W + x];
-                if (src) {
-                    PixelFetch* srow = src + (size_t)(2 * y + h) * V4_FRAME_W;
-                    for (int x = 0; x < FRAME_W; ++x) srow[2 * x] = srow[2 * x + 1] = m_v2Src[y * FRAME_W + x];
-                }
-            }
-        return;
-    }
 
     // Check for bitplane mode with 16-colour extensions
     // Bitplanes (16-colour pairs per $D071, the others one bit per plane)
@@ -1574,14 +1576,14 @@ void VIC4::renderBitplanes16(uint32_t* buf) {
                     finalColor = (uint8_t)((finalColor & ~m) | (bpComp & m));
                     if (bp == 2) fg = (bpComp & m) != 0;
                 } else if (!(bp16ens & m)) {
-                    const bool bit = (((dmaPeek(addr[bp] + off) >> bitIdx) & 1) != 0) != ((bpComp & m) != 0);
+                    const bool bit = (((vicivPeek(addr[bp] + off) >> bitIdx) & 1) != 0) != ((bpComp & m) != 0);
                     finalColor = (uint8_t)((finalColor & ~m) | (bit ? m : 0));
                     if (bp == 2) fg = bit;
                 } else {
                     // bitplane.vhdl's 16-colour stream: a byte's low nibble,
                     // then 0 till the next byte (taken as one byte every two
                     // pixels, bytes 8 apart as the fetch steps them)
-                    const uint8_t nib = (x & 1) ? 0 : (dmaPeek(addr[bp] + lineOff + (uint32_t)(x >> 1) * 8) & 0x0F);
+                    const uint8_t nib = (x & 1) ? 0 : (vicivPeek(addr[bp] + lineOff + (uint32_t)(x >> 1) * 8) & 0x0F);
                     const int sh = bp & 3;
                     if (nib) finalColor = (uint8_t)((finalColor & ~(0x0F << sh)) | (nib << sh));
                 }
@@ -1607,7 +1609,7 @@ void VIC4::setPixelSourceTracking(bool on) {
     drainRenderThread();                    // (it may be writing sources)
     VIC2::setPixelSourceTracking(on);
     if (!on) {
-        for (auto* v : {&m_srcLive, &m_srcShown, &m_v2Src}) { v->clear(); v->shrink_to_fit(); }
+        for (auto* v : {&m_srcLive, &m_srcShown}) { v->clear(); v->shrink_to_fit(); }
     }
 }
 

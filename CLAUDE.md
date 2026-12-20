@@ -30,7 +30,7 @@ CPU cores: 6502/6510/65C02, 45GS02, 65816, 6801/6803, 6809/HD6309, Z80, 8085, SM
 
 - **`make -j 12 all`** — CLI, GUI, MCP and all plugins (~70 `.so` in `lib/`).
 - **`make cli` / `gui` / `mcp`** — `bin/mmemu-cli`, `bin/mmemu-gui` (wxWidgets, SDL2, ALSA), `bin/mmemu-mcp`.
-- **`make -j 12 test`** — unit tests (**2101**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`, `test-monitor`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
+- **`make -j 12 test`** — unit tests (**2109**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`, `test-monitor`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
 - **`make test-mega65`** — 45GS02 cross-validation (needs `ca45`). **`make test-mcp`**, **`make test-gdb`**, **`make test-monitor`** (serial and VICE monitor servers).
 - **`make man`** — man pages from the Markdown docs (`pandoc`; docs are read as GitHub Markdown).
 - **`make clean`**, **`make serve`**.
@@ -47,6 +47,8 @@ python3 tests/45gs02/opcode_compare.py      # every 45GS02 opcode, mmsim vs xemu
 ```
 
 Tests run at max speed (`--speed max`); the GUI and CLI default to real time.
+
+MEGA65 speed benchmark (#490): `MMSIM_BENCH=3 bin/mmemu-test "*bench_real_time*"` prints the share of real time at the READY prompt at 40.5 MHz with the screen watched; `MMSIM_BENCH_DEBUG=1` attaches a debugger as the IDE does. For comparisons count `perf stat -e instructions:u,cycles:u` with `MMSIM_VIC4_RENDER_THREAD=0` (wall time on a shared host is noisy).
 
 ---
 
@@ -158,7 +160,7 @@ mmsim is presumed wrong when it disagrees with a reference. Fix mmsim to match; 
 
 - The flat 32-bit JMP/JSR/RTS follow a real MEGA65 (issue #9 runs, core $D630-$D635 = `2C 08 6B 4C B2 03`): code runs from the address + `$4000`; the indirect far JSRs push nothing; the dereferences latch each byte a read late, so `($nnnn)`/`($nnnn,X)` take the low byte from the byte after the instruction and far RTS from the second byte after its `$60` (bytes 1-3: `$nnnn`+1..3, the scaled address +0..2, SP+2..4); far JSR pushes next instruction + 1 and never writes its first push (SP drops by 4; the top byte is whatever the stack held). A far JSR + far RTS doesn't come back on hardware. The far RTS reads past the stack page.
 - The audio mixer has no modems or microphones: those sources are silent.
-- VIC-IV raster buffer (#467): the halves start each frame with the screen colour (the hardware has what the lines above the text painted); raster time is counted from the VHDL's states, not measured, and a glyph cut off mid-paint, the sprite fetch a long line delays and HyperRAM glyphs aren't modelled; CHARY16 interlacing (#902) is not modelled. Following the VHDL, FCM 0 pixels and multicolour `01` pixels count as foreground for sprite priority (xemu: background). Locked (C64) mode is still drawn by the VIC-II renderer.
+- VIC-IV raster buffer (#467): the halves start each frame with the screen colour (the hardware has what the lines above the text painted); raster time is counted from the VHDL's states, not measured, and a glyph cut off mid-paint, the sprite fetch a long line delays and HyperRAM glyphs aren't modelled. Following the VHDL, FCM 0 pixels and multicolour `01` pixels count as foreground for sprite priority (xemu: background).
 - VIC-IV 16-colour bitplanes (`$D071`): bitplane.vhdl gives each byte's low nibble, then 0 until the next byte arrives, which depends on fetch timing. mmsim assumes one byte every two pixels; xemu has no such mode and no hardware measurement exists.
 - Ethernet: no video/CPU debug streams or raw RX capture; a frame from the host waits for the RX FSM to be idle (the VHDL would miss one that starts too soon). PS/2 keys share the keyboard matrix (the VHDL ANDs a matrix of their own). NAT: no IP fragments, TCP options past MSS, UDP forwarding or IPv6.
 - Floppy flux comes from the mounted disk spinning in the drive (the real hardware sees flux only from a physical drive). Written flux (`$0D` through `$D6A0`'s write gate, or a format) goes back to the image only as whole sectors with good CRCs. Sector reads and writes on the "real" drive use the image directly; `$D6A2` (data rate) isn't modelled.
@@ -187,7 +189,7 @@ Run from the repository directory: copies under `~/.local/share/mmsim/machines/`
 
 ## Current State (2026-12-17)
 
-- Build clean; 2101/2101 unit tests, MCP, GDB (6502, 45GS02, SM83, 8085) and serial/VICE monitor suites pass.
+- Build clean; 2109/2109 unit tests, MCP, GDB (6502, 45GS02, SM83, 8085) and serial/VICE monitor suites pass.
 - Recent work: VIC-IV text modes through the raster rewrite buffer and a per-pixel source report in `IVideoInspect` (#467); GDB server step/continue through the machine's scheduler, real-time continue, machine switches, IDE fixes and protocol fixes (#438-#453); serial/VICE monitors follow machine switches and step the whole machine (#459, #465); GUI `-i`/`-t` wait for READY on the Commodore machines (#455, #468); 45GS02 timing and interrupts from a GHDL run of gs4510.vhdl (#2); MEGA65 Ethernet, F011 format, GeoRAM, OPL2, VDC simulation, audio DMA (#423-#434).
 - Open: leftovers #355 (CoCo 1/2, Dragon), #356 (CoCo 3/6309), #358 (Model 100), #372 (TRS-80); new machines #397-#410 (8-bit consoles), #413 (LOBO Max-80), #425 (C64 Ultimate).
 - No GitHub release has been published yet.

@@ -98,6 +98,17 @@ private:
     void monitorKernal(ICore* cpu, const DisasmEntry& entry);
     void monitorBasic(ICore* cpu, const DisasmEntry& entry);
     std::string formatState(ICore* cpu);
+    uint32_t stackReg(ICore* cpu, int which);   // A, X, Y, P or Z by index 0-4 (0 if absent)
+    // The per-step and per-access hooks' rare paths, out of line so the hooks
+    // stay small (they run on every instruction and memory access)
+    __attribute__((noinline)) void forwardRead(IBus* bus, uint32_t addr, uint8_t val);
+    __attribute__((noinline)) void forwardWrite(IBus* bus, uint32_t addr, uint8_t before, uint8_t after);
+    __attribute__((noinline)) void checkReadWatch(uint32_t addr);
+    __attribute__((noinline)) void checkWriteWatch(uint32_t addr);
+    __attribute__((noinline)) void traceRegsFor(ICore* cpu);
+    __attribute__((noinline)) void execHit(const Breakpoint& bp, uint32_t addr);
+    __attribute__((noinline)) void brkHit(uint32_t addr);
+    __attribute__((noinline)) void lookUpCallLogs();
     void executeLuaBreakpointAction(const Breakpoint& bp);  // Issue #24: Execute Lua on breakpoint
     void executeLuaCycleEvents(uint64_t currentCycle);      // Issue #24 Phase 4.2: Cycle events
     void fireInterruptEvent(const std::string& type);       // Issue #24 Phase 4.2.2: Interrupt events
@@ -120,6 +131,11 @@ private:
     int              m_traceStateSize = 0;      // its saveState() size if it fits a trace entry
     std::shared_ptr<spdlog::logger> m_kernalLog;   // cached: looked up on every step
     std::shared_ptr<spdlog::logger> m_basicLog;
+    // ObserverRegistry's list, looked up once: it is asked on every step and access
+    const std::vector<ExecutionObserver*>* m_globalObs = nullptr;
+    // trackStack's register indices (A, X, Y, P, Z; -1 if the CPU has none) for m_stackRegCpu
+    ICore* m_stackRegCpu = nullptr;
+    int    m_stackRegIdx[5] = {-1, -1, -1, -1, -1};
     std::vector<SystemSnapshot> m_snapshots;
     bool        m_paused          = false;
     bool        m_pauseOnBrk      = true;  // Pause on BRK instruction (default enabled)
