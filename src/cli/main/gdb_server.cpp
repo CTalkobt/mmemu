@@ -17,6 +17,7 @@
 #include <cstring>
 #include <cerrno>
 #include <cctype>
+#include <fnmatch.h>
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -633,36 +634,53 @@ void GdbServer::handleClient(int fd) {
 
 // mmemu-specific metadata handlers (Issue #100 - IDE integration)
 
+namespace {
+// A JSON string's contents: quotes, backslashes and control characters escaped
+std::string jsonEscape(const std::string& in) {
+    std::string out;
+    for (unsigned char c : in) {
+        if (c == '"' || c == '\\') { out += '\\'; out += (char)c; }
+        else if (c < 0x20) { char b[8]; snprintf(b, sizeof(b), "\\u%04x", c); out += b; }
+        else out += (char)c;
+    }
+    return out;
+}
+
+std::string hexEncode(const std::string& in) {
+    std::string out;
+    for (unsigned char c : in) { char h[3]; snprintf(h, sizeof(h), "%02x", c); out += h; }
+    return out;
+}
+
+// qMmemuSymbols' pattern: empty = all; with * or ? a glob over the whole
+// label; otherwise a substring. Case is ignored either way
+bool symbolMatches(const std::string& label, const std::string& pattern) {
+    if (pattern.empty()) return true;
+    auto lower = [](std::string t) { for (auto& c : t) c = (char)std::tolower((unsigned char)c); return t; };
+    const std::string l = lower(label), p = lower(pattern);
+    if (p.find_first_of("*?") == std::string::npos) return l.find(p) != std::string::npos;
+    return fnmatch(p.c_str(), l.c_str(), 0) == 0;
+}
+} // namespace
+
 std::string GdbServer::handleQuerySymbols(const std::string& params) {
     if (!m_dbg) return "";
 
-    // Return symbol table as hex-encoded JSON
-    // Format: qMmemuSymbols:search_pattern
-    // Response: JSON with symbols array
-    // Example response: {"symbols":[{"name":"main","addr":"0x2000"},{"name":"loop","addr":"0x2010"}]}
-
+    // qMmemuSymbols:<pattern>, the pattern as text (empty: every symbol).
+    // Reply: hex-encoded JSON,
+    // {"symbols":[{"name":"main","addr":"0x2000"},{"name":"loop","addr":"0x2010"}]}
     std::string response = "{\"symbols\":[";
-    const auto& symTable = m_dbg->symbols().symbols();
     bool first = true;
-    for (const auto& [addr, label] : symTable) {
+    for (const auto& [addr, label] : m_dbg->symbols().symbols()) {
+        if (!symbolMatches(label, params)) continue;
         if (!first) response += ",";
-        response += "{\"name\":\"" + label + "\",\"addr\":\"0x";
         char buf[16];
         snprintf(buf, sizeof(buf), "%04x", addr);
-        response += buf;
-        response += "\"}";
+        response += "{\"name\":\"" + jsonEscape(label) + "\",\"addr\":\"0x" + buf + "\"}";
         first = false;
     }
     response += "]}";
-
-    // Hex-encode the response
-    std::string encoded;
-    for (char c : response) {
-        char hex[3];
-        snprintf(hex, sizeof(hex), "%02x", (unsigned char)c);
-        encoded += hex;
-    }
-    return encoded;
+    return hexEncode(response);
 }
 
 std::string GdbServer::handleQueryVariables(const std::string& params) {
@@ -678,7 +696,7 @@ std::string GdbServer::handleQueryVariables(const std::string& params) {
     bool first = true;
     for (const auto* var : vars) {
         if (!first) response += ",";
-        response += "{\"name\":\"" + var->displayName + "\",\"addr\":\"0x";
+        response += "{\"name\":\"" + jsonEscape(var->displayName) + "\",\"addr\":\"0x";
         char buf[16];
         snprintf(buf, sizeof(buf), "%04x", var->address);
         response += buf;
@@ -686,41 +704,25 @@ std::string GdbServer::handleQueryVariables(const std::string& params) {
         first = false;
     }
     response += "]}";
-
-    // Hex-encode the response
-    std::string encoded;
-    for (char c : response) {
-        char hex[3];
-        snprintf(hex, sizeof(hex), "%02x", (unsigned char)c);
-        encoded += hex;
-    }
-    return encoded;
+    return hexEncode(response);
 }
 
 std::string GdbServer::handleQueryFrameInfo() {
     if (!m_dbg || !m_dbg->cpu()) return "";
+    ICore* cpu = m_dbg->cpu();
 
-    // Return frame information as hex-encoded JSON
-    // Response: {"pc":"0x2000","sp":"0xff","frameSize":256}
+    // Hex-encoded JSON: {"pc":"0x2000","sp":"0xbeff","frameSize":0}. SP is
+    // the core's stack pointer register (16 bits on the 45GS02, SPH
+    // included); frameSize is the bytes in use on SP's page ($FF - its low
+    // byte; 8-bit stacks live on one page)
+    int spIdx = -1;
+    for (int i = 0; i < cpu->regCount(); ++i)
+        if (cpu->regDescriptor(i)->flags & REGFLAG_SP) { spIdx = i; break; }
+    const uint32_t sp = spIdx >= 0 ? cpu->regRead(spIdx) : 0;
+    const int spDigits = spIdx >= 0 ? 2 * (int)cpu->regDescriptor(spIdx)->width : 2;
 
-    uint32_t pc = m_dbg->cpu()->pc();
-    uint32_t sp = m_dbg->cpu()->regRead(3); // SP is usually register 3
-
-    std::string response = "{\"pc\":\"0x";
-    char buf[16];
-    snprintf(buf, sizeof(buf), "%04x", pc);
-    response += buf;
-    response += "\",\"sp\":\"0x";
-    snprintf(buf, sizeof(buf), "%02x", (unsigned int)sp);
-    response += buf;
-    response += "\",\"frameSize\":256}";
-
-    // Hex-encode the response
-    std::string encoded;
-    for (char c : response) {
-        char hex[3];
-        snprintf(hex, sizeof(hex), "%02x", (unsigned char)c);
-        encoded += hex;
-    }
-    return encoded;
+    char buf[96];
+    snprintf(buf, sizeof(buf), "{\"pc\":\"0x%04x\",\"sp\":\"0x%0*x\",\"frameSize\":%u}",
+             (unsigned)cpu->pc(), spDigits, (unsigned)sp, 0xFFu - (sp & 0xFFu));
+    return hexEncode(buf);
 }
