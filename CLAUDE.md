@@ -48,7 +48,7 @@ python3 tests/45gs02/opcode_compare.py      # every 45GS02 opcode, mmsim vs xemu
 
 Tests run at max speed (`--speed max`); the GUI and CLI default to real time.
 
-MEGA65 speed benchmark (#490): `MMSIM_BENCH=3 bin/mmemu-test "*bench_real_time*"` prints the share of real time at the READY prompt at 40.5 MHz with the screen watched; `MMSIM_BENCH_DEBUG=1` attaches a debugger as the IDE does. For comparisons count `perf stat -e instructions:u,cycles:u` with `MMSIM_VIC4_RENDER_THREAD=0` (wall time on a shared host is noisy).
+MEGA65 speed benchmark (#490): `MMSIM_BENCH=3 bin/mmemu-test "*bench_real_time*"` prints the share of real time at the READY prompt at 40.5 MHz with the screen watched; `MMSIM_BENCH_DEBUG=1` attaches a debugger as the IDE does, and `MMSIM_BENCH_RECORDER=1` a do-nothing write-only observer as its history recorder is attached. For comparisons count `perf stat -e instructions:u,cycles:u` with `MMSIM_VIC4_RENDER_THREAD=0` (wall time on a shared host is noisy).
 
 ---
 

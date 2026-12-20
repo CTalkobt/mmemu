@@ -1660,6 +1660,19 @@ TEST_CASE(mega65_bench_real_time_headroom) {
         if (cpuBus != phys) cpuBus->setObserver(dbg.get());
         dbg->onMachineLoad(desc);
     }
+    // MMSIM_BENCH_RECORDER: and a write-only observer that does nothing, as
+    // m65ide attaches its history recorder (setObservers(debugger, recorder))
+    struct NullRecorder : ExecutionObserver {
+        uint64_t writes = 0;
+        void onMemoryWrite(IBus*, uint32_t, uint8_t, uint8_t) override { ++writes; }
+    } recorder;
+    const char* recEnv = std::getenv("MMSIM_BENCH_RECORDER");
+    const bool withRecorder = recEnv && *recEnv;
+    if (withRecorder) {
+        IBus* cpuBus = desc->cpus[0].dataBus ? desc->cpus[0].dataBus : phys;
+        phys->setObservers(dbg.get(), &recorder);
+        if (cpuBus != phys) cpuBus->setObservers(dbg.get(), &recorder);
+    }
     auto* vout = dynamic_cast<IVideoOutput*>(desc->ioRegistry->findHandler("VIC-IV"));
     ASSERT(vout != nullptr);
     const auto dim = vout->getDimensions();
@@ -1681,6 +1694,7 @@ TEST_CASE(mega65_bench_real_time_headroom) {
     const double emu = (double)(desc->deviceCycles() - c0) / desc->clockHz;
     printf("  %.2f s emulated in %.2f s: %.0f%% of real time, %.1f M CPU cycles/s\n", emu, wall,
            100.0 * emu / wall, (desc->cpus[0].cpu->cycles() - i0) / wall / 1e6);
+    if (withRecorder) printf("  recorder heard %llu writes\n", (unsigned long long)recorder.writes);
     if (dbg) {
         desc->cpus[0].cpu->setObserver(nullptr);
         phys->setObserver(nullptr);
