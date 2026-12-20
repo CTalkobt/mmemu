@@ -81,6 +81,11 @@ public:
     uint8_t  d054() const { return m_extRegs[0x14]; }
 
     uint8_t dmaPeek(uint32_t addr) const override;
+    /** $D060-$D063 SCRNPTR and $D068-$D06A CHARPTR, locked or not (the renderer's pointers). */
+    uint32_t screenPtr() const;
+    uint32_t charPtr() const;
+    /** The VIC-IV renderer's fetch: the full address, character ROM at $1000/$9000 (locked or not). */
+    uint8_t vicivPeek(uint32_t addr) const;
 
     // IVideoInspect: 28-bit physical addresses unless the VIC-IV is locked
     uint8_t  peekVideo(uint32_t addr) const override;
@@ -340,14 +345,15 @@ private:
     void paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint8_t& colour, int y0, int y1,
                          const Span* win, PixelFetch* src);
     /** Pixel sources (#467) of the frame drawn line by line, of the frame
-     *  shown, and of the VIC-II personality's frame. A BITPLANE pixel keeps
+     *  shown. A BITPLANE pixel keeps
      *  the byte offset in dataAddr, the planes' scan sets (3 bits each from
      *  plane 0) and the $D07C bank (bits 26-24) in screenAddr and the planes
      *  on in colorAddr: pixelSource() turns them into addresses. */
-    std::vector<PixelFetch> m_srcLive, m_srcShown, m_v2Src;
+    std::vector<PixelFetch> m_srcLive, m_srcShown;
+    /** While paintCharLine paints with CHARY16 ($D07A bit 4): 1 on a repeated character line, 0 on a first; -1 otherwise. */
+    int m_charY16 = -1;
     /** Point m_src at `v` (sized for a frame) while tracking, else at nothing. */
     void srcTarget(std::vector<PixelFetch>& v);
-    std::vector<uint32_t> m_v2Frame;   // the VIC-II personality's FRAME_W frame
 
     // While something shows the frames (renderFrame was called in the last
     // LIVE_FRAMES frames), each line is drawn as it starts, from the
