@@ -1,16 +1,181 @@
 #include "vic4.h"
 #include "libmem/main/ibus.h"
+#include <atomic>
+#include <condition_variable>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <thread>
 #include <vector>
+
+// ---------------------------------------------------------------------------
+// The render thread: jobs, one per live line, in a ring the emulation thread
+// fills and the render thread empties
+// ---------------------------------------------------------------------------
+
+struct VIC4::LineJob {
+    LineRegs regs{};
+    int clipY0 = 0;                     ///< the raster row (two frame lines)
+    uint32_t* buf = nullptr;            ///< the live frame
+    PixelFetch* src = nullptr;          ///< its pixel sources, while tracking
+    std::shared_ptr<const std::vector<uint32_t>> palette;
+    int nText = 0;
+    TextLineCopy text[2];               ///< the raster buffer halves the text lines show
+    SpriteRows spr[8];
+};
+
+struct VIC4::RenderThread {
+    static constexpr uint32_t SLOTS = 8;
+    VIC4 vic;                           ///< draws the jobs: no memory, the jobs' registers and palette
+    LineJob slot[SLOTS];
+    std::atomic<uint32_t> published{0}, done{0};
+    std::atomic<bool> workerSleeping{false}, mainWaiting{false}, quit{false};
+    std::mutex mx;
+    std::condition_variable cvWork, cvDone;
+    std::thread th;
+
+    RenderThread() {
+        vic.m_threadEnabled = false;
+        th = std::thread([this] { run(); });
+    }
+    ~RenderThread() {
+        quit = true;
+        { std::lock_guard<std::mutex> lk(mx); cvWork.notify_one(); }
+        th.join();
+    }
+    static void relax() {
+#if defined(__x86_64__) || defined(__i386__)
+        __builtin_ia32_pause();
+#else
+        std::this_thread::yield();
+#endif
+    }
+    void run() {
+        uint32_t d = 0;
+        for (;;) {
+            uint32_t p = published.load();
+            for (int i = 0; i < 4000 && p == d; ++i) { relax(); p = published.load(); }
+            if (p == d) {
+                // Every flag and count is sequentially consistent: either the
+                // emulation thread sees workerSleeping or this sees its job
+                std::unique_lock<std::mutex> lk(mx);
+                workerSleeping = true;
+                cvWork.wait(lk, [&] { return quit.load() || published.load() != d; });
+                workerSleeping = false;
+                if (published.load() == d) return;   // quit, nothing left
+                continue;
+            }
+            vic.composeJob(slot[d % SLOTS]);
+            done = ++d;
+            if (mainWaiting.load()) { std::lock_guard<std::mutex> lk(mx); cvDone.notify_one(); }
+        }
+    }
+    /** Wait until `target` jobs are drawn. */
+    void waitDone(uint32_t target) {
+        auto reached = [&] { return (int32_t)(done.load() - target) >= 0; };
+        for (int i = 0; i < 4000 && !reached(); ++i) relax();
+        if (reached()) return;
+        std::unique_lock<std::mutex> lk(mx);
+        mainWaiting = true;
+        cvDone.wait(lk, reached);
+        mainWaiting = false;
+    }
+    LineJob& acquire() {
+        const uint32_t p = published.load();
+        waitDone(p - SLOTS + 1);            // a slot the thread is done with
+        return slot[p % SLOTS];
+    }
+    void publish() {
+        published = published.load() + 1;
+        if (workerSleeping.load()) { std::lock_guard<std::mutex> lk(mx); cvWork.notify_one(); }
+    }
+    void drain() { waitDone(published.load()); }
+};
 
 VIC4::VIC4()
     : VIC3("VIC-IV", 0xD000)
 {
     m_colorRamExt.resize(32768, 0); // 32 KB internal color RAM
+    const char* env = std::getenv("MMSIM_VIC4_RENDER_THREAD");
+    m_threadEnabled = !(env && std::strcmp(env, "0") == 0);
     reset();
 }
 
+VIC4::~VIC4() {
+    stopRenderThread();
+}
+
+void VIC4::setRenderThread(bool on) {
+    if (!on) stopRenderThread();
+    m_threadEnabled = on;
+}
+
+void VIC4::drainRenderThread() {
+    if (m_rt) m_rt->drain();
+}
+
+void VIC4::stopRenderThread() {
+    if (!m_rt) return;
+    m_rt->drain();
+    m_rt.reset();
+}
+
+// A live line, the emulation thread's part: what viciv.vhdl reads from
+// memory for it, now, and the registers and palette it is drawn with
+void VIC4::queueLiveLine() {
+    if (!m_rt) m_rt = std::make_unique<RenderThread>();
+    LineJob& j = m_rt->acquire();
+    if (m_clipY0 == 0) m_rb->reset(RrbPixel{m_regs[BGCOL0], m_regs[BGCOL0], 0xFF, false, false});
+    captureRegs(j.regs);
+    j.clipY0 = m_clipY0;
+    j.buf = m_liveFrame.data();
+    j.src = m_src;
+    if (!m_palSnap || m_palSnapVersion != m_paletteVersion) {
+        m_palSnap = std::make_shared<const std::vector<uint32_t>>(std::begin(m_paletteRgba), std::end(m_paletteRgba));
+        m_palSnapVersion = m_paletteVersion;
+    }
+    j.palette = m_palSnap;
+    j.nText = 0;
+    TextFetch tf = beginTextFetch();
+    for (int fy = tf.fy0; fy < tf.fy1; ++fy) {
+        const RrbHalf* h = fetchTextLine(fy, tf);
+        if (!h) continue;
+        TextLineCopy& c = j.text[j.nText++];      // a raster row is two frame lines
+        c.fy = fy;
+        c.h.max = h->max;
+        const int n = std::min(h->max + 1, RRB_SIZE);
+        if (n > 0) std::copy(h->px, h->px + n, c.h.px);
+        if (m_src && h->src.size() == RRB_SIZE) {
+            c.h.src.resize(RRB_SIZE);
+            if (n > 0) std::copy(h->src.begin(), h->src.begin() + n, c.h.src.begin());
+        } else {
+            c.h.src.clear();
+        }
+    }
+    fetchSprites(j);
+    m_rt->publish();
+}
+
+// A live line, the render thread's part (this VIC4 is the thread's)
+void VIC4::composeJob(const LineJob& j) {
+    loadRegs(j.regs);
+    if (j.palette != m_palSnap) {
+        m_palSnap = j.palette;              // held: its address isn't reused while compared
+        std::copy(j.palette->begin(), j.palette->end(), m_paletteRgba);
+    }
+    m_clipY0 = j.clipY0; m_clipY1 = j.clipY0 + 1;
+    m_src = j.src;
+    m_srcStride = V4_FRAME_W;
+    textFill(j.buf);
+    for (int k = 0; k < j.nText; ++k) composeTextLine(j.buf, j.text[k].fy, j.text[k].h);
+    m_job = &j;
+    renderSpritesV4(j.buf);
+    m_job = nullptr;
+    m_src = nullptr;
+}
+
 void VIC4::reset() {
+    drainRenderThread();
     VIC3::reset();
     std::memset(m_extRegs, 0, sizeof(m_extRegs));
     m_frames[0].clear();
@@ -804,83 +969,109 @@ int VIC4::rowChars() const {
 }
 
 void VIC4::renderTextModes(uint32_t* buf) {
-    const uint8_t chBank = getChargenPalBank(), altBank = getAltPalBank();
+    textFill(buf);
+    TextFetch tf = beginTextFetch();
+    for (int fy = tf.fy0; fy < tf.fy1; ++fy)
+        if (const RrbHalf* h = fetchTextLine(fy, tf)) composeTextLine(buf, fy, *h);
+}
+
+// The border over the lines being drawn and the screen colour inside it:
+// what a pixel no cell paints and the text doesn't reach shows
+void VIC4::textFill(uint32_t* buf) {
+    const uint8_t chBank = getChargenPalBank();
     const uint32_t borderCol = paletteRgb(m_regs[EXTCOL], chBank);
     const uint32_t bgCol     = paletteRgb(m_regs[BGCOL0], chBank);
-
     for (int i = pClip0() * V4_FRAME_W; i < pClip1() * V4_FRAME_W; ++i) buf[i] = borderCol;
     clearFgMaskV4();
     const Geometry geo = geometry();
     noteSrcFill((size_t)pClip0() * V4_FRAME_W, (size_t)pClip1() * V4_FRAME_W, srcColour(PixelFetch::BORDER, m_regs[EXTCOL]));
-
-    const int rows = getDispRows();
-    charLineMap(geo.textY, rows);
-    const bool h640 = (m_regs[REG_D031] & D031_H640) != 0;
-    const bool alphaOn = (d054() & D054_ALPHEN) != 0;
-    const uint32_t scale = h640 ? m_extRegs[0x1A] : (uint32_t)(m_extRegs[0x1A] >> 1);   // CHRXSCL
     const PixelFetch bgSrc = srcColour(PixelFetch::BACKGROUND, m_regs[BGCOL0]);
-
-    // The raster buffer carries from line to line through the frame
-    RasterBuffer& rb = *m_rb;
-    bool canReplay = false;         // the last paint was with these registers
-
-    int row = 0;
     for (int fy = std::max(geo.y0, pClip0()); fy < std::min(geo.y1, pClip1()); ++fy) {
         uint32_t* line = buf + (size_t)fy * V4_FRAME_W;
         std::fill(line + geo.x0, line + geo.x1, bgCol);
         noteSrcFill((size_t)fy * V4_FRAME_W + geo.x0, (size_t)fy * V4_FRAME_W + geo.x1, bgSrc);
-        while (row < rows && m_rowEnd[row] <= fy) ++row;
-        if (row >= rows || fy < m_rowStart[row]) continue;   // above or below the text
-        const int cy = m_charLine[fy];
-        // viciv.vhdl paints every physical line into the other half. A
-        // line repeating the last one's row and character line paints the
-        // same pixels, unless the last ran out of time (a badline's screen
-        // fetch comes first), so those are copied across.
-        const int hi = fy & 1;
-        RrbHalf& h = rb.half[hi];
-        if (canReplay && row == rb.lastRow && cy == rb.lastCy && !rb.lastCut) {
-            if (rb.lastHalf != hi) {
-                const RrbHalf& o = rb.half[rb.lastHalf];
-                for (int16_t i : rb.written) h.px[i] = o.px[i];
-                if (m_src && o.src.size() == RRB_SIZE) {
-                    if (h.src.size() != RRB_SIZE) h.src.assign(RRB_SIZE, bgSrc);
-                    for (int16_t i : rb.written) h.src[i] = o.src[i];
-                }
-                h.max = o.max;
+    }
+}
+
+VIC4::TextFetch VIC4::beginTextFetch() {
+    const Geometry geo = geometry();
+    TextFetch tf;
+    tf.rows = getDispRows();
+    charLineMap(geo.textY, tf.rows);
+    tf.fy0 = std::max(geo.y0, pClip0());
+    tf.fy1 = std::min(geo.y1, pClip1());
+    tf.bgSrc = srcColour(PixelFetch::BACKGROUND, m_regs[BGCOL0]);
+    return tf;
+}
+
+// The fetch: what viciv.vhdl's character generator puts in the raster
+// buffer for frame line `fy`, from memory as it is now. Nullptr above or
+// below the text. (m_src only says whether sources are tracked here.)
+const VIC4::RrbHalf* VIC4::fetchTextLine(int fy, TextFetch& tf) {
+    while (tf.row < tf.rows && m_rowEnd[tf.row] <= fy) ++tf.row;
+    if (tf.row >= tf.rows || fy < m_rowStart[tf.row]) return nullptr;   // above or below the text
+    const int row = tf.row, cy = m_charLine[fy];
+    // The raster buffer carries from line to line through the frame.
+    // viciv.vhdl paints every physical line into the other half. A line
+    // repeating the last one's row and character line paints the same
+    // pixels, unless the last ran out of time (a badline's screen fetch
+    // comes first), so those are copied across.
+    RasterBuffer& rb = *m_rb;
+    const int hi = fy & 1;
+    RrbHalf& h = rb.half[hi];
+    if (tf.canReplay && row == rb.lastRow && cy == rb.lastCy && !rb.lastCut) {
+        if (rb.lastHalf != hi) {
+            const RrbHalf& o = rb.half[rb.lastHalf];
+            for (int16_t i : rb.written) h.px[i] = o.px[i];
+            if (m_src && o.src.size() == RRB_SIZE) {
+                if (h.src.size() != RRB_SIZE) h.src.assign(RRB_SIZE, tf.bgSrc);
+                for (int16_t i : rb.written) h.src[i] = o.src[i];
             }
-        } else {
-            rb.lastCut = paintCharLine(row, cy, row != rb.lastRow, h);
-            rb.lastRow = row; rb.lastCy = cy;
-            canReplay = true;
+            h.max = o.max;
         }
-        rb.lastHalf = hi;
-        // The display reads the buffer from TEXTXPOS while it holds pixels
-        uint32_t sub = 0;
-        int addr = 0;
-        for (int x = std::max(geo.textX, geo.x0); x < geo.x1; ++x) {
-            // pixels left of the window were read too
-            if (x == std::max(geo.textX, geo.x0) && geo.textX < geo.x0) {
-                const uint64_t k = (uint64_t)(geo.x0 - geo.textX) * scale;
-                addr = (int)(k / 120); sub = (uint32_t)(k % 120);
-            }
-            if (addr > h.max) break;
-            const RrbPixel& p = h.px[addr & (RRB_SIZE - 1)];
-            const uint8_t bank = p.alt ? altBank : chBank;
-            uint32_t rgb = paletteRgb(p.colour, bank);
-            if (alphaOn && p.alpha != 0xFF) {
-                const uint32_t b = paletteRgb(p.bg, bank);
-                auto mix = [&](int sh) {
-                    const uint32_t f1 = (rgb >> sh) & 0xFF, f0 = (b >> sh) & 0xFF;
-                    return ((f1 * p.alpha + f0 * (255u - p.alpha)) / 255u) << sh;
-                };
-                rgb = 0xFF000000u | mix(16) | mix(8) | mix(0);
-            }
-            line[x] = rgb;
-            m_fgMaskV4[(size_t)fy * V4_FRAME_W + x] = p.fg;
-            if (m_src && h.src.size() == RRB_SIZE) m_src[(size_t)fy * V4_FRAME_W + x] = h.src[addr & (RRB_SIZE - 1)];
-            sub += scale;
-            while (sub >= 120) { sub -= 120; ++addr; }
+    } else {
+        rb.lastCut = paintCharLine(row, cy, row != rb.lastRow, h);
+        rb.lastRow = row; rb.lastCy = cy;
+        tf.canReplay = true;
+    }
+    rb.lastHalf = hi;
+    return &h;
+}
+
+// The display: frame line `fy` read out of a raster buffer half from TEXTXPOS
+void VIC4::composeTextLine(uint32_t* buf, int fy, const RrbHalf& h) {
+    const uint8_t chBank = getChargenPalBank(), altBank = getAltPalBank();
+    const Geometry geo = geometry();
+    const bool h640 = (m_regs[REG_D031] & D031_H640) != 0;
+    const bool alphaOn = (d054() & D054_ALPHEN) != 0;
+    const uint32_t scale = h640 ? m_extRegs[0x1A] : (uint32_t)(m_extRegs[0x1A] >> 1);   // CHRXSCL
+    uint32_t* line = buf + (size_t)fy * V4_FRAME_W;
+    // The display reads the buffer from TEXTXPOS while it holds pixels
+    uint32_t sub = 0;
+    int addr = 0;
+    for (int x = std::max(geo.textX, geo.x0); x < geo.x1; ++x) {
+        // pixels left of the window were read too
+        if (x == std::max(geo.textX, geo.x0) && geo.textX < geo.x0) {
+            const uint64_t k = (uint64_t)(geo.x0 - geo.textX) * scale;
+            addr = (int)(k / 120); sub = (uint32_t)(k % 120);
         }
+        if (addr > h.max) break;
+        const RrbPixel& p = h.px[addr & (RRB_SIZE - 1)];
+        const uint8_t bank = p.alt ? altBank : chBank;
+        uint32_t rgb = paletteRgb(p.colour, bank);
+        if (alphaOn && p.alpha != 0xFF) {
+            const uint32_t b = paletteRgb(p.bg, bank);
+            auto mix = [&](int sh) {
+                const uint32_t f1 = (rgb >> sh) & 0xFF, f0 = (b >> sh) & 0xFF;
+                return ((f1 * p.alpha + f0 * (255u - p.alpha)) / 255u) << sh;
+            };
+            rgb = 0xFF000000u | mix(16) | mix(8) | mix(0);
+        }
+        line[x] = rgb;
+        m_fgMaskV4[(size_t)fy * V4_FRAME_W + x] = p.fg;
+        if (m_src && h.src.size() == RRB_SIZE) m_src[(size_t)fy * V4_FRAME_W + x] = h.src[addr & (RRB_SIZE - 1)];
+        sub += scale;
+        while (sub >= 120) { sub -= 120; ++addr; }
     }
 }
 //
@@ -894,16 +1085,44 @@ void VIC4::renderTextModes(uint32_t* buf) {
 //   $D077 SPRYMSBS:  per-sprite Y position bit 8
 // ---------------------------------------------------------------------------
 
+VIC4::SpriteShape VIC4::spriteShape(int sp) const {
+    SpriteShape s;
+    const int rawY = m_regs[SP0Y + sp * 2] | ((m_extRegs[0x37] & (1 << sp)) ? 0x100 : 0);   // $D077 Y bit 8
+    s.fy0 = V4_DISPLAY_Y + (rawY - SPRITE_Y_ORIGIN) * 2;      // VIC-II lines: two frame lines
+    s.pxH = (m_regs[YXPAND] & (1 << sp)) ? 4 : 2;             // frame lines per sprite row
+    s.height = (m_extRegs[0x15] & (1 << sp)) ? (int)m_extRegs[0x16] : 21;   // $D055/$D056
+    s.bpr = (m_extRegs[0x17] & (1 << sp)) ? 8 : 3;            // $D057: 64 wide
+    return s;
+}
+
+bool VIC4::SpriteShape::rowInClip(int r, int clip0, int clip1) const {
+    return !(fy0 + (r + 1) * pxH <= clip0 || fy0 + r * pxH >= clip1);
+}
+
+void VIC4::fetchSprites(LineJob& j) const {
+    for (int sp = 0; sp < 8; ++sp) {
+        SpriteRows& sr = j.spr[sp];
+        sr.r0 = sr.r1 = 0;
+        if (!m_dmaBus || !(m_regs[SPENA] & (1 << sp))) continue;
+        const SpriteShape sh = spriteShape(sp);
+        int r0 = -1, r1 = -1;
+        for (int r = 0; r < sh.height; ++r)
+            if (sh.rowInClip(r, pClip0(), pClip1())) { if (r0 < 0) r0 = r; r1 = r + 1; }
+        if (r0 < 0) continue;
+        sr.addr = spriteDataAddr(sp);
+        sr.r0 = r0; sr.r1 = r1;
+        sr.bytes.resize((size_t)(r1 - r0) * sh.bpr);
+        for (size_t i = 0; i < sr.bytes.size(); ++i)
+            sr.bytes[i] = m_dmaBus->peek8(sr.addr + (uint32_t)(r0 * sh.bpr) + (uint32_t)i);
+    }
+}
+
 void VIC4::renderSpritesV4(uint32_t* buf) {
-    if (!m_dmaBus || !m_regs[SPENA]) return;
+    if ((!m_dmaBus && !m_job) || !m_regs[SPENA]) return;
 
     uint8_t sprPalBank = getSprPalBank();
-    uint8_t sprHgtEn  = m_extRegs[0x15]; // $D055: per-sprite extended height enable
-    uint8_t sprHgt    = m_extRegs[0x16]; // $D056: shared extended height
-    uint8_t sprX64En  = m_extRegs[0x17]; // $D057: per-sprite 64px wide
     uint8_t sprXSMsbs = m_extRegs[0x1F]; // $D05F: per-sprite X bit 9 (SPR640)
     uint8_t spr16En   = m_extRegs[0x2B]; // $D06B: per-sprite 16-colour
-    uint8_t sprYMsbs  = m_extRegs[0x37]; // $D077: per-sprite Y bit 8
 
     // $D054 bit 4 SPR640: sprite X and pixels in physical (640) pixels;
     // otherwise VIC-II resolution, each sprite pixel two physical pixels wide.
@@ -932,33 +1151,34 @@ void VIC4::renderSpritesV4(uint32_t* buf) {
 
         int rawX = m_regs[SP0X + sp * 2] | ((m_regs[MSIGX] & (1 << sp)) ? 0x100 : 0);
         if (spr640 && (sprXSMsbs & (1 << sp))) rawX |= 0x200;
-        int rawY = m_regs[SP0Y + sp * 2] | ((sprYMsbs & (1 << sp)) ? 0x100 : 0);
+        const SpriteShape sh = spriteShape(sp);
         int fx0 = frameXOf(xStart + rawX * xScale);
-        int fy0 = V4_DISPLAY_Y + (rawY - SPRITE_Y_ORIGIN) * 2;   // VIC-II lines: two frame lines
+        const int fy0 = sh.fy0;
 
         bool xExp   = (m_regs[XXPAND] & (1 << sp)) != 0;
-        bool yExp   = (m_regs[YXPAND] & (1 << sp)) != 0;
-        bool is64   = (sprX64En & (1 << sp)) != 0;
         bool is16   = (spr16En  & (1 << sp)) != 0;
         bool multi  = !is16 && (m_regs[SPMC] & (1 << sp)) != 0;
-        int height  = (sprHgtEn & (1 << sp)) ? (int)sprHgt : 21;
-        int bytesPerRow = is64 ? 8 : 3;
+        const int height = sh.height;
+        const int bytesPerRow = sh.bpr;
         // Logical pixels per row: 4 bits each in 16-colour mode (6 or 16 wide)
         int width = is16 ? bytesPerRow * 2 : bytesPerRow * 8;
         int pxW = xScale * (xExp ? 2 : 1);                   // physical pixels per sprite pixel
-        int pxH = yExp ? 4 : 2;                              // frame lines per sprite row
+        const int pxH = sh.pxH;
 
-        const uint32_t dataAddr = spriteDataAddr(sp);   // $D06C-$D06E, the $DD00 bank (#461)
+        // $D06C-$D06E, the $DD00 bank (#461); on the render thread, as fetched
+        const SpriteRows* fetched = m_job ? &m_job->spr[sp] : nullptr;
+        const uint32_t dataAddr = fetched ? fetched->addr : spriteDataAddr(sp);
 
         uint32_t spColor = paletteRgb(m_regs[SP0COL + sp], sprPalBank);
         const uint32_t mcCols[4] = {0, mc0, spColor, mc1};
 
         for (int r = 0; r < height; ++r) {
-            if (fy0 + (r + 1) * pxH <= pClip0() || fy0 + r * pxH >= pClip1()) continue;
+            if (!sh.rowInClip(r, pClip0(), pClip1())) continue;
             uint8_t row[8];
             bool any = false;
             for (int i = 0; i < bytesPerRow; ++i) {
-                row[i] = m_dmaBus->peek8(dataAddr + r * bytesPerRow + i);
+                row[i] = fetched ? fetched->bytes[(size_t)(r - fetched->r0) * bytesPerRow + i]
+                                 : m_dmaBus->peek8(dataAddr + r * bytesPerRow + i);
                 any |= row[i] != 0;
             }
             if (!any) continue;
@@ -1067,8 +1287,10 @@ void VIC4::onLineStart() {
         m_frames[0].border0 = m_regs[EXTCOL];
     }
     if (m_rasterLine == 0) {
-        // A frame drawn line by line is complete: its border, then shown
+        // A frame drawn line by line is complete (once the render thread
+        // has drawn its last lines): its border, then shown
         if (m_liveFromTop) {
+            drainRenderThread();
             size_t next = 0;
             uint8_t colour = m_frames[1].border0;
             const bool src = m_srcTracking && m_srcLive.size() == m_liveFrame.size();
@@ -1100,7 +1322,14 @@ void VIC4::onLineStart() {
             m_clipY0 = y; m_clipY1 = y + 1;
             srcTarget(m_srcLive);
             m_rb = &m_rbLive;
-            renderWithRegisters(m_liveFrame.data());
+            // Text and bitmap modes on the render thread; the VIC-II
+            // personality and bitplanes here, after the lines queued
+            if (m_threadEnabled && !isLocked() && !(m_regs[REG_D031] & D031_BPM)) {
+                queueLiveLine();
+            } else {
+                drainRenderThread();
+                renderWithRegisters(m_liveFrame.data());
+            }
             m_rb = &m_rbShown;
             m_src = nullptr;
             m_clipY0 = 0; m_clipY1 = FRAME_H;
@@ -1153,6 +1382,10 @@ void VIC4::paintBorderRows(uint32_t* buf, const FrameRegs& f, size_t& next, uint
 }
 
 void VIC4::renderFrame(uint32_t* buffer) {
+    // A frame is read with the render thread idle: the shown frame and its
+    // sources are complete whatever the thread's timing (it never writes
+    // them; this keeps it so for anything reading after a stop)
+    drainRenderThread();
     m_liveFrames = LIVE_FRAMES;
     if (m_shownValid) {
         const bool fresh = m_framesDone != m_framesSeen;
@@ -1356,6 +1589,7 @@ void VIC4::renderBitplanes16(uint32_t* buf) {
 // ---------------------------------------------------------------------------
 
 void VIC4::setPixelSourceTracking(bool on) {
+    drainRenderThread();                    // (it may be writing sources)
     VIC2::setPixelSourceTracking(on);
     if (!on) {
         for (auto* v : {&m_srcLive, &m_srcShown, &m_v2Src}) { v->clear(); v->shrink_to_fit(); }
@@ -1364,7 +1598,10 @@ void VIC4::setPixelSourceTracking(bool on) {
 
 void VIC4::srcTarget(std::vector<PixelFetch>& v) {
     if (!m_srcTracking) { m_src = nullptr; return; }
-    if (v.size() != (size_t)V4_FRAME_W * V4_FRAME_H) v.assign((size_t)V4_FRAME_W * V4_FRAME_H, PixelFetch{});
+    if (v.size() != (size_t)V4_FRAME_W * V4_FRAME_H) {
+        drainRenderThread();                // nothing may write the old one
+        v.assign((size_t)V4_FRAME_W * V4_FRAME_H, PixelFetch{});
+    }
     m_src = v.data();
     m_srcStride = V4_FRAME_W;
 }
