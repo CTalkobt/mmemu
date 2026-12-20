@@ -33,9 +33,9 @@ gdb target remote localhost:1234
 Enhanced the GDB protocol with mmemu-specific query commands to exchange debug metadata:
 
 **New query commands:**
-- `qMmemuSymbols:pattern` - Retrieve symbol table as JSON
+- `qMmemuSymbols:pattern` - Retrieve symbol table as JSON. The pattern is empty for every symbol, a glob over the whole label when it has `*` or `?`, or else a substring; case is ignored. Labels are JSON-escaped (#499)
 - `qMmemuVariables:function` - Get variables for a function
-- `qMmemuFrame` - Get current frame information
+- `qMmemuFrame` - Get current frame information: the PC, the core's stack pointer register (`sp`, its full width: 16 bits on the 45GS02 with SPH) and `frameSize`, the bytes in use on SP's page (`$FF` - its low byte) (#498)
 
 **Protocol flow:**
 1. Debugger connects to mmemu GDB server
@@ -70,8 +70,8 @@ Frame query:
 ```json
 {
   "pc": "0x2045",
-  "sp": "0xfe",
-  "frameSize": 256
+  "sp": "0x01fe",
+  "frameSize": 1
 }
 ```
 
