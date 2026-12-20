@@ -63,6 +63,7 @@ void AudioDmaDevice::reset() {
     m_sampleClock = 0;
     m_out.clear();
     for (int i = 0; i < 4; i++) checkTop(i);
+    m_busy = !idle();
 }
 
 // ---------------------------------------------------------------------------
@@ -150,7 +151,8 @@ bool AudioDmaDevice::ioWrite(IBus* bus, uint32_t addr, uint8_t val) {
     if (m_clockSrc) sync();
     const bool claimed = writeReg(bus, off, val);
     // a write may start a channel: then sync() runs every tick
-    if (m_clockSrc && !idle()) m_nextEvent = m_lastClock;
+    m_busy = !idle();
+    if (m_clockSrc && m_busy) m_nextEvent = m_lastClock;
     return claimed;
 }
 
@@ -426,7 +428,8 @@ void AudioDmaDevice::sync() {
     if (clocks) advance(clocks);
     // Idle, nothing changes but the output's zeros: catch up a millisecond
     // at a time (a register access catches up first)
-    m_nextEvent = idle() ? t + (uint64_t)CLOCK_HZ / 1000 : t;
+    m_busy = !idle();
+    m_nextEvent = m_busy ? t : t + (uint64_t)CLOCK_HZ / 1000;
 }
 
 void AudioDmaDevice::tick(uint64_t cycles) {
@@ -439,6 +442,7 @@ void AudioDmaDevice::tick(uint64_t cycles) {
         m_clockSeen = true;
     }
     if (clocks) advance(clocks);
+    m_busy = !idle();
 }
 
 // ---------------------------------------------------------------------------

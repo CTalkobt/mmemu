@@ -225,8 +225,8 @@ uint8_t MOS45GS02::read8(uint16_t addr) {
     }
     if (m_fastPages && addr > 1) {
         if (const uint8_t* p = m_fastPages[addr >> 8]) {
-            ExecutionObserver* busObs = m_bus->getReadObserver();
-            ExecutionObserver* physObs = m_fastPhysBus ? m_fastPhysBus->getReadObserver() : nullptr;
+            ExecutionObserver* busObs = readingObserver(m_bus->getReadObserver());
+            ExecutionObserver* physObs = m_fastPhysBus ? readingObserver(m_fastPhysBus->getReadObserver()) : nullptr;
             if (!((busObs || physObs) && !m_fastPhys)) {
                 if (m_fastChip && m_fastChip[addr >> 8]) ++m_chipAccesses; else ++m_otherReads;
                 const uint8_t v = p[addr & 0xFF];
@@ -1573,6 +1573,19 @@ int MOS45GS02::instructionCycles(uint8_t op, uint16_t opPc, bool quad, bool ind3
     // xemu cpu65.c: the opcode's table entry, or the prefixed form's own
     // count, plus each prefix byte as the instruction it is (NEG, NOP).
     namespace T = timings45gs02;
+    // The common case, an unprefixed instruction at 40.5 MHz: the table, and
+    // a taken branch's charge (below), looked at only for the branches
+    if (m_timing == Timing::Fast && !quad && !ind32 && !negNegs && !nops) {
+        int cyc = T::FAST[op];
+        const uint8_t lo = op & 0x1F;
+        if (lo == 0x10 || lo == 0x13) {                      // conditional 8- and 16-bit branches
+            static const uint8_t flag[4] = { FLAG_N, FLAG_V, FLAG_C, FLAG_Z };
+            if (((m_state.p & flag[op >> 6]) != 0) == ((op & 0x20) != 0)) cyc += lo == 0x10 ? 2 : 1;
+        } else if ((op & 0x0F) == 0x0F && m_bbTaken) {       // BBR/BBS taken
+            cyc += 1;
+        }
+        return cyc;                                          // (BRA/BRL: in the table)
+    }
     const uint8_t* tbl = m_timing == Timing::Slow ? T::SLOW : m_timing == Timing::C65 ? T::C65 : T::FAST;
     int cyc;
     if (m_timing == Timing::Fast) {
@@ -2112,12 +2125,38 @@ static int prefixBytes45(IBus* bus, uint32_t addr) {
     return (int)(cur - addr);
 }
 
-static void classify45(DisasmEntry* e, uint8_t op) {
-    e->isCall    = (op == 0x20 || op == 0x63 || op == 0x22 || op == 0x23);
-    e->isReturn  = (op == 0x60 || op == 0x40 || op == 0x62);
-    e->isBranch  = ((op & 0x1F) == 0x10 || op == 0x80 || op == 0x83 || (op & 0x1F) == 0x13 || (op & 0x0F) == 0x0F);
+// Each opcode's class for the debugger (call/return/branch, stack effect)
+// and length, worked out once: the decode runs on every instruction while a
+// debugger is attached
+namespace {
+struct OpInfo45 {
+    uint8_t len;
+    bool    isCall, isReturn, isBranch;
+    StackOp stackOp;
+};
+struct OpTable45 {
+    OpInfo45 op[256];
+    OpTable45() {
+        const uint8_t* lengths = opcodeLengths45();
+        for (int i = 0; i < 256; i++) {
+            const uint8_t o = (uint8_t)i;
+            op[i].len      = lengths[i];
+            op[i].isCall   = (o == 0x20 || o == 0x63 || o == 0x22 || o == 0x23);
+            op[i].isReturn = (o == 0x60 || o == 0x40 || o == 0x62);
+            op[i].isBranch = ((o & 0x1F) == 0x10 || o == 0x80 || o == 0x83 || (o & 0x1F) == 0x13 || (o & 0x0F) == 0x0F);
+            op[i].stackOp  = stackOp45(o);
+        }
+    }
+};
+const OpTable45& opTable45() { static const OpTable45 t; return t; }
+} // namespace
+
+static void classify45(DisasmEntry* e, const OpInfo45& info) {
+    e->isCall    = info.isCall;
+    e->isReturn  = info.isReturn;
+    e->isBranch  = info.isBranch;
     e->isIllegal = false;
-    e->stackOp   = stackOp45(op);
+    e->stackOp   = info.stackOp;
 }
 
 int MOS45GS02::decodeEntry(IBus* bus, uint32_t addr, void* entryOut) {
@@ -2139,12 +2178,14 @@ int MOS45GS02::decodeEntry(IBus* bus, uint32_t addr, void* entryOut) {
         return disassembleEntry(bus, addr, entryOut);
     }
 
+    static const OpTable45& ops = opTable45();
+    const OpInfo45& info = ops.op[op];
     e->addr = addr;
-    e->bytes = opcodeLengths45()[op];
+    e->bytes = info.len;
     e->mnemonic.clear();
     e->operands.clear();
     e->complete.clear();
-    classify45(e, op);
+    classify45(e, info);
 
     // Read the instruction bytes once; the debugger's trace reuses them
     const uint8_t* b = e->raw;
@@ -2187,7 +2228,7 @@ int MOS45GS02::disassembleEntry(IBus* bus, uint32_t addr, void* entryOut) {
     }
 
     uint8_t op = bus->peek8(addr + prefixBytes45(bus, addr));
-    classify45(e, op);
+    classify45(e, opTable45().op[op]);
 
     bool isJump = (op == 0x4C || op == 0x6C);
     if (e->isCall || e->isBranch || isJump) {

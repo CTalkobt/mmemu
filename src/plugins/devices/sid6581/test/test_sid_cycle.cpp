@@ -242,8 +242,8 @@ TEST_CASE(sid_cycle_tick_batching_matches) {
 // An idle envelope's skip(n) is n clocks: the rate LFSR jumped ahead, so the
 // next note's first step (the ADSR delay bug's phase) comes at the same cycle
 TEST_CASE(sid_envelope_skip_matches_clocks) {
-    const uint64_t spans[] = {1, 2, 9, 100, 31250, 32767, 40000, 123457};
-    for (uint8_t rel : {0x00, 0x03, 0x05, 0x08})        // (release $F takes 24 s)
+    const uint64_t spans[] = {1, 2, 9, 64, 65, 100, 1000, 31250, 32767, 40000, 123457};
+    for (uint8_t rel : {0x00, 0x01, 0x03, 0x05, 0x08})        // (release $F takes 24 s)
         for (uint64_t n : spans) {
             SidEnvelope a, b;
             for (SidEnvelope* e : {&a, &b}) {

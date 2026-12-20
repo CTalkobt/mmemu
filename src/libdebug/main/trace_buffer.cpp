@@ -12,17 +12,6 @@ void TraceBuffer::push(const TraceEntry& entry) {
     m_buffer.push(entry);
 }
 
-TraceEntry& TraceBuffer::pushNew() {
-    TraceEntry& te = m_buffer.pushSlot();
-    te.memWrites.clear();
-    te.mnemonic.clear();
-    te.regs.clear();
-    te.instrLen = 0;
-    te.rawRegCount = 0;
-    te.cpuStateLen = 0;
-    return te;
-}
-
 void TraceBuffer::clear() {
     m_buffer.clear();
 }

@@ -1336,6 +1336,52 @@ TEST_CASE(mega65_separate_read_and_write_observers) {
     for (auto* m : d) delete m;
 }
 
+// A debugger with nothing to do on a read lets the CPU skip the call and use
+// its fast read path (ExecutionObserver::readsWanted); a read watch added
+// while it runs still stops it at the next read of that address: here the
+// fetch of the next opcode, through the fast-read table.
+TEST_CASE(mega65_debugger_reads_wanted_follows_read_watches) {
+    ensureMega65Registered();
+    auto* desc = MachineRegistry::instance().createMachine("mega65");
+    ASSERT(desc != nullptr);
+    if (!desc->warnings.empty()) {
+        printf("  (skipped: %s)\n", desc->warnings[0].c_str());
+        delete desc;
+        return;
+    }
+    if (desc->onReset) desc->onReset(*desc);
+    ICore* cpu = desc->cpus[0].cpu;
+    IBus* phys = desc->buses[0].bus;
+    auto* mmu = dynamic_cast<MapMmu*>(static_cast<MOS45GS02*>(cpu)->getMapMmu());
+    ASSERT(mmu != nullptr);
+    DebugContext dbg(cpu, phys);                    // as a front end attaches it
+    cpu->setObserver(&dbg);
+    phys->setObserver(&dbg);
+    mmu->setObserver(&dbg);
+    dbg.onMachineLoad(desc);
+    bool ready = false;
+    for (long s = 0; s < 20000000 && !ready; s++) {
+        desc->schedulerStep(*desc);
+        if (s % 100000 == 0) ready = desc->atReadyPrompt && desc->atReadyPrompt();
+    }
+    ASSERT(ready);
+    ASSERT(!dbg.readsWanted());
+    ASSERT(!dbg.isPaused());
+    const uint32_t pc = cpu->pc();
+    const int id = dbg.breakpoints().add(pc, BreakpointType::READ_WATCH);
+    desc->schedulerStep(*desc);                     // fetches the opcode at pc
+    ASSERT(dbg.readsWanted());
+    ASSERT(dbg.isPaused());
+    dbg.breakpoints().remove(id);
+    dbg.resume();
+    desc->schedulerStep(*desc);
+    ASSERT(!dbg.readsWanted());
+    cpu->setObserver(nullptr);
+    phys->setObserver(nullptr);
+    mmu->setObserver(nullptr);
+    delete desc;
+}
+
 // A debugger's view of each instruction (#490): decodeEntry reads the
 // instruction bytes from the fast-read table, not through a peek. Through a
 // HYPPO boot to READY, every decoded entry must be the same as with the

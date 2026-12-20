@@ -7,6 +7,14 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: faster with a debugger attached (#490)
+
+- With a debugger attached, as m65ide attaches one, the MEGA65 at the READY prompt at 40.5 MHz went from about 64% of real time to about 80% (without one, 111% to 119%). Nothing about emulated timing changes.
+- The debugger says when it has nothing to do on a read (`ExecutionObserver::readsWanted`: no read watchpoints, heatmap or forwarding observers), worked out before each instruction. The 45GS02 then keeps its fast read path, and MapMmu and the memory buses skip the call. A read watchpoint added while running stops at the next read, as before.
+- The debugger's view of each instruction classifies the opcode from a table built once; the trace buffer's new entry is inline.
+- An idle SID envelope's skip is one step: the rate LFSR's cycle has a fixed length, so it takes the span modulo that length (it looped once a period, with two divisions each time). Audio DMA keeps its busy flag up to date instead of looking at its four channels after every instruction, and the MEGA65 no longer ticks the audio mixer, whose tick does nothing.
+- The 45GS02's cycle count takes a short path for unprefixed instructions at 40.5 MHz.
+
 ### VIC-II: the invalid modes are black
 
 - ECM with BMM, MCM or both is an invalid mode. The C64, C128 and other VIC-II machines drew ECM+BMM as ECM text in colour, and ECM+MCM as multicolour text in colour. A real VIC-II draws the display window black in all three, while the graphics still decode: their foreground covers sprites behind the background and collides with sprites.

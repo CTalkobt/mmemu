@@ -40,13 +40,13 @@ uint8_t FlatMemoryBus::read8(uint32_t addr) {
         } else {
             val = m_data[addr];
         }
-        if (m_readObserver) m_readObserver->onMemoryRead(this, addr, val);
+        if (m_readObserver && m_readObserver->readsWanted()) m_readObserver->onMemoryRead(this, addr, val);
         return val;
     }
     if (m_ioRead) {
         uint8_t ioVal;
         if (m_ioRead(this, addr, &ioVal)) {
-            if (m_readObserver) m_readObserver->onMemoryRead(this, addr, ioVal);
+            if (m_readObserver && m_readObserver->readsWanted()) m_readObserver->onMemoryRead(this, addr, ioVal);
             return ioVal;
         }
     }
@@ -62,7 +62,7 @@ uint8_t FlatMemoryBus::read8Raw(uint32_t addr) {
     } else {
         val = m_data[addr];
     }
-    if (m_readObserver) m_readObserver->onMemoryRead(this, addr, val);
+    if (m_readObserver && m_readObserver->readsWanted()) m_readObserver->onMemoryRead(this, addr, val);
     return val;
 }
 

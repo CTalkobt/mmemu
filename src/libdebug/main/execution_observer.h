@@ -58,7 +58,22 @@ public:
     virtual void onMemoryRead(IBus* bus, uint32_t addr, uint8_t val) {
         (void)bus; (void)addr; (void)val;
     }
+
+    /**
+     * False while onMemoryRead() would do nothing, so a bus or CPU may skip
+     * the call and take its fast path. The observer keeps it current (the
+     * debugger before each instruction); true unless it says otherwise.
+     */
+    bool readsWanted() const { return m_readsWanted; }
+
+protected:
+    bool m_readsWanted = true;
 };
+
+/** `obs` if it wants reads, else null (ExecutionObserver::readsWanted). */
+inline ExecutionObserver* readingObserver(ExecutionObserver* obs) {
+    return obs && obs->readsWanted() ? obs : nullptr;
+}
 
 /**
  * A chain of execution observers.

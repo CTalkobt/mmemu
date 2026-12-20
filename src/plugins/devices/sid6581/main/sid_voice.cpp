@@ -328,9 +328,19 @@ struct LfsrTable {
 const LfsrTable& lfsrTable() { static const LfsrTable t; return t; }
 } // namespace
 
+// An idle envelope's rate LFSR goes round a fixed cycle: the reset (a clock
+// that reloads $7FFF and steps it), the steps to the rate, and the clock that
+// finds the rate and arms the next reset. From the arming, n clocks and n mod
+// that cycle's length leave it in the same state, so a skip costs at most two
+// trips round the loop below however long it is.
 void SidEnvelope::skip(uint64_t n) {
     const LfsrTable& t = lfsrTable();
     m_env3 = 0;
+    auto dist = [&t](uint16_t from, uint16_t to) -> uint32_t {   // steps from one state to another
+        const uint32_t a = t.pos[from], b = t.pos[to];
+        return b >= a ? b - a : b + 32767 - a;
+    };
+    bool folded = false;
     while (n > 0) {
         if (m_resetLfsr) {                       // clock(): the reset, then a step
             m_resetLfsr = false;
@@ -344,11 +354,23 @@ void SidEnvelope::skip(uint64_t n) {
             --n;
             continue;
         }
-        if (m_lfsr == m_rate) { m_resetLfsr = true; --n; continue; }
+        if (m_lfsr == m_rate) {
+            m_resetLfsr = true;
+            --n;
+            if (!folded) {
+                // the cycle: 1 (reset) + steps from $7FFF's successor to the
+                // rate + 1 (this clock); 1 when the rate is $7FFF itself
+                const uint32_t len = m_rate == 0x7FFF ? 1 : dist(0x3FFF, m_rate) + 2;
+                n %= len;
+                folded = true;
+            }
+            continue;
+        }
         // steps until the LFSR reaches the rate
-        const uint64_t d = ((uint64_t)t.pos[m_rate] + 32767 - t.pos[m_lfsr]) % 32767;
+        const uint64_t d = dist(m_lfsr, m_rate);
         const uint64_t k = n < d ? n : d;
-        m_lfsr = t.state[(t.pos[m_lfsr] + k) % 32767];
+        const uint32_t p = t.pos[m_lfsr] + (uint32_t)k;
+        m_lfsr = t.state[p >= 32767 ? p - 32767 : p];
         n -= k;
     }
 }
