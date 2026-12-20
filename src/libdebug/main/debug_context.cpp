@@ -46,13 +46,6 @@ void DebugContext::resume() {
     m_paused = false;
 }
 
-// Whether onMemoryRead has anything to do, worked out before each
-// instruction (its reads come after): what it looks at can change from
-// outside at any time, through breakpoints(), heatmap() or the global list
-void DebugContext::updateReadsWanted() {
-    m_readsWanted = !m_globalObs->empty() || m_heatmap.isEnabled() || m_breakpoints.hasReadWatches();
-}
-
 void DebugContext::onStepLite(ICore* cpu, uint32_t pc) {
     updateReadsWanted();
     m_resumeSkipAddr = ~0u;   // the skip covers the next instruction only
@@ -76,9 +69,11 @@ bool DebugContext::onStep(ICore* cpu, IBus* bus, const DisasmEntry& entry) {
     const uint64_t cycles = cpu->cycles();
     te.cycles = cycles;
     int n = entry.bytes < TraceEntry::MAX_INSTR_BYTES ? entry.bytes : TraceEntry::MAX_INSTR_BYTES;
-    if (entry.rawLen >= n) std::memcpy(te.instr, entry.raw, n > 0 ? n : 0);   // already read by the decoder
+    if (n < 0) n = 0;
+    static_assert(DisasmEntry::MAX_RAW == TraceEntry::MAX_INSTR_BYTES, "copied whole");
+    if (entry.rawLen >= n) std::memcpy(te.instr, entry.raw, TraceEntry::MAX_INSTR_BYTES);   // already read by the decoder (a fixed size: no branches)
     else for (int i = 0; i < n; ++i) te.instr[i] = bus->peek8(entry.addr + i);
-    te.instrLen = (uint8_t)(n > 0 ? n : 0);
+    te.instrLen = (uint8_t)n;
     // Registers: one saveState() snapshot when it fits (decoded on read),
     // otherwise the non-internal register values. Both depend only on the CPU,
     // so work out which to use once.
@@ -245,8 +240,7 @@ std::string DebugContext::formatState(ICore* cpu) {
     return ss.str();
 }
 
-void DebugContext::trackStack(ICore* cpu, const DisasmEntry& entry) {
-    if (entry.stackOp == StackOp::NONE && !entry.isCall && !entry.isReturn) return;
+void DebugContext::trackStackOp(ICore* cpu, const DisasmEntry& entry) {
     if (entry.isCall) {
         m_stackTrace.push(StackPushType::CALL, entry.addr, entry.targetAddr);
         return;

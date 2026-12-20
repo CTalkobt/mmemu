@@ -454,8 +454,10 @@ int MOS45GS02::step() {
     // Reset PC to startPc if observer fails
     if (m_observer) {
         if (m_observer->needsDisasm()) {
-            DisasmEntry entry; decodeEntry(m_bus, startPc, &entry);  // no text: the trace formats lazily
-            if (!m_observer->onStep(this, m_bus, entry)) {
+            // No text: the trace formats lazily. One entry, kept: its strings
+            // aren't built and freed on every instruction.
+            decodeEntry(m_bus, startPc, &m_stepEntry);
+            if (!m_observer->onStep(this, m_bus, m_stepEntry)) {
                 return 1;
             }
         } else {
@@ -2129,10 +2131,13 @@ static int prefixBytes45(IBus* bus, uint32_t addr) {
 // and length, worked out once: the decode runs on every instruction while a
 // debugger is attached
 namespace {
+// Where decodeEntry finds a branch/call/jump target, as disassembleOne() prints it
+enum class Target45 : uint8_t { None, Rel8, BbRel8, Rel16, Abs };
 struct OpInfo45 {
-    uint8_t len;
-    bool    isCall, isReturn, isBranch;
-    StackOp stackOp;
+    uint8_t  len;
+    bool     isCall, isReturn, isBranch;
+    StackOp  stackOp;
+    Target45 target;
 };
 struct OpTable45 {
     OpInfo45 op[256];
@@ -2145,6 +2150,12 @@ struct OpTable45 {
             op[i].isReturn = (o == 0x60 || o == 0x40 || o == 0x62);
             op[i].isBranch = ((o & 0x1F) == 0x10 || o == 0x80 || o == 0x83 || (o & 0x1F) == 0x13 || (o & 0x0F) == 0x0F);
             op[i].stackOp  = stackOp45(o);
+            if ((o & 0x0F) == 0x0F)                                    op[i].target = Target45::BbRel8;  // BBR/BBS zp,rel8
+            else if ((o & 0x1F) == 0x10 || o == 0x80)                  op[i].target = Target45::Rel8;    // 8-bit branches
+            else if ((o & 0x1F) == 0x13 || o == 0x83 || o == 0x63)     op[i].target = Target45::Rel16;   // 16-bit branches, BSR
+            else if (o == 0x20 || o == 0x22 || o == 0x23 || o == 0x4C || o == 0x6C)
+                                                                       op[i].target = Target45::Abs;     // JSR/JMP abs and indirect pointers
+            else                                                       op[i].target = Target45::None;
         }
     }
 };
@@ -2163,14 +2174,21 @@ int MOS45GS02::decodeEntry(IBus* bus, uint32_t addr, void* entryOut) {
     DisasmEntry* e = (DisasmEntry*)entryOut;
     // The CPU's own bus: plain RAM and ROM pages come from the fast-read table
     // (the MAP unit keeps it equal to its read path, #480), not through a
-    // full peek; the CPU port ($00/$01) and every other page peek as before
+    // full peek; the CPU port ($00/$01) and every other page peek as before.
+    // An instruction inside one such page is copied in one go (raw[] holds
+    // MAX_RAW bytes; those past its length are unused): the debugger decodes
+    // every instruction.
     const uint8_t* const* fast = (bus == m_bus) ? m_fastPages : nullptr;
+    const uint8_t* page = (fast && addr > 1 && addr < 0x10000) ? fast[addr >> 8] : nullptr;
+    const bool inPage = page && (addr & 0xFF) <= 0x100 - DisasmEntry::MAX_RAW;
     auto peek = [&](uint32_t a) -> uint8_t {
         if (fast && a > 1 && a < 0x10000)
             if (const uint8_t* p = fast[a >> 8]) return p[a & 0xFF];
         return bus->peek8(a);
     };
-    uint8_t op = peek(addr);
+    if (inPage) std::memcpy(e->raw, page + (addr & 0xFF), DisasmEntry::MAX_RAW);
+    else e->raw[0] = peek(addr);
+    const uint8_t op = e->raw[0];
     // Prefixed instructions ($42 $42 quad, $EA 32-bit indirect) are rare: take
     // the full path for them
     if ((op == 0x42 || op == 0xEA) && prefixBytes45(bus, addr) > 0) {
@@ -2189,23 +2207,20 @@ int MOS45GS02::decodeEntry(IBus* bus, uint32_t addr, void* entryOut) {
 
     // Read the instruction bytes once; the debugger's trace reuses them
     const uint8_t* b = e->raw;
-    e->raw[0] = op;
-    for (int i = 1; i < e->bytes && i < DisasmEntry::MAX_RAW; i++) e->raw[i] = peek(addr + i);
+    if (!inPage)
+        for (int i = 1; i < e->bytes && i < DisasmEntry::MAX_RAW; i++) e->raw[i] = peek(addr + i);
     e->rawLen = (uint8_t)(e->bytes < DisasmEntry::MAX_RAW ? e->bytes : DisasmEntry::MAX_RAW);
 
-    // Branch/call/jump target, as disassembleOne() prints it
-    auto word = [&](int i) { return (uint16_t)(b[i] | (b[i + 1] << 8)); };
-    if ((op & 0x0F) == 0x0F) {                                     // BBR/BBS zp,rel8
-        e->targetAddr = (uint16_t)(addr + 3 + (int8_t)b[2]);
-    } else if ((op & 0x1F) == 0x10 || op == 0x80) {                // 8-bit branches
-        e->targetAddr = (uint16_t)(addr + 2 + (int8_t)b[1]);
-    } else if ((op & 0x1F) == 0x13 || op == 0x83 || op == 0x63) {  // 16-bit branches, BSR
-        e->targetAddr = (uint16_t)(addr + 3 + (int16_t)word(1));
-    } else if (op == 0x20 || op == 0x22 || op == 0x23 || op == 0x4C || op == 0x6C) {
-        e->targetAddr = word(1);                                   // JSR/JMP abs and indirect pointers
-    } else {
-        e->targetAddr = 0;
-    }
+    // Every form worked out and one picked, without a branch on the opcode
+    const uint16_t word = (uint16_t)(b[1] | (b[2] << 8));
+    const uint32_t targets[5] = {
+        0,                                         // None
+        (uint16_t)(addr + 2 + (int8_t)b[1]),       // Rel8
+        (uint16_t)(addr + 3 + (int8_t)b[2]),       // BbRel8
+        (uint16_t)(addr + 3 + (int16_t)word),      // Rel16
+        word,                                      // Abs
+    };
+    e->targetAddr = targets[(int)info.target];
     return e->bytes;
 }
 

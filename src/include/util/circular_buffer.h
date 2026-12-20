@@ -30,7 +30,7 @@ public:
     T& pushSlot() {
         if (m_capacity == 0) throw std::out_of_range("CircularBuffer has no capacity");
         T& slot = m_buffer[m_head];
-        m_head = (m_head + 1) % m_capacity;
+        if (++m_head == m_capacity) m_head = 0;   // no division: the debugger pushes every instruction
         if (m_size < m_capacity) m_size++;
         return slot;
     }

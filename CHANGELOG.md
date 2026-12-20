@@ -7,6 +7,13 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### Debugger: less work per instruction (#490)
+
+- With a debugger attached, the MEGA65 at the READY prompt at 40.5 MHz takes about 5% fewer CPU cycles (`perf stat`: 17.9 G to 17.1 G for 3 s emulated; about 75% of real time to about 81%) and 5% fewer instructions. Without a debugger nothing changes.
+- The 45GS02's per-step decode copies an instruction that lies inside a fast-read page in one go, and picks its branch or call target without a branch on the opcode. `step()` reuses one `DisasmEntry` instead of building and freeing its three strings on every instruction.
+- `DebugContext::onStep` copies the decoded bytes into the trace at a fixed size, and its read-watch and stack-trace checks are inline (most instructions touch no stack). The trace ring moves on without a division, and a trace entry keeps what a step writes in its first cache lines.
+- The remaining cost (about 4 G cycles of the 17 G) is spread over the decode, the trace entry and the extra branches; there is no single hot spot left.
+
 ### MEGA65: faster with a debugger attached (#490)
 
 - With a debugger attached, as m65ide attaches one, the MEGA65 at the READY prompt at 40.5 MHz went from about 64% of real time to about 80% (without one, 111% to 119%). Nothing about emulated timing changes.

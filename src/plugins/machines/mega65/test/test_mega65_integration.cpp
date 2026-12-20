@@ -1618,6 +1618,50 @@ TEST_CASE(mega65_physical_address_follows_rom_banking) {
     delete desc;
 }
 
+// The debugger's per-step decode copies an instruction straight from the
+// CPU's fast-read page when it lies inside one (#490): it must agree with
+// the full disassembly there, at a page's last bytes and across into the next.
+TEST_CASE(mega65_decode_entry_through_fast_pages) {
+    ensureMega65Registered();
+    auto* desc = MachineRegistry::instance().createMachine("mega65");
+    ASSERT(desc != nullptr);
+    if (desc->onReset) desc->onReset(*desc);
+    auto* cpu = static_cast<MOS45GS02*>(desc->cpus[0].cpu);
+    auto* mmu = dynamic_cast<MapMmu*>(cpu->getMapMmu());
+    ASSERT(mmu != nullptr);
+    IBus* bus = cpu->getDataBus();
+    const uint8_t operands[][3] = { {0x00, 0x00, 0x00}, {0x7F, 0x12, 0x34}, {0x80, 0xFF, 0x80} };
+    const uint16_t starts[] = { 0x2040, 0x20F8, 0x20FB, 0x20FD, 0x20FE, 0x20FF };
+    long fastChecked = 0;
+    for (int op = 0; op < 256; op++) {
+        if (op == 0x42 || op == 0xEA) continue;   // prefixes: the full path
+        for (const auto& o : operands)
+            for (uint16_t a : starts) {
+                bus->write8(a, (uint8_t)op);
+                for (int i = 0; i < 3; i++) bus->write8((uint16_t)(a + 1 + i), o[i]);
+                (void)mmu->read8(a);                 // a read through the MAP unit fills the page's fast pointer
+                (void)mmu->read8((uint16_t)(a + 3));
+                if (mmu->fastPages()[a >> 8]) fastChecked++;
+                DisasmEntry full, lite;
+                cpu->disassembleEntry(bus, a, &full);
+                cpu->decodeEntry(bus, a, &lite);
+                if (lite.bytes != full.bytes || lite.targetAddr != full.targetAddr)
+                    printf("    $%04X op=$%02X '%s': bytes %d/%d target $%X/$%X\n", a, op, full.complete.c_str(),
+                           lite.bytes, full.bytes, lite.targetAddr, full.targetAddr);
+                ASSERT_EQ(lite.bytes, full.bytes);
+                ASSERT_EQ(lite.targetAddr, full.targetAddr);
+                ASSERT_EQ(lite.isCall, full.isCall);
+                ASSERT_EQ(lite.isReturn, full.isReturn);
+                ASSERT(lite.stackOp == full.stackOp);
+                ASSERT_EQ((int)lite.rawLen, full.bytes);
+                for (int i = 0; i < full.bytes; i++)
+                    ASSERT_EQ(lite.raw[i], bus->peek8((uint16_t)(a + i)));
+            }
+    }
+    ASSERT(fastChecked > 0);   // the fast path ran, not only the peeks
+    delete desc;
+}
+
 // Benchmark (#490), run only with MMSIM_BENCH set: the READY prompt at
 // 40.5 MHz, unpaced, with the screen watched (a frame drawn every 20 ms of
 // emulated time) as a front end does. Prints emulated time / wall time.

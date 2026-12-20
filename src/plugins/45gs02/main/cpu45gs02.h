@@ -1,6 +1,7 @@
 #pragma once
 
 #include "libcore/main/icore.h"
+#include "libtoolchain/main/idisasm.h"
 #include "imap_controller.h"
 #include "plugins/devices/map_mmu/main/map_mmu.h"
 #include <cstdint>
@@ -263,6 +264,7 @@ private:
     IBus*           m_bus;
     IMapController* m_mapMmu = nullptr;
     const uint8_t* const* m_fastPages = nullptr;
+    DisasmEntry m_stepEntry;   // step()'s decode for the observer, reused
     const bool* m_fastChip = nullptr;
     const uint32_t* m_fastPhys = nullptr;
     uint32_t m_chipAccesses = 0;    // this step's chip-RAM accesses (physical < $80000)
