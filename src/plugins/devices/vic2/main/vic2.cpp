@@ -570,6 +570,7 @@ void VIC2::nextLine() {
 
         if (m_rasterLine >= (uint16_t)m_linesPerFrame) {
             m_rasterLine = 0;
+            ++m_frames;
             m_frameStartPending = true;         // the counter reads 0 from cycle 1
         }
         if (m_rasterLine == 0x30) m_denOnLine30 = (m_regs[SCR1] & SCR1_DEN) != 0;

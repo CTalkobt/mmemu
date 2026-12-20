@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### GDB: the picture over GDB (#497)
+
+- `qMmemuVideo[:<frame>]` snapshots the machine's video output and replies with its size and frame number; `qXfer:mmemu-video:read::<offset>,<length>` sends the RGB bytes in qXfer chunks. A client that passes the frame it already has gets `"unchanged":true` and no new snapshot while no frame has finished. Advertised as `mmemu-video+`. For m65ide's GDB target, whose MEGA65 pane could only rebuild BASIC's text screen.
+- `IVideoOutput::videoFrameNumber()`: the frames a chip has finished (the VIC-II, VIC-III and VIC-IV count them; 0 for chips that don't).
+
 ### VIC-IV: inspection reports the palette banks it draws with (#494)
 
 - `IVideoInspect::paletteColor()` on the VIC-IV gave palette bank 0. At the BASIC 65 prompt that holds the C64 colours while the screen is drawn from the system palette, so debuggers (the graphics view, m65ide's Graphics tab and sprite editor) showed colours the machine doesn't. It now gives the bank `$D070` BTPALSEL draws text, bitmaps and the border with, colours 0-15 as the VHDL picks them (bank 3 without PALROM), locked or not (locked mode is drawn by the VIC-IV, #491).

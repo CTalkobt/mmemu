@@ -107,6 +107,11 @@ private:
     std::string handleQuerySymbols(const std::string& params);
     std::string handleQueryVariables(const std::string& params);
     std::string handleQueryFrameInfo();
+    /** qMmemuVideo[:<frame>]: snapshot the picture, reply with its header (#497). */
+    std::string handleQueryVideo(const std::string& since);
+    /** qXfer:mmemu-video:read::<offset>,<length>: the snapshot's bytes. */
+    std::string handleReadVideo(const std::string& range);
+    std::string m_videoSnap;          ///< the last qMmemuVideo picture, RGB bytes
 
     // Helpers
     static std::string toHexByte(uint8_t v);

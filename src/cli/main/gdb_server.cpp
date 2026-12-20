@@ -6,6 +6,8 @@
 #include "libcore/main/machine_speed.h"
 #include "libmem/main/ibus.h"
 #include "libdebug/main/debug_context.h"
+#include "libdevices/main/ivideo_output.h"
+#include "libdevices/main/io_registry.h"
 #include "libdebug/main/breakpoint_list.h"
 #include "libtoolchain/main/variable_symbol.h"
 
@@ -232,7 +234,7 @@ std::string GdbServer::handleQuery(const std::string& pkt) {
     if (pkt.find("qSupported") == 0) {
         // Advertise mmemu-specific extensions for metadata; a register description for CPUs other than the 6502's
         return std::string("PacketSize=" + hexNumber(MAX_PACKET) + ";swbreak+;hwbreak-;mmemu-symbols+;mmemu-variables+;mmemu-frame+;"
-                           "mmemu-physical+;QStartNoAckMode+") +
+                           "mmemu-physical+;mmemu-video+;QStartNoAckMode+") +
                (hasTargetXml() ? ";qXfer:features:read+" : "");
     }
     if (pkt.find("qXfer:features:read:target.xml:") == 0 && hasTargetXml()) {
@@ -272,6 +274,12 @@ std::string GdbServer::handleQuery(const std::string& pkt) {
     }
     if (pkt == "qMmemuFrame") {
         return handleQueryFrameInfo();
+    }
+    if (pkt == "qMmemuVideo" || pkt.rfind("qMmemuVideo:", 0) == 0) {
+        return handleQueryVideo(pkt.size() > 12 ? pkt.substr(12) : "");
+    }
+    if (pkt.rfind("qXfer:mmemu-video:read::", 0) == 0) {
+        return handleReadVideo(pkt.substr(24));
     }
     return ""; // Empty = unsupported
 }
@@ -723,4 +731,77 @@ std::string GdbServer::handleQueryFrameInfo() {
         encoded += hex;
     }
     return encoded;
+}
+
+// ---------------------------------------------------------------------------
+// The picture (#497)
+// ---------------------------------------------------------------------------
+
+// qMmemuVideo or qMmemuVideo:<frame>. Takes a snapshot of the machine's
+// video output, 3 bytes (R, G, B) a pixel, row by row, and replies with its
+// header as hex-encoded JSON:
+//   {"width":720,"height":576,"frame":1234,"format":"rgb24","size":1244160}
+// With <frame> (decimal) equal to the chip's current frame number, the
+// picture is the same: {"width":..,"height":..,"frame":1234,"unchanged":true}
+// and the snapshot stays as it was. frame 0: the chip doesn't count frames.
+// The bytes come from qXfer:mmemu-video:read::<offset>,<length>.
+std::string GdbServer::handleQueryVideo(const std::string& since) {
+    IVideoOutput* video = nullptr;
+    if (m_machine && m_machine->ioRegistry) {
+        std::vector<IOHandler*> handlers;
+        m_machine->ioRegistry->enumerate(handlers);
+        for (auto* h : handlers)
+            if ((video = dynamic_cast<IVideoOutput*>(h))) break;
+    }
+    if (!video) return "E01";
+    const IVideoOutput::VideoDimensions dim = video->getDimensions();
+    if (dim.width <= 0 || dim.height <= 0) return "E01";
+    const uint64_t frame = video->videoFrameNumber();
+    char head[160];
+    bool unchanged = false;
+    if (!since.empty() && frame != 0) {
+        char* end = nullptr;
+        const unsigned long long want = std::strtoull(since.c_str(), &end, 10);
+        unchanged = end && *end == '\0' && want == frame && !m_videoSnap.empty();
+    }
+    if (unchanged) {
+        snprintf(head, sizeof(head), "{\"width\":%d,\"height\":%d,\"frame\":%llu,\"unchanged\":true}",
+                 dim.width, dim.height, (unsigned long long)frame);
+    } else {
+        std::vector<uint32_t> argb((size_t)dim.width * dim.height);
+        video->renderFrame(argb.data());
+        m_videoSnap.resize(argb.size() * 3);
+        for (size_t i = 0; i < argb.size(); ++i) {
+            m_videoSnap[i * 3]     = (char)(argb[i] >> 16);
+            m_videoSnap[i * 3 + 1] = (char)(argb[i] >> 8);
+            m_videoSnap[i * 3 + 2] = (char)argb[i];
+        }
+        snprintf(head, sizeof(head),
+                 "{\"width\":%d,\"height\":%d,\"frame\":%llu,\"format\":\"rgb24\",\"size\":%zu}",
+                 dim.width, dim.height, (unsigned long long)frame, m_videoSnap.size());
+    }
+    std::string out;
+    for (const char* p = head; *p; ++p) out += toHexByte((uint8_t)*p);
+    return out;
+}
+
+// qXfer:mmemu-video:read::<offset>,<length> (hex): 'm' and up to <length>
+// bytes of the snapshot, 'l' with the last of them, binary with $ # } *
+// escaped as } and the byte xor $20, as qXfer replies are
+std::string GdbServer::handleReadVideo(const std::string& range) {
+    const size_t comma = range.find(',');
+    if (comma == std::string::npos) return "E01";
+    const size_t off = std::strtoul(range.substr(0, comma).c_str(), nullptr, 16);
+    size_t len = std::strtoul(range.substr(comma + 1).c_str(), nullptr, 16);
+    len = std::min(len, (size_t)MAX_PACKET / 2 - 1);      // every byte may double
+    if (off >= m_videoSnap.size()) return "l";
+    const size_t n = std::min(len, m_videoSnap.size() - off);
+    std::string out = off + n >= m_videoSnap.size() ? "l" : "m";
+    out.reserve(1 + n * 2);
+    for (size_t i = off; i < off + n; ++i) {
+        const char c = m_videoSnap[i];
+        if (c == '$' || c == '#' || c == '}' || c == '*') { out += '}'; out += (char)(c ^ 0x20); }
+        else out += c;
+    }
+    return out;
 }

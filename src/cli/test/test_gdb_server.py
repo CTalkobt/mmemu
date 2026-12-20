@@ -2,6 +2,7 @@
 """Integration tests for the GDB Remote Serial Protocol server."""
 
 import subprocess
+import json
 import socket
 import time
 import sys
@@ -34,22 +35,33 @@ class GdbRspClient:
             if c == b'$':
                 break
 
-        # Read until '#'
+        # Up to '#' and the 2-char checksum: peek ahead, then take exactly
+        # the packet (tests read what follows from the socket themselves)
         while True:
-            c = self.sock.recv(1)
-            if not c:
+            ahead = self.sock.recv(65536, socket.MSG_PEEK)
+            if not ahead:
                 raise ConnectionError("Connection closed")
-            if c == b'#':
+            end = ahead.find(b'#')
+            if end >= 0 and len(ahead) >= end + 3:
+                buf += self._take(end)
+                self._take(3)
                 break
-            buf += c
-
-        # Read 2-char checksum
-        self.sock.recv(2)
+            if end < 0:
+                buf += self._take(len(ahead))
 
         # Send ACK
         self.sock.sendall(b'+')
 
-        return buf.decode()
+        return buf.decode('latin-1')    # binary replies (qXfer) keep their bytes
+
+    def _take(self, n):
+        out = b''
+        while len(out) < n:
+            chunk = self.sock.recv(n - len(out))
+            if not chunk:
+                raise ConnectionError("Connection closed")
+            out += chunk
+        return out
 
     def command(self, data):
         """Send a command and return the response."""
@@ -412,6 +424,48 @@ def run_mega65_ide_tests(port):
         assert client.command('M80010000,2:a55a') == 'OK'
         assert client.command('m80010000,2') == 'a55a' and client.command('m10000,2') == client.command('m0,2')
         print("  ✓ Physical memory OK")
+
+        # qMmemuVideo (#497): the picture over GDB, skipped when unchanged
+        assert 'mmemu-video+' in features, features
+        def video(since=''):
+            return json.loads(bytes.fromhex(client.command('qMmemuVideo' + (':' + since if since else ''))).decode())
+        def pixels(size):
+            data, off = bytearray(), 0
+            while True:
+                reply = client.command(f'qXfer:mmemu-video:read::{off:x},8000')
+                assert reply[0] in 'ml', reply[:20]
+                raw = reply[1:].encode('latin-1')
+                i = 0
+                while i < len(raw):
+                    if raw[i] == 0x7d:
+                        data.append(raw[i + 1] ^ 0x20); i += 2
+                    else:
+                        data.append(raw[i]); i += 1
+                off = len(data)
+                if reply[0] == 'l':
+                    break
+            assert len(data) == size, (len(data), size)
+            return data
+        head = video()
+        assert head['format'] == 'rgb24' and head['size'] == head['width'] * head['height'] * 3, head
+        assert head['frame'] > 0, head
+        pixels(head['size'])
+        assert video(str(head['frame'])).get('unchanged') is True, "a stopped machine has no new frame"
+        # the border, top left: black, then white (240 a channel in the C65 palette)
+        for colour, ok in ((0, lambda p: p == b'\x00\x00\x00'),
+                           (1, lambda p: p[0] == p[1] == p[2] and p[0] >= 0xC0)):
+            assert client.command(f'Md020,1:{colour:02x}') == 'OK'
+            for _ in range(5):                        # a poke shows once the frame is redrawn
+                head = video()
+                if ok(bytes(pixels(head['size'])[:3])):
+                    break
+            assert ok(bytes(pixels(head['size'])[:3])), f"border {colour}"
+        client.send('c')
+        time.sleep(0.5)
+        client.sock.sendall(b'\x03')
+        client.recv()
+        assert video()['frame'] > head['frame'], "frames went by"
+        print("  ✓ qMmemuVideo OK")
 
         regs = client.command('g')
         assert client.command('P4=0320') == 'OK'         # the ROM's JMP $2011
