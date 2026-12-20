@@ -71,6 +71,7 @@ sequenceDiagram
 ## 5. Integration Details & Cross-Module Wiring
 
 1. **Standard Search Hierarchy**: The boot loader scans locations in the following sequence:
+   - `../lib/` beside the running binary (the plugins built with it)
    - `./lib/` (development working directory)
    - `~/.local/lib/mmsim/plugins/` (user installation)
    - `/usr/local/lib/mmsim/plugins/` (local admin)

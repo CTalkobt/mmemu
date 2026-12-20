@@ -286,10 +286,13 @@ Both scripts will automatically generate and install **man pages** (via `make ma
 The emulator uses a centralized discovery system to find its components at runtime. It searches the following locations in order:
 
 #### Plugins (`.so` modules)
-1. `./lib/` (Local development)
-2. `$HOME/.local/lib/mmsim/plugins/`
-3. `/usr/local/lib/mmsim/plugins/`
-4. `/usr/lib/mmsim/plugins/`
+1. `<binary's directory>/../lib/` (the plugins built with the binary, e.g. `bin/mmemu-cli` → `lib/`; only if it holds `mmemu-plugin-*.so`)
+2. `./lib/` (Local development)
+3. `$HOME/.local/lib/mmsim/plugins/`
+4. `/usr/local/lib/mmsim/plugins/`
+5. `/usr/lib/mmsim/plugins/`
+
+A plugin already loaded from an earlier directory is skipped in later ones.
 
 #### Data (ROMs, Machine JSONs)
 1. `./` (Local development)

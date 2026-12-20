@@ -126,7 +126,7 @@ The boot follows the hardware: reset traps to HYPPO at `$8100`; HYPPO mounts the
 
 - **`HICKUP.M65`** (above).
 - **An SD card image** with `MEGA65.ROM` on it: the `sdcard` paths in `machines/mega65.json`, e.g. xemu's `~/.local/share/xemu-lgb/mega65/mega65.img`. Without one, HYPPO stops at its ROM menu.
-- **The repository's `machines/` directory**: `machines/mega65.json` and the `roms/` paths are looked up relative to the current directory first, then `~/.local/share/mmsim/` and `/usr/local/share/mmsim/`. Run from elsewhere and an old copy there may be used; plugins likewise come from `./lib` first, then `~/.local/lib/mmsim/plugins`.
+- **The repository's `machines/` directory**: `machines/mega65.json` and the `roms/` paths are looked up relative to the current directory first, then `~/.local/share/mmsim/` and `/usr/local/share/mmsim/`. Run from elsewhere and an old copy there may be used; plugins come from the binary's own `../lib` first (whatever the current directory), then `./lib`, then `~/.local/lib/mmsim/plugins`.
 
 A host ROM file (`mega65rom` paths, e.g. `roms/mega65/MEGA65.ROM`) is optional: it is preloaded at `$20000` for the no-HYPPO fallback, and HYPPO replaces it with the SD card's copy. ROM banking (`$01`, `$D030`) and the C64-mode character ROM read the RAM at `$20000-$3FFFF`; the VIC-IV draws characters from the character WOM.
 
