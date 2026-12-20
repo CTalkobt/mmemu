@@ -23,6 +23,9 @@ Five video modes are selected by the ECM, BMM, and MCM control bits:
 | Standard Bitmap | 0 | 1 | 0 | 320×200 pixels, 2 colors per 8×8 cell |
 | Multicolor Bitmap | 0 | 1 | 1 | 160×200 pixels, 4 colors per 4×8 cell |
 | Extended Background Color | 1 | 0 | 0 | Text with 4 selectable background colors |
+| Invalid | 1 | 0/1 | 1/0/1 | ECM with BMM or MCM: black |
+
+ECM with BMM or MCM is invalid. The display window puts out black, but the graphics are still decoded: the pixels that would be foreground (hires 1s, multicolour `10`/`11`) cover a sprite behind the background and collide with sprites. ECM holds address lines 9 and 10 low in every mode, so an invalid bitmap mode reads cells 64-127, 128-191 and so on from cells 0-63.
 
 ### 2.2 Display Geometry
 
