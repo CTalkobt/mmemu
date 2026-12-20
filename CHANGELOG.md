@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: resolvePhysical caches its answer per page (#500)
+
+- `MapMmu::resolvePhysical` (the physical address an instruction fetch reads, used by physical breakpoints, the F018 DMA and m65ide's recorder on every instruction) went through the bank controller's ROM resolver and the MAP each time. ROM banks and MAP blocks are whole pages, so it now keeps one answer a page until `invalidateFastPages()`, which everything that changes the mapping already calls. Entries carry a generation, so one computed on another thread just before a change is never used after it. A lookup takes 3.5 ns instead of 11.6 ns; a test compares it with the uncached answer at every instruction through a HYPPO boot.
+
 ### VIC-IV: inspection reports the palette banks it draws with (#494)
 
 - `IVideoInspect::paletteColor()` on the VIC-IV gave palette bank 0. At the BASIC 65 prompt that holds the C64 colours while the screen is drawn from the system palette, so debuggers (the graphics view, m65ide's Graphics tab and sprite editor) showed colours the machine doesn't. It now gives the bank `$D070` BTPALSEL draws text, bitmaps and the border with, colours 0-15 as the VHDL picks them (bank 3 without PALROM), locked or not (locked mode is drawn by the VIC-IV, #491).

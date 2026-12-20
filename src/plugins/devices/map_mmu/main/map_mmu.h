@@ -1,4 +1,6 @@
 #pragma once
+
+#include <atomic>
 #include <algorithm>
 #include <iterator>
 
@@ -113,6 +115,9 @@ public:
      * $01 or $D030, else the address itself. For physical breakpoints (#443).
      */
     uint32_t resolvePhysical(uint32_t vaddr) const override;
+    /** resolvePhysical() without its page cache or the hypervisor overlay
+     *  (the reference the cache is tested against). */
+    uint32_t resolvePhysicalUncached(uint32_t vaddr) const;
 
     /**
      * Enable/disable detailed MAP translation logging for debugging.
@@ -152,6 +157,7 @@ public:
     void invalidateFastPages() override {
         std::fill(std::begin(m_fastPage), std::end(m_fastPage), nullptr);
         std::fill(std::begin(m_fastResolved), std::end(m_fastResolved), false);
+        m_physGen.fetch_add(1, std::memory_order_relaxed);
     }
     bool isLoggingTranslations() const { return m_logTranslations; }
     bool isLoggingMemAccess() const { return m_logMemAccess; }
@@ -173,6 +179,12 @@ private:
     uint32_t  m_hyperSize = 0;
     uint32_t  m_hyperPhys = 0;
     std::function<bool(uint32_t, uint32_t*)> m_romResolver;
+    /** resolvePhysical()'s per-page cache (#500): each entry the generation
+     *  it was computed in (high 32 bits) and the page's physical base.
+     *  invalidateFastPages() moves to a new generation, so an entry computed
+     *  before a change, on any thread, is never used after it. */
+    mutable std::atomic<uint64_t> m_physPage[256] = {};
+    std::atomic<uint32_t> m_physGen{1};
 
     // Debug logging control
     bool m_logTranslations = false;
