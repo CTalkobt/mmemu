@@ -8,10 +8,13 @@ This document provides a categorized index of all dynamically loadable plugins a
 
 At startup, all **mmsim** binaries scan for plugins in the following standard locations (in order):
 
-1. **Local Development**: `./lib/` (relative to current working directory).
-2. **User Local**: `~/.local/lib/mmsim/plugins/`
-3. **System Local**: `/usr/local/lib/mmsim/plugins/`
-4. **System Standard**: `/usr/lib/mmsim/plugins/`
+1. **Built with the binary**: `../lib/` beside the running binary (`bin/mmemu-cli` → `lib/`), whatever the working directory, if it holds `mmemu-plugin-*.so` files.
+2. **Local Development**: `./lib/` (relative to current working directory).
+3. **User Local**: `~/.local/lib/mmsim/plugins/`
+4. **System Local**: `/usr/local/lib/mmsim/plugins/`
+5. **System Standard**: `/usr/lib/mmsim/plugins/`
+
+A plugin whose file name was already loaded from an earlier directory is skipped, so an old installed copy never replaces the one built with the binary.
 
 Plugins are shared library files (usually with a `.so` extension on Linux) that follow the naming convention `mmemu-plugin-*.so`.
 

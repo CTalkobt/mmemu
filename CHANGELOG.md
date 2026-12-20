@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### Plugins: the binary's own lib directory comes first
+
+- Plugins were looked up in `./lib` first, relative to the working directory, so `bin/mmemu-cli` started from another directory loaded the older copies in `~/.local/lib/mmsim/plugins` instead of its own (one of them crashed the CLI with "malloc(): invalid size"). The CLI, GUI and MCP server now search `../lib` beside the running binary first, when it holds mmsim plugins, then `./lib` and the installed directories as before.
+
 ### MEGA65: the VIC-IV draws its live frames on a render thread
 
 - While something shows the screen the VIC-IV draws each raster line as it starts. The emulation thread still reads everything the line needs from memory then (the raster buffer's fetch and paint, the sprites' rows, the registers and the palette), so the frames are the same; a second VIC-IV on a thread of its own turns that into pixels: the background, the text read out of the raster buffer, alpha, sprites and pixel sources. A frame is shown once the thread has drawn all its lines. The VIC-II personality and bitplanes are still drawn on the emulation thread. `MMSIM_VIC4_RENDER_THREAD=0` turns the thread off.

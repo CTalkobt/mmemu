@@ -5,6 +5,8 @@
 #include "libmem/main/memory_bus.h"
 #include "libdevices/main/io_registry.h"
 #include "libcore/main/machines/machine_registry.h"
+#include "util/path_util.h"
+#include <filesystem>
 
 TEST_CASE(smoke_test) {
     ASSERT(1 == 1);
@@ -123,4 +125,32 @@ TEST_CASE(machine_registry_vendor) {
     std::vector<std::string> ids;
     reg.enumerate(ids);
     EXPECT_TRUE(std::find(ids.begin(), ids.end(), "test-vendor-b") == ids.end());
+}
+
+// The binary's own ../lib comes first, so a binary run from another directory
+// doesn't load stale installed plugins; ./lib isn't listed twice.
+TEST_CASE(plugin_search_starts_with_the_binarys_lib) {
+    namespace fs = std::filesystem;
+    const std::string exeDir = PathUtil::executableDir();
+    ASSERT(!exeDir.empty());
+    // Ask from another directory: there ./lib is not the binary's lib
+    struct CwdGuard {
+        fs::path saved = fs::current_path();
+        ~CwdGuard() { std::error_code e; fs::current_path(saved, e); }
+    } guard;
+    std::error_code ec;
+    fs::current_path(fs::temp_directory_path(), ec);
+    ASSERT(!ec);
+    auto paths = PathUtil::getPluginSearchPaths();
+    ASSERT(paths.size() >= 2);
+    ASSERT(fs::equivalent(paths[0], fs::path(exeDir) / ".." / "lib", ec));
+    ASSERT(fs::exists(fs::path(paths[0]) / "mmemu-plugin-6502.so"));
+    int libs = 0;
+    for (const auto& p : paths) if (fs::equivalent(p, paths[0], ec)) ++libs;
+    ASSERT(libs == 1);
+    const char* home = std::getenv("HOME");
+    if (home) {
+        auto it = std::find(paths.begin(), paths.end(), std::string(home) + "/.local/lib/mmsim/plugins");
+        ASSERT(it != paths.end() && it != paths.begin());
+    }
 }
