@@ -46,7 +46,15 @@ void DebugContext::resume() {
     m_paused = false;
 }
 
+// Whether onMemoryRead has anything to do, worked out before each
+// instruction (its reads come after): what it looks at can change from
+// outside at any time, through breakpoints(), heatmap() or the global list
+void DebugContext::updateReadsWanted() {
+    m_readsWanted = !m_globalObs->empty() || m_heatmap.isEnabled() || m_breakpoints.hasReadWatches();
+}
+
 void DebugContext::onStepLite(ICore* cpu, uint32_t pc) {
+    updateReadsWanted();
     m_resumeSkipAddr = ~0u;   // the skip covers the next instruction only
     TraceEntry& te = m_trace.pushNew();
     te.addr = pc;
@@ -54,6 +62,7 @@ void DebugContext::onStepLite(ICore* cpu, uint32_t pc) {
 }
 
 bool DebugContext::onStep(ICore* cpu, IBus* bus, const DisasmEntry& entry) {
+    updateReadsWanted();
     bool cont = true;
     for (auto* obs : *m_globalObs) {
         if (!obs->onStep(cpu, bus, entry)) cont = false;

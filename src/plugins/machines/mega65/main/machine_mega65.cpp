@@ -543,7 +543,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     io->setClaimRanges(ioStub,       R{{0xD600, 0xD6FF}, {0xD800, 0xDFFF}});
     io->setClaimRanges(kbd,          R{});
     // Handlers with nothing to do on a tick: not called every instruction
-    for (IOHandler* h : std::initializer_list<IOHandler*>{ vdc, opl, bankCtrl, keyReg, serial, exitTrap, sdcard })
+    for (IOHandler* h : std::initializer_list<IOHandler*>{ vdc, opl, bankCtrl, keyReg, serial, exitTrap, sdcard, mixer })
         io->setUnticked(h);
     dma->setIoRegistry(io);  // DMA needs I/O dispatch for bank byte bit 7
     desc->ioRegistry = io;

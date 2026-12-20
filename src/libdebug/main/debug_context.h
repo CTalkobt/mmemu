@@ -106,6 +106,7 @@ private:
     __attribute__((noinline)) void checkReadWatch(uint32_t addr);
     __attribute__((noinline)) void checkWriteWatch(uint32_t addr);
     __attribute__((noinline)) void traceRegsFor(ICore* cpu);
+    void updateReadsWanted();
     __attribute__((noinline)) void execHit(const Breakpoint& bp, uint32_t addr);
     __attribute__((noinline)) void brkHit(uint32_t addr);
     __attribute__((noinline)) void lookUpCallLogs();

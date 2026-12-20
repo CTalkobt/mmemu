@@ -51,7 +51,18 @@ public:
      * text, registers and raw captures cleared (keeping their allocations).
      * The caller sets addr/cycles and either the text fields or the raw ones.
      */
-    TraceEntry& pushNew();
+    /** A new entry with nothing in it (inline: the debugger calls it every
+     *  instruction; an entry's formatted text and writes are usually empty). */
+    TraceEntry& pushNew() {
+        TraceEntry& te = m_buffer.pushSlot();
+        if (!te.memWrites.empty()) te.memWrites.clear();
+        if (!te.mnemonic.empty()) te.mnemonic.clear();
+        if (!te.regs.empty()) te.regs.clear();
+        te.instrLen = 0;
+        te.rawRegCount = 0;
+        te.cpuStateLen = 0;
+        return te;
+    }
     void clear();
 
     size_t size() const { return m_buffer.size(); }
