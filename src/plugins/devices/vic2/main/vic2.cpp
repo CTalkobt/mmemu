@@ -543,7 +543,7 @@ bool VIC2::gfxFetch(int line, int col, uint8_t& g, bool& mc) const {
     const uint8_t code = dmaPeek(screenBase() + cell);
     const uint8_t colour = m_colorRam ? (m_colorRam[cell & 0x3FF] & 0x0F) : 0x0F;
     if (bmm) {
-        g = dmaPeek(cbBase + cell * 8 + rl);
+        g = dmaPeek((cbBase + cell * 8 + rl) & (ecm ? ~0x600u : ~0u));   // ECM holds A9/A10 low
         mc = mcm;
     } else {
         const uint8_t ch = ecm ? (code & 0x3F) : code;
@@ -674,6 +674,12 @@ void VIC2::renderBackground(uint32_t* buf) {
     bool bmm = (m_regs[SCR1] & SCR1_BMM) != 0;
     bool ecm = (m_regs[SCR1] & SCR1_ECM) != 0;
     bool mcm = (m_regs[SCR2] & SCR2_MCM) != 0;
+    // ECM with BMM or MCM is an invalid mode: the sequencer still decodes
+    // the graphics (foreground for sprite priority and collisions) but puts
+    // out black (VIC-II article 3.7.3, VICE)
+    const bool invalid = ecm && (bmm || mcm);
+    const uint32_t black = palette(0);
+    auto out = [&](uint32_t c) { return invalid ? black : c; };
 
     uint32_t scrBase  = screenBase();
     uint32_t cbBase   = charBitmapBase();
@@ -701,7 +707,7 @@ void VIC2::renderBackground(uint32_t* buf) {
     displayWindow(wx0, wx1, wy0, wy1);
     const PixelFetch bgSrc = srcColour(PixelFetch::BACKGROUND, m_regs[BGCOL0] & 0x0F);
     for (int y = std::max(wy0, m_clipY0); y < std::min(wy1, m_clipY1); ++y)
-        for (int x = wx0; x < wx1; ++x) { buf[y * FRAME_W + x] = bg0; noteSrc(x, y, bgSrc); }
+        for (int x = wx0; x < wx1; ++x) { buf[y * FRAME_W + x] = out(bg0); noteSrc(x, y, bgSrc); }
     const int xScroll = m_regs[SCR2] & 0x07;
     const int yScroll = (m_regs[SCR1] & SCR1_YSCROLL) - 3;
     auto inWindow = [&](int x, int y) { return x >= wx0 && x < wx1 && y >= wy0 && y < wy1 && !clipRow(y); };
@@ -724,15 +730,17 @@ void VIC2::renderBackground(uint32_t* buf) {
                 if (!m_src) return;
                 PixelFetch f = cell;
                 f.mode = mode; f.dataAddr = addr; f.charRow = (uint8_t)r;
-                f.bit = (uint8_t)bit; f.bits = (uint8_t)bits; f.color = colour;
+                f.bit = (uint8_t)bit; f.bits = (uint8_t)bits; f.color = invalid ? 0 : colour;
                 noteSrc(fx, fy, f);
             };
 
-            if (bmm && !ecm) {
+            if (bmm) {
                 // -------------------------------------------------------
                 // Bitmap modes (Standard or Multicolor)
                 // -------------------------------------------------------
-                uint32_t bitmapOffset = cbBase + cellIdx * 8;
+                // ECM holds address lines 9 and 10 low (as it does the
+                // character code's bits 6 and 7)
+                uint32_t bitmapOffset = (cbBase + cellIdx * 8) & (ecm ? ~0x600u : ~0u);
                 uint8_t  colorByte    = code; // screen RAM holds colors in bitmap mode
 
                 if (!mcm) {
@@ -749,7 +757,7 @@ void VIC2::renderBackground(uint32_t* buf) {
                             int fx = px + (7 - b);
                             if (!inWindow(fx, fy)) continue;
                             bool on = (bits >> b) & 1;
-                            buf[fy * FRAME_W + fx] = on ? fgCol : bgCol;
+                            buf[fy * FRAME_W + fx] = out(on ? fgCol : bgCol);
                             fg[fy * FRAME_W + fx] = on;
                             if (m_src) { cell.kind = PixelFetch::BITMAP; note(fx, fy, PixelFetch::HIRES, videoAddr(bitmapOffset + r), r, b, 1, on ? fgIdx : bgIdx); }
                         }
@@ -772,7 +780,7 @@ void VIC2::renderBackground(uint32_t* buf) {
                             uint32_t c = mc[sel];
                             for (int fx = px + pair * 2; fx < px + pair * 2 + 2; ++fx) {
                                 if (!inWindow(fx, fy)) continue;
-                                buf[fy * FRAME_W + fx] = c;
+                                buf[fy * FRAME_W + fx] = out(c);
                                 fg[fy * FRAME_W + fx] = (sel >= 2);
                                 if (m_src) {
                                     const uint8_t idx[4] = {c00, c01, c10, c11};
@@ -835,7 +843,7 @@ void VIC2::renderBackground(uint32_t* buf) {
                             uint8_t sel = (bits >> (6 - pair * 2)) & 0x03;
                             for (int fx = px + pair * 2; fx < px + pair * 2 + 2; ++fx) {
                                 if (!inWindow(fx, fy)) continue;
-                                buf[fy * FRAME_W + fx] = mc[sel];
+                                buf[fy * FRAME_W + fx] = out(mc[sel]);
                                 fg[fy * FRAME_W + fx] = (sel >= 2);
                                 if (m_src) {
                                     const uint8_t idx[4] = {bgIdx, (uint8_t)(m_regs[BGCOL1] & 0x0F),
@@ -851,7 +859,7 @@ void VIC2::renderBackground(uint32_t* buf) {
                             int fx = px + (7 - b);
                             if (!inWindow(fx, fy)) continue;
                             bool on = (bits >> b) & 1;
-                            buf[fy * FRAME_W + fx] = on ? fgCol : bgPx;
+                            buf[fy * FRAME_W + fx] = out(on ? fgCol : bgPx);
                             fg[fy * FRAME_W + fx] = on;
                             if (m_src) note(fx, fy, textMode, videoAddr(glyphOffset + r), r, b, 1, on ? colorNibble : bgIdx);
                         }

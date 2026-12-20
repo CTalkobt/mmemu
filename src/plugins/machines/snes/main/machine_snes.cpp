@@ -884,7 +884,7 @@ public:
         advance(sp - 4);
         const uint8_t v = busRead(addr, false);
         advance(4);
-        if (m_observer) m_observer->onMemoryRead(this, addr, v);
+        if (m_readObserver) m_readObserver->onMemoryRead(this, addr, v);
         return v;
     }
     void write8(uint32_t addr, uint8_t v) override {

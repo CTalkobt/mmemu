@@ -1289,6 +1289,53 @@ TEST_CASE(mega65_fast_reads_tell_observers_as_slow_reads) {
     for (auto* m : d) delete m;
 }
 
+// Separate read and write observers (#501): a machine whose buses report
+// reads to one observer and writes to another hears the same reads as one
+// with a single observer, and the writes-only observer no reads at all
+// (the CPU's fast reads included). Passes trivially without HICKUP.M65.
+namespace {
+struct WriteLog : ExecutionObserver {
+    uint64_t reads = 0, writes = 0;
+    void onMemoryRead(IBus*, uint32_t, uint8_t) override { ++reads; }
+    void onMemoryWrite(IBus*, uint32_t, uint8_t, uint8_t) override { ++writes; }
+};
+struct BothLog : ReadLog {
+    uint64_t writes = 0;
+    void onMemoryWrite(IBus*, uint32_t, uint8_t, uint8_t) override { ++writes; }
+};
+}
+
+TEST_CASE(mega65_separate_read_and_write_observers) {
+    ensureMega65Registered();
+    MachineDescriptor* d[2] = {MachineRegistry::instance().createMachine("mega65"),
+                               MachineRegistry::instance().createMachine("mega65")};
+    ASSERT(d[0] && d[1]);
+    if (!d[0]->warnings.empty()) {
+        printf("  (skipped: %s)\n", d[0]->warnings[0].c_str());
+        delete d[0]; delete d[1];
+        return;
+    }
+    BothLog both, reads;          // machine 0: one observer; machine 1: reads here...
+    WriteLog writes;              // ...writes here
+    for (int i = 0; i < 2; i++) {
+        if (d[i]->onReset) d[i]->onReset(*d[i]);
+        auto* mmu = dynamic_cast<MapMmu*>(static_cast<MOS45GS02*>(d[i]->cpus[0].cpu)->getMapMmu());
+        ASSERT(mmu != nullptr);
+        IBus* phys = d[i]->buses[0].bus;
+        if (i == 0) { both.phys = phys; phys->setObserver(&both); mmu->setObserver(&both); }
+        else { reads.phys = phys; phys->setObservers(&reads, &writes); mmu->setObservers(&reads, &writes); }
+    }
+    for (long s = 0; s < 3000000; s++) for (auto* m : d) m->schedulerStep(*m);
+    printf("  %llu reads, %llu writes\n", (unsigned long long)both.reads, (unsigned long long)both.writes);
+    ASSERT(both.reads > 10000 && both.writes > 1000);
+    ASSERT_EQ(reads.reads, both.reads);
+    ASSERT(reads.hash == both.hash);
+    ASSERT_EQ(reads.writes, (uint64_t)0);
+    ASSERT_EQ(writes.writes, both.writes);
+    ASSERT_EQ(writes.reads, (uint64_t)0);
+    for (auto* m : d) delete m;
+}
+
 // A debugger's view of each instruction (#490): decodeEntry reads the
 // instruction bytes from the fast-read table, not through a peek. Through a
 // HYPPO boot to READY, every decoded entry must be the same as with the
@@ -1403,6 +1450,57 @@ TEST_CASE(mega65_fast_reads_match_through_a_boot) {
     }
     ASSERT(checks > 0);
     ASSERT(cached > 0);
+    ASSERT_EQ(mismatches, 0L);
+    delete desc;
+}
+
+// resolvePhysical()'s page cache (#500) against the uncached answer, at every
+// instruction's PC and every 2500 instructions for all 256 pages, through a
+// HYPPO boot and then at 40.5 MHz at READY. Passes trivially without HICKUP.M65.
+TEST_CASE(mega65_resolve_physical_cache_matches_through_a_boot) {
+    ensureMega65Registered();
+    auto* desc = MachineRegistry::instance().createMachine("mega65");
+    ASSERT(desc != nullptr);
+    if (!desc->warnings.empty()) {
+        printf("  (skipped: %s)\n", desc->warnings[0].c_str());
+        delete desc;
+        return;
+    }
+    if (desc->onReset) desc->onReset(*desc);
+    auto* cpu = static_cast<MOS45GS02*>(desc->cpus[0].cpu);
+    auto* mmu = dynamic_cast<MapMmu*>(cpu->getMapMmu());
+    ASSERT(mmu != nullptr);
+    auto* phys = desc->buses[0].bus;
+    long checks = 0, mismatches = 0;
+    auto checkAt = [&](uint16_t a) {
+        if (cpu->isHypervisor() && a >= 0x8000 && a < 0xC000) return;   // the overlay isn't cached
+        ++checks;
+        const uint32_t c = mmu->resolvePhysical(a), u = mmu->resolvePhysicalUncached(a);
+        if (c != u && mismatches++ < 5)
+            printf("  mismatch at $%04X: cached $%07X, uncached $%07X (pc $%04X)\n", a, c, u, cpu->pc());
+    };
+    const uint8_t ready[] = { 0x12, 0x05, 0x01, 0x04, 0x19, 0x2E };
+    bool found = false;
+    auto step = [&](long s) {
+        desc->schedulerStep(*desc);
+        checkAt((uint16_t)cpu->pc());
+        if (s % 2500 == 0) for (int page = 0; page < 256; page++) checkAt((uint16_t)((page << 8) | 0x37));
+    };
+    for (long s = 0; s < 10000000 && !found; s++) {
+        step(s);
+        if (s % 100000 == 0)
+            for (uint32_t a = 0x0800; a < 0x1000 && !found; a++) {
+                bool m = true;
+                for (int k = 0; k < 6 && m; k++) m = phys->peek8(a + k) == ready[k];
+                found = m;
+            }
+    }
+    ASSERT(found);
+    desc->setWarp(false);
+    desc->setCpuSpeedMHz(40.5);
+    for (long s = 0; s < 1000000; s++) step(s);
+    printf("  %ld lookups\n", checks);
+    ASSERT(checks > 1000000);
     ASSERT_EQ(mismatches, 0L);
     delete desc;
 }

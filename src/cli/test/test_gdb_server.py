@@ -408,6 +408,31 @@ def run_mega65_ide_tests(port):
         assert client.command('G' + regs) == 'OK' and client.command('g') == regs
         print("  ✓ Z, B and SPH OK")
 
+        # qMmemuFrame: SP is the core's (16 bits, SPH included), not Z (#498)
+        frame = json.loads(bytes.fromhex(client.command('qMmemuFrame')).decode())
+        sp = int(client.command('p8') + client.command('p3'), 16)
+        assert int(frame['sp'], 16) == sp and len(frame['sp']) == 6, (frame, hex(sp))
+        assert frame['frameSize'] == 0xFF - (sp & 0xFF), frame
+        assert int(frame['pc'], 16) == int(client.command('p4')[2:] + client.command('p4')[:2], 16), frame
+        print("  ✓ qMmemuFrame OK")
+
+        # qMmemuSymbols: labels JSON-escaped, the pattern honoured (#499)
+        for line in ('sym add we"ird\\lab $2000', 'sym add loop_top $2010', 'sym add LOOP_END $2020'):
+            proc.stdin.write(line + '\n')
+        proc.stdin.flush()
+        def symbols(pattern):
+            return json.loads(bytes.fromhex(client.command('qMmemuSymbols:' + pattern)).decode())['symbols']
+        for _ in range(50):
+            if len(symbols('')) >= 3:
+                break
+            time.sleep(0.1)
+        names = {s['name']: s['addr'] for s in symbols('')}
+        assert names.get('we"ird\\lab') == '0x2000', names
+        assert sorted(s['name'] for s in symbols('loop')) == ['LOOP_END', 'loop_top'], symbols('loop')
+        assert [s['name'] for s in symbols('*_top')] == ['loop_top'], symbols('*_top')
+        assert symbols('nothing') == []
+        print("  ✓ qMmemuSymbols OK")
+
         # Boot to BASIC 65, which maps its ROM at $2000-$3FFF
         for _ in range(15):
             client.send('c')
