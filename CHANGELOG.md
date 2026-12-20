@@ -7,6 +7,13 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: locked (C64) mode is drawn by the VIC-IV (#491)
+
+- viciv.vhdl draws with the same pipeline in every I/O mode: the knock at `$D02F` only chooses which registers a program sees. Locked mode was drawn by the VIC-II renderer, doubled; it now goes through the VIC-IV renderer like the other modes: the raster buffer, the VIC-IV's sprites, its pixel sources and the render thread, from the pointers and geometry the hot registers derive from `$D011`/`$D016`/`$D018` and `$DD00`.
+- For the VIC-II's modes (text, multicolour, ECM, both bitmaps, scrolling, 38 columns, 24 rows, blanking, sprites, another `$DD00` bank) the picture is the VIC-II renderer's, pixel for pixel; a test compares them.
+- Where they differ the VHDL wins: colours come from the VIC-IV palette (0-15 from bank 3 without PALROM; the ROM's GO64 writes the C64 colours there, an older ROM leaves the C65's), glyphs from CHARPTR's full address (a pointer left above 64 KB reads RAM there, not the character ROM), and an illegal mode (ECM with multicolour or bitmap) paints palette entry 0, not the screen colour.
+- CHARY16 (`$D07A` bit 4, cc45 #902) is modelled: in V200 the repeated physical line of a character line reads the character ROM's second 2 KB (the first line its first 2 KB), and in 16-bit text shows the glyph after a full-colour one, as viciv.vhdl's `charaddress` and FetchCharHighByte do.
+
 ### Debugger: a debugger attached costs less on every instruction (#490)
 
 - With a debugger attached (the IDE always has one) every instruction is decoded for it and every memory access reported to it. On the MEGA65 at its READY prompt at 40.5 MHz this took real time from 99% to 39% on the test host; it now takes it to about 64% (3 emulated seconds: 29.1 to 17.9 billion host cycles, 96.9 to 63.9 billion instructions). Without a debugger nothing changes.
@@ -20,7 +27,7 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ### MEGA65: the VIC-IV draws its live frames on a render thread
 
-- While something shows the screen the VIC-IV draws each raster line as it starts. The emulation thread still reads everything the line needs from memory then (the raster buffer's fetch and paint, the sprites' rows, the registers and the palette), so the frames are the same; a second VIC-IV on a thread of its own turns that into pixels: the background, the text read out of the raster buffer, alpha, sprites and pixel sources. A frame is shown once the thread has drawn all its lines. The VIC-II personality and bitplanes are still drawn on the emulation thread. `MMSIM_VIC4_RENDER_THREAD=0` turns the thread off.
+- While something shows the screen the VIC-IV draws each raster line as it starts. The emulation thread still reads everything the line needs from memory then (the raster buffer's fetch and paint, the sprites' rows, the registers and the palette), so the frames are the same; a second VIC-IV on a thread of its own turns that into pixels: the background, the text read out of the raster buffer, alpha, sprites and pixel sources. A frame is shown once the thread has drawn all its lines. Bitplanes are still drawn on the emulation thread (and, until #491, the VIC-II personality). `MMSIM_VIC4_RENDER_THREAD=0` turns the thread off.
 - `renderTextModes` is split into the fetch (`fetchTextLine`) and the display (`textFill`, `composeTextLine`); sprites take their rows from the job (`fetchSprites`). The VIC-III counts palette changes, so a job carries the palette as its line saw it.
 - A test draws four frames of text and sprites with palette, memory and register changes during them, threaded and not: every pixel and pixel source is the same. The VIC-IV and MEGA65 tests run clean under ThreadSanitizer.
 - In the m65ide benchmark max speed goes from 330% to 380% (raster-asm) and 512% to 628% (hello-c), with pixel sources 222% to 297% and 314% to 438%; real time, held by the CPU, is unchanged.
