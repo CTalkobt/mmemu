@@ -159,6 +159,18 @@ uint32_t MapMmu::resolvePhysical(uint32_t vaddr) const {
     if (m_hyperRam && vaddr >= m_hyperBase && vaddr < m_hyperBase + m_hyperSize &&
         m_hyperActive && m_hyperActive())
         return m_hyperPhys + (vaddr - m_hyperBase);
+    // ROM banks and MAP blocks are whole pages: one answer a page, kept until
+    // invalidateFastPages() (#500)
+    const uint32_t gen = m_physGen.load(std::memory_order_relaxed);
+    std::atomic<uint64_t>& slot = m_physPage[vaddr >> 8];
+    const uint64_t e = slot.load(std::memory_order_relaxed);
+    if ((uint32_t)(e >> 32) == gen) return (uint32_t)e + (vaddr & 0xFF);
+    const uint32_t base = resolvePhysicalUncached(vaddr & 0xFF00);
+    slot.store(((uint64_t)gen << 32) | base, std::memory_order_relaxed);
+    return base + (vaddr & 0xFF);
+}
+
+uint32_t MapMmu::resolvePhysicalUncached(uint32_t vaddr) const {
     uint32_t phys = 0;
     if (m_romResolver && m_romResolver(vaddr, &phys)) return phys;
     return IMapController::resolvePhysical(vaddr);

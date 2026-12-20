@@ -1407,6 +1407,57 @@ TEST_CASE(mega65_fast_reads_match_through_a_boot) {
     delete desc;
 }
 
+// resolvePhysical()'s page cache (#500) against the uncached answer, at every
+// instruction's PC and every 2500 instructions for all 256 pages, through a
+// HYPPO boot and then at 40.5 MHz at READY. Passes trivially without HICKUP.M65.
+TEST_CASE(mega65_resolve_physical_cache_matches_through_a_boot) {
+    ensureMega65Registered();
+    auto* desc = MachineRegistry::instance().createMachine("mega65");
+    ASSERT(desc != nullptr);
+    if (!desc->warnings.empty()) {
+        printf("  (skipped: %s)\n", desc->warnings[0].c_str());
+        delete desc;
+        return;
+    }
+    if (desc->onReset) desc->onReset(*desc);
+    auto* cpu = static_cast<MOS45GS02*>(desc->cpus[0].cpu);
+    auto* mmu = dynamic_cast<MapMmu*>(cpu->getMapMmu());
+    ASSERT(mmu != nullptr);
+    auto* phys = desc->buses[0].bus;
+    long checks = 0, mismatches = 0;
+    auto checkAt = [&](uint16_t a) {
+        if (cpu->isHypervisor() && a >= 0x8000 && a < 0xC000) return;   // the overlay isn't cached
+        ++checks;
+        const uint32_t c = mmu->resolvePhysical(a), u = mmu->resolvePhysicalUncached(a);
+        if (c != u && mismatches++ < 5)
+            printf("  mismatch at $%04X: cached $%07X, uncached $%07X (pc $%04X)\n", a, c, u, cpu->pc());
+    };
+    const uint8_t ready[] = { 0x12, 0x05, 0x01, 0x04, 0x19, 0x2E };
+    bool found = false;
+    auto step = [&](long s) {
+        desc->schedulerStep(*desc);
+        checkAt((uint16_t)cpu->pc());
+        if (s % 2500 == 0) for (int page = 0; page < 256; page++) checkAt((uint16_t)((page << 8) | 0x37));
+    };
+    for (long s = 0; s < 10000000 && !found; s++) {
+        step(s);
+        if (s % 100000 == 0)
+            for (uint32_t a = 0x0800; a < 0x1000 && !found; a++) {
+                bool m = true;
+                for (int k = 0; k < 6 && m; k++) m = phys->peek8(a + k) == ready[k];
+                found = m;
+            }
+    }
+    ASSERT(found);
+    desc->setWarp(false);
+    desc->setCpuSpeedMHz(40.5);
+    for (long s = 0; s < 1000000; s++) step(s);
+    printf("  %ld lookups\n", checks);
+    ASSERT(checks > 1000000);
+    ASSERT_EQ(mismatches, 0L);
+    delete desc;
+}
+
 // Physical breakpoints (#443): an instruction's physical address follows the
 // ROM that $01 and $D030 bank in (gs4510.vhdl resolve_address_to_long: KERNAL
 // $2E000, BASIC $2A000, $D030 $28000/$2A000/$2C000/$2E000, reads only), the

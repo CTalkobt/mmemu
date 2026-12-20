@@ -12,6 +12,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 - ECM with BMM, MCM or both is an invalid mode. The C64, C128 and other VIC-II machines drew ECM+BMM as ECM text in colour, and ECM+MCM as multicolour text in colour. A real VIC-II draws the display window black in all three, while the graphics still decode: their foreground covers sprites behind the background and collides with sprites.
 - In bitmap mode, ECM now holds address lines 9 and 10 low, as it already did for the character code, for both the picture and the collisions. The MEGA65's VIC-IV doesn't do this (viciv.vhdl), and its invalid modes paint palette entry 0.
 
+### MEGA65: resolvePhysical caches its answer per page (#500)
+
+- `MapMmu::resolvePhysical` (the physical address an instruction fetch reads, used by physical breakpoints, the F018 DMA and m65ide's recorder on every instruction) went through the bank controller's ROM resolver and the MAP each time. ROM banks and MAP blocks are whole pages, so it now keeps one answer a page until `invalidateFastPages()`, which everything that changes the mapping already calls. Entries carry a generation, so one computed on another thread just before a change is never used after it. A lookup takes 3.5 ns instead of 11.6 ns; a test compares it with the uncached answer at every instruction through a HYPPO boot.
+
 ### VIC-IV: inspection reports the palette banks it draws with (#494)
 
 - `IVideoInspect::paletteColor()` on the VIC-IV gave palette bank 0. At the BASIC 65 prompt that holds the C64 colours while the screen is drawn from the system palette, so debuggers (the graphics view, m65ide's Graphics tab and sprite editor) showed colours the machine doesn't. It now gives the bank `$D070` BTPALSEL draws text, bitmaps and the border with, colours 0-15 as the VHDL picks them (bank 3 without PALROM), locked or not (locked mode is drawn by the VIC-IV, #491).
