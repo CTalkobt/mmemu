@@ -61,6 +61,7 @@ void VIC3::updatePaletteRgba(uint32_t fullIdx) {
     // the high nybl holds VIC-IV extended bits. Output swaps the nibbles:
     //   output(7:4) = stored(3:0),  output(3:0) = stored(7:4)
     auto swap = [](uint8_t v) { return (uint32_t)(((v & 0x0F) << 4) | ((v >> 4) & 0x0F)); };
+    ++m_paletteVersion;
     m_paletteRgba[fullIdx] = 0xFF000000u | (swap(m_paletteR[fullIdx]) << 16)
                            | (swap(m_paletteG[fullIdx]) << 8) | swap(m_paletteB[fullIdx]);
 }

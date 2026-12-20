@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <functional>
+#include <memory>
 
 #include "plugins/devices/vic3/main/vic3.h"
 #include <vector>
@@ -32,7 +33,16 @@ public:
     static constexpr int V4_DISPLAY_H  = 400; // DISPLAY_H * 2
 
     VIC4();
-    ~VIC4() override = default;
+    ~VIC4() override;
+
+    /**
+     * Draw the live frame's pixels on a thread of their own (on by default;
+     * the environment variable MMSIM_VIC4_RENDER_THREAD=0 turns it off).
+     * Each line's memory is still read as the line starts, on the emulation
+     * thread, so the frames are the same either way.
+     */
+    void setRenderThread(bool on);
+    bool renderThread() const { return m_threadEnabled; }
 
     // IOHandler overrides
     const char* name() const override { return "VIC-IV"; }
@@ -215,6 +225,14 @@ private:
     void renderBitplanes16(uint32_t* buf);
     /** Text and bitmap modes, line by line through the raster buffer (#467). */
     void renderTextModes(uint32_t* buf);
+    // renderTextModes in its parts: the fetch reads memory and fills the
+    // raster buffer (the emulation thread), the fill and compose make
+    // pixels from registers, palette and raster buffer only (either thread)
+    struct TextFetch {
+        int rows = 0, row = 0, fy0 = 0, fy1 = 0;
+        bool canReplay = false;         ///< the last paint was with these registers
+        PixelFetch bgSrc;
+    };
     static constexpr int RRB_SIZE = 1024;
     struct RrbPixel {
         uint8_t colour = 0, bg = 0;     ///< the pixel and the cell's background (for alpha)
@@ -247,6 +265,37 @@ private:
      *  next line's fetch starts is lost. `badline` adds the screen row fetch.
      *  True if the line ran out of time. */
     bool paintCharLine(int row, int cy, bool badline, RrbHalf& h);
+    void textFill(uint32_t* buf);
+    TextFetch beginTextFetch();
+    const RrbHalf* fetchTextLine(int fy, TextFetch& tf);
+    void composeTextLine(uint32_t* buf, int fy, const RrbHalf& h);
+
+    /** A sprite's rows in frame lines (the same for fetching and drawing). */
+    struct SpriteShape {
+        int fy0 = 0, pxH = 2, height = 21, bpr = 3;
+        bool rowInClip(int r, int clip0, int clip1) const;
+    };
+    SpriteShape spriteShape(int sp) const;
+
+    // The render thread (setRenderThread): a live line becomes a job, what
+    // the emulation thread read for it (registers, the raster buffer halves
+    // it shows, the sprites' rows) and the palette then; a second VIC4
+    // without memory draws it into the live frame. A frame is complete
+    // once the thread has drawn all its lines (drainRenderThread).
+    struct TextLineCopy { int fy = 0; RrbHalf h; };
+    struct SpriteRows { uint32_t addr = 0; int r0 = 0, r1 = 0; std::vector<uint8_t> bytes; };
+    struct LineJob;
+    struct RenderThread;
+    void fetchSprites(LineJob& j) const;
+    void queueLiveLine();
+    void composeJob(const LineJob& j);
+    void drainRenderThread();
+    void stopRenderThread();
+    const LineJob* m_job = nullptr;     ///< the job being drawn (the render thread's VIC4)
+    std::unique_ptr<RenderThread> m_rt;
+    bool m_threadEnabled = true;
+    std::shared_ptr<const std::vector<uint32_t>> m_palSnap;   ///< the palette as the jobs see it
+    uint32_t m_palSnapVersion = 0;
     /** Characters per row: CHRCOUNT ($D05E, $D063 bits 5-4); 0 = 40 or 80. */
     int  rowChars() const;
     RasterBuffer  m_rbShown, m_rbLive;  ///< the recorded frame's and the live line renderer's
