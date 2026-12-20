@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### VIC-IV: inspection reports the palette banks it draws with (#494)
+
+- `IVideoInspect::paletteColor()` on the VIC-IV gave palette bank 0. At the BASIC 65 prompt that holds the C64 colours while the screen is drawn from the system palette, so debuggers (the graphics view, m65ide's Graphics tab and sprite editor) showed colours the machine doesn't. It now gives the bank `$D070` BTPALSEL draws text, bitmaps and the border with, colours 0-15 as the VHDL picks them (bank 3 without PALROM), locked or not (locked mode is drawn by the VIC-IV, #491).
+- New `paletteBankCount()` and `paletteColorInBank(index, bank)`; `SpriteInfo::paletteBank` (SPRPALSEL) and `CharsetInfo::paletteBank`/`altPaletteBank` (BTPALSEL, ABTPALSEL). The graphics view colours sprites from their bank.
+
 ### MEGA65: locked (C64) mode is drawn by the VIC-IV (#491)
 
 - viciv.vhdl draws with the same pipeline in every I/O mode: the knock at `$D02F` only chooses which registers a program sees. Locked mode was drawn by the VIC-II renderer, doubled; it now goes through the VIC-IV renderer like the other modes: the raster buffer, the VIC-IV's sprites, its pixel sources and the render thread, from the pointers and geometry the hot registers derive from `$D011`/`$D016`/`$D018` and `$DD00`.

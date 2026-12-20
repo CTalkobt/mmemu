@@ -87,6 +87,11 @@ public:
     /** The VIC-IV renderer's fetch: the full address, character ROM at $1000/$9000 (locked or not). */
     uint8_t vicivPeek(uint32_t addr) const;
 
+    // IVideoInspect palette (#494): the banks $D070 selects for drawing
+    uint32_t paletteColor(int index) const override;
+    int      paletteBankCount() const override { return 4; }
+    uint32_t paletteColorInBank(int index, int bank) const override;
+
     // IVideoInspect: 28-bit physical addresses unless the VIC-IV is locked
     uint8_t  peekVideo(uint32_t addr) const override;
     bool     spriteInfo(int n, SpriteInfo& out) const override;

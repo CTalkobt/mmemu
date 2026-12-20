@@ -25,6 +25,9 @@ public:
         uint8_t  color = 0;             ///< sprite colour register
         uint8_t  mc0 = 0, mc1 = 0;      ///< sprite multicolour registers
         int      paletteBase = 0;       ///< 16-colour sprites: index added to each nibble
+        /** The palette bank the sprite is drawn from (VIC-IV $D070 SPRPALSEL),
+         *  for paletteColorInBank(); -1 = paletteColor()'s. */
+        int      paletteBank = -1;
         bool     playerMissile = false; ///< ANTIC/GTIA player or missiles: 8 pixels, 1 byte per row
         int      width = 0;             ///< VERA: width in pixels (8-64); 0 for the others
         int      bitsPerPixel = 0;      ///< VERA: 4 or 8
@@ -52,6 +55,11 @@ public:
         int      fg = -1;               ///< foreground palette index; -1 = VIC colour RAM (shown as colour 1)
         int      bitsPerPixel = 0;      ///< VERA tile layer: 1, 2, 4 or 8 (0 for the others)
         int      tileW = 8, tileH = 8;  ///< VERA tile size
+        /** VIC-IV $D070: the bank text, bitmaps, bitplanes and the border are
+         *  drawn from (BTPALSEL, paletteColor()'s) and the alternate palette's
+         *  (ABTPALSEL); -1 for chips with one palette. */
+        int      paletteBank = -1;
+        int      altPaletteBank = -1;
     };
 
     /**
@@ -110,8 +118,14 @@ public:
 
     /** Number of palette entries (16 for a VIC-II, 256 for a VIC-III/IV, 128 for a TED). */
     virtual int paletteSize() const = 0;
-    /** Palette entry as 0xAARRGGBB. */
+    /** Palette entry as 0xAARRGGBB, as the chip draws text and bitmaps with
+     *  it (VIC-IV: the $D070 BTPALSEL bank, colours 0-15 as the VHDL picks them). */
     virtual uint32_t paletteColor(int index) const = 0;
+    /** Palette banks (4 for a VIC-IV, 1 for the others). */
+    virtual int paletteBankCount() const { return 1; }
+    /** Entry `index` as drawn from bank `bank` (SpriteInfo/CharsetInfo name
+     *  the banks in use); paletteColor() for chips with one bank. */
+    virtual uint32_t paletteColorInBank(int index, int /*bank*/) const { return paletteColor(index); }
     /** Read memory as the chip sees it (e.g. the character ROM shadow). */
     virtual uint8_t peekVideo(uint32_t addr) const = 0;
 

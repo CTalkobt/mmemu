@@ -2618,3 +2618,53 @@ TEST_CASE(vic4_chary16_interlaces_full_colour_glyphs) {
         }
     }
 }
+
+// IVideoInspect's palette (#494): paletteColor() is the bank $D070 BTPALSEL
+// draws text with, sprites name theirs (SPRPALSEL), and colours 0-15 come
+// from bank 3 without PALROM, as drawn
+TEST_CASE(vic4_inspect_palette_follows_the_drawn_banks) {
+    Vic4Fixture f;
+    f.unlock();
+    for (int bank = 0; bank < 4; ++bank) {            // entry 20 differs in each bank
+        f.vic.ioWrite(nullptr, 0xD070, (uint8_t)(bank << 6));   // MAPEDPAL
+        f.vic.ioWrite(nullptr, 0xD100 + 20, (uint8_t)(0x10 + bank * 0x30));
+        f.vic.ioWrite(nullptr, 0xD200 + 20, (uint8_t)(0x20 + bank * 0x10));
+        f.vic.ioWrite(nullptr, 0xD300 + 20, 0x40);
+    }
+    f.vic.ioWrite(nullptr, 0xD070, 0x24);             // BTPALSEL 2, SPRPALSEL 1, ABTPALSEL 0
+    ASSERT_EQ(f.vic.paletteBankCount(), 4);
+    ASSERT_EQ(f.vic.paletteColor(20), f.vic.getPaletteRGBA(20, 2));
+    ASSERT_EQ(f.vic.paletteColorInBank(20, 1), f.vic.getPaletteRGBA(20, 1));
+    ASSERT(f.vic.getPaletteRGBA(20, 1) != f.vic.getPaletteRGBA(20, 2));
+    ASSERT_EQ(f.vic.paletteColor(6), f.vic.getPaletteRGBA(6, 3));     // no PALROM: bank 3
+
+    IVideoInspect::SpriteInfo si;
+    ASSERT(f.vic.spriteInfo(0, si));
+    ASSERT_EQ(si.paletteBank, 1);
+    IVideoInspect::CharsetInfo ci;
+    ASSERT(f.vic.charsetInfo(ci));
+    ASSERT_EQ(ci.paletteBank, 2);
+    ASSERT_EQ(ci.altPaletteBank, 0);
+
+    // The frame agrees: the background drawn in colour 20
+    f.vic.ioWrite(nullptr, 0xD021, 20);
+    for (int i = 0; i < 1000; ++i) f.bus.write8(0x0400 + i, 0x20);
+    std::vector<uint32_t> buf((size_t)VIC4::V4_FRAME_W * VIC4::V4_FRAME_H);
+    f.vic.renderFrame(buf.data());
+    ASSERT_EQ(buf[(size_t)(VIC4::V4_DISPLAY_Y + 4) * VIC4::V4_FRAME_W + VIC4::V4_DISPLAY_X + 4], f.vic.paletteColor(20));
+
+    // The graphics view colours a sprite from the sprite bank
+    f.vic.ioWrite(nullptr, 0xD027, 20);
+    gfx::ViewRequest req;
+    req.source = gfx::Source::Sprite;
+    req.sprite = 0;
+    for (int i = 0; i < 63; ++i) f.bus.write8(si.dataAddr + i, 0xFF);
+    const gfx::View v = gfx::buildView(req, &f.bus, &f.vic);
+    ASSERT(v.error.empty());
+    ASSERT_EQ(v.sheet.argb[(size_t)1 * v.sheet.width + 1], f.vic.paletteColorInBank(20, 1));
+
+    // Locked (C64 mode) draws from the same banks
+    f.vic.setLocked(true);
+    ASSERT_EQ(f.vic.paletteColor(20), f.vic.getPaletteRGBA(20, 2));
+    ASSERT_EQ(f.vic.paletteColor(6), f.vic.getPaletteRGBA(6, 3));
+}

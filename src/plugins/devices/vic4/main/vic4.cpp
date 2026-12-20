@@ -520,6 +520,15 @@ uint8_t VIC4::peekVideo(uint32_t addr) const {
     return dmaPeek(addr);
 }
 
+// The colours come from the banks $D070 selects, locked or not (#494, #491)
+uint32_t VIC4::paletteColor(int index) const {
+    return paletteRgb((uint8_t)index, getChargenPalBank());
+}
+
+uint32_t VIC4::paletteColorInBank(int index, int bank) const {
+    return paletteRgb((uint8_t)index, (uint8_t)(bank & 3));
+}
+
 bool VIC4::spriteInfo(int n, SpriteInfo& out) const {
     if (n < 0 || n > 7) return false;
     if (isLocked()) return VIC2::spriteInfo(n, out);
@@ -535,6 +544,7 @@ bool VIC4::spriteInfo(int n, SpriteInfo& out) const {
     out.mc0         = m_regs[SPMC0];
     out.mc1         = m_regs[SPMC1];
     out.paletteBase = n * 16;
+    out.paletteBank = getSprPalBank();
 
     out.dataAddr = spriteDataAddr(n);
     return true;
@@ -566,6 +576,8 @@ bool VIC4::charsetInfo(CharsetInfo& out) const {
     out.bitmap     = (m_regs[SCR1] & SCR1_BMM) != 0;
     out.fullColor  = (d054() & D054_FCLRLO) != 0;
     for (int i = 0; i < 4; ++i) out.bg[i] = m_regs[BGCOL0 + i];
+    out.paletteBank    = getChargenPalBank();
+    out.altPaletteBank = getAltPalBank();
     return true;
 }
 
