@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### VIC-IV: inspection reports the palette banks it draws with (#494)
+
+- `IVideoInspect::paletteColor()` on the VIC-IV gave palette bank 0. At the BASIC 65 prompt that holds the C64 colours while the screen is drawn from the system palette, so debuggers (the graphics view, m65ide's Graphics tab and sprite editor) showed colours the machine doesn't. It now gives the bank `$D070` BTPALSEL draws text, bitmaps and the border with, colours 0-15 as the VHDL picks them (bank 3 without PALROM); locked, the C64 palette the VIC-II renderer uses.
+- New `paletteBankCount()` and `paletteColorInBank(index, bank)`; `SpriteInfo::paletteBank` (SPRPALSEL) and `CharsetInfo::paletteBank`/`altPaletteBank` (BTPALSEL, ABTPALSEL). The graphics view colours sprites from their bank.
+
 ### Plugins: the binary's own lib directory comes first
 
 - Plugins were looked up in `./lib` first, relative to the working directory, so `bin/mmemu-cli` started from another directory loaded the older copies in `~/.local/lib/mmsim/plugins` instead of its own (one of them crashed the CLI with "malloc(): invalid size"). The CLI, GUI and MCP server now search `../lib` beside the running binary first, when it holds mmsim plugins, then `./lib` and the installed directories as before.

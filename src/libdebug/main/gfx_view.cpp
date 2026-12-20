@@ -81,9 +81,14 @@ View buildView(const ViewRequest& req, IBus* cpuBus, IVideoInspect* video) {
                               : Format::SpriteHires;
         if (si.height != info(fmt).height) rows = si.height;
         if (req.paletteBase < 0) palBase = si.paletteBase;
-        colors.slot[1] = color(fmt == Format::SpriteMulti ? si.mc0 : si.color);
-        colors.slot[2] = color(si.color);
-        colors.slot[3] = color(si.mc1);
+        // a sprite's colours come from its own palette bank (VIC-IV SPRPALSEL)
+        auto sprColor = [video, bank = si.paletteBank, color](int i) {
+            return (bank >= 0 && i >= 0 && i < video->paletteSize()) ? video->paletteColorInBank(i, bank) : color(i);
+        };
+        colors.palette = sprColor;
+        colors.slot[1] = sprColor(fmt == Format::SpriteMulti ? si.mc0 : si.color);
+        colors.slot[2] = sprColor(si.color);
+        colors.slot[3] = sprColor(si.mc1);
         colors.slot[0] = colors.transparent = color(bg0);
     } else if (req.source == Source::Charset) {
         if (req.layer >= 0) {
@@ -112,9 +117,14 @@ View buildView(const ViewRequest& req, IBus* cpuBus, IVideoInspect* video) {
         const FormatInfo& fi = info(fmt);
         colors.slot[0] = colors.transparent = color(bg0);
         if (fi.isSprite) {
-            colors.slot[1] = color(haveSp ? (fi.bitsPerPixel == 2 ? si0.mc0 : si0.color) : 1);
-            colors.slot[2] = color(haveSp ? si0.color : 2);
-            colors.slot[3] = color(haveSp ? si0.mc1 : 7);
+            // sprite 0's palette bank (VIC-IV SPRPALSEL)
+            auto sprColor = [video, bank = haveSp ? si0.paletteBank : -1, color](int i) {
+                return (bank >= 0 && i >= 0 && i < video->paletteSize()) ? video->paletteColorInBank(i, bank) : color(i);
+            };
+            colors.palette = sprColor;
+            colors.slot[1] = sprColor(haveSp ? (fi.bitsPerPixel == 2 ? si0.mc0 : si0.color) : 1);
+            colors.slot[2] = sprColor(haveSp ? si0.color : 2);
+            colors.slot[3] = sprColor(haveSp ? si0.mc1 : 7);
         } else {
             int fg = haveCs && ci.fg >= 0 ? ci.fg : 1;
             colors.slot[1] = color(fi.bitsPerPixel == 2 ? (haveCs ? ci.bg[1] : 2) : fg);
