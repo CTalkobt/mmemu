@@ -36,6 +36,8 @@ Enhanced the GDB protocol with mmemu-specific query commands to exchange debug m
 - `qMmemuSymbols:pattern` - Retrieve symbol table as JSON. The pattern is empty for every symbol, a glob over the whole label when it has `*` or `?`, or else a substring; case is ignored. Labels are JSON-escaped (#499)
 - `qMmemuVariables:function` - Get variables for a function
 - `qMmemuFrame` - Get current frame information: the PC, the core's stack pointer register (`sp`, its full width: 16 bits on the 45GS02 with SPH) and `frameSize`, the bytes in use on SP's page (`$FF` - its low byte) (#498)
+- `qMmemuVideo[:<frame>]` - Snapshot the machine's picture (advertised as `mmemu-video+`, #497). Replies with hex-encoded JSON `{"width":768,"height":544,"frame":1637,"format":"rgb24","size":1253376}`: 3 bytes (R, G, B) a pixel, row by row. Pass the `frame` you already have (decimal) to get `{"width":..,"height":..,"frame":1637,"unchanged":true}` without a new snapshot when no frame has finished since; `frame` 0 means the chip doesn't count frames (VIC-II, VIC-III and VIC-IV do)
+- `qXfer:mmemu-video:read::<offset>,<length>` - The snapshot's bytes, as qXfer replies send them: `m` (more) or `l` (last) and binary data with `$`, `#`, `}` and `*` escaped as `}` and the byte xor `$20`
 
 **Protocol flow:**
 1. Debugger connects to mmemu GDB server

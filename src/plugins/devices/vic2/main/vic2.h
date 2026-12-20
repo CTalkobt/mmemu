@@ -178,6 +178,7 @@ public:
     // IVideoOutput interface
     // -----------------------------------------------------------------------
 
+    uint64_t videoFrameNumber() const override { return m_frames; }
     VideoDimensions getDimensions() const override {
         return {FRAME_W, FRAME_H, DISPLAY_W, DISPLAY_H};
     }
@@ -446,4 +447,5 @@ protected:
     // Collision state (cleared on read)
     uint8_t m_sprSprColl = 0;
     uint8_t m_sprBgColl  = 0;
+    uint64_t m_frames = 1;   ///< videoFrameNumber(): frames finished, from 1 (0 = not counted)
 };
