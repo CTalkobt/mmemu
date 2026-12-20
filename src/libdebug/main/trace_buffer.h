@@ -16,22 +16,26 @@ struct TraceEntry {
     static constexpr int MAX_RAW_REGS    = 24;
     static constexpr int MAX_CPU_STATE   = 64;
 
+    // What the debugger writes on every instruction comes first, so a step
+    // touches as few of the slot's cache lines as it can; the formatted text
+    // and the register list, filled on read, come after.
     uint32_t addr;
-    /** Disassembly text; formatted from instr[] on first read when empty. */
-    mutable std::string mnemonic;
-    /** Registers by name; built from rawRegs[] on first read when empty. */
-    mutable std::map<std::string, uint32_t> regs;
+    uint8_t  instrLen    = 0;
+    uint8_t  cpuStateLen = 0;
+    uint8_t  rawRegCount = 0;
     uint64_t cycles;
     std::vector<MemoryWrite> memWrites;
 
     // Captured at step time for lazy formatting (TraceBuffer::at/popBack)
     uint8_t  instr[MAX_INSTR_BYTES];
-    uint8_t  instrLen    = 0;
-    uint32_t rawRegs[MAX_RAW_REGS];   // values of the CPU's non-internal registers, in order
-    uint8_t  rawRegCount = 0;
-    // Or, cheaper: the CPU's saveState() snapshot (used when it fits)
+    // The CPU's saveState() snapshot (used when it fits)
     uint8_t  cpuState[MAX_CPU_STATE];
-    uint8_t  cpuStateLen = 0;
+    /** Disassembly text; formatted from instr[] on first read when empty. */
+    mutable std::string mnemonic;
+    /** Registers by name; built from rawRegs[] or cpuState[] on first read when empty. */
+    mutable std::map<std::string, uint32_t> regs;
+    // Or, for a CPU whose snapshot doesn't fit: its non-internal registers, in order
+    uint32_t rawRegs[MAX_RAW_REGS];
 };
 
 class ICore;

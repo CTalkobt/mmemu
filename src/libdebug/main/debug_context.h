@@ -94,7 +94,11 @@ private:
         uint32_t    entrySp;
     };
 
-    void trackStack(ICore* cpu, const DisasmEntry& entry);
+    /** The stack trace's part of a step: most instructions touch no stack. */
+    void trackStack(ICore* cpu, const DisasmEntry& entry) {
+        if (entry.stackOp != StackOp::NONE || entry.isCall || entry.isReturn) trackStackOp(cpu, entry);
+    }
+    __attribute__((noinline)) void trackStackOp(ICore* cpu, const DisasmEntry& entry);
     void monitorKernal(ICore* cpu, const DisasmEntry& entry);
     void monitorBasic(ICore* cpu, const DisasmEntry& entry);
     std::string formatState(ICore* cpu);
@@ -106,7 +110,12 @@ private:
     __attribute__((noinline)) void checkReadWatch(uint32_t addr);
     __attribute__((noinline)) void checkWriteWatch(uint32_t addr);
     __attribute__((noinline)) void traceRegsFor(ICore* cpu);
-    void updateReadsWanted();
+    // Whether onMemoryRead has anything to do, worked out before each
+    // instruction (its reads come after): what it looks at can change from
+    // outside at any time, through breakpoints(), heatmap() or the global list
+    void updateReadsWanted() {
+        m_readsWanted = !m_globalObs->empty() || m_heatmap.isEnabled() || m_breakpoints.hasReadWatches();
+    }
     __attribute__((noinline)) void execHit(const Breakpoint& bp, uint32_t addr);
     __attribute__((noinline)) void brkHit(uint32_t addr);
     __attribute__((noinline)) void lookUpCallLogs();
