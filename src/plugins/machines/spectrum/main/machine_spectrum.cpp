@@ -523,7 +523,7 @@ public:
     uint8_t read8(uint32_t addr) override {
         const uint16_t a = addr & 0xFFFF;
         const uint8_t v = m_mem->read(a);
-        if (m_observer) m_observer->onMemoryRead(this, a, v);
+        if (m_readObserver) m_readObserver->onMemoryRead(this, a, v);
         return v;
     }
     uint8_t peek8(uint32_t addr) override { return m_mem->read(addr & 0xFFFF); }

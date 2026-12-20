@@ -226,7 +226,7 @@ uint8_t TubeParasiteBus::read8(uint32_t addr) {
     if ((a & ~7) == 0xFEF8) v = m_tube->parasiteRead(a);
     else if ((a & 0xF000) == 0xF000 && m_romIn) v = m_rom[a & 0x7FF];
     else v = m_ram[a];
-    if (m_observer) m_observer->onMemoryRead(this, a, v);
+    if (m_readObserver) m_readObserver->onMemoryRead(this, a, v);
     return v;
 }
 
@@ -259,7 +259,7 @@ uint8_t Z80ParasiteBus::peek8(uint32_t addr) {
 
 uint8_t Z80ParasiteBus::read8(uint32_t addr) {
     const uint8_t v = peek8(addr);
-    if (m_observer) m_observer->onMemoryRead(this, addr & 0xFFFF, v);
+    if (m_readObserver) m_readObserver->onMemoryRead(this, addr & 0xFFFF, v);
     return v;
 }
 
@@ -296,7 +296,7 @@ uint8_t M6809ParasiteBus::read8(uint32_t addr) {
     if ((a & ~7) == 0xFEE0) { v = m_tube->parasiteRead(a); m_romIn = false; }
     else if (a >= 0xF800 && m_romIn) v = m_rom[a & 0x7FF];
     else v = m_ram[a];
-    if (m_observer) m_observer->onMemoryRead(this, a, v);
+    if (m_readObserver) m_readObserver->onMemoryRead(this, a, v);
     return v;
 }
 
@@ -333,7 +333,7 @@ uint8_t ArmParasiteBus::read8(uint32_t addr) {
     uint8_t v;
     if ((a & ~0x1Fu) == 0x1000000) v = m_tube->parasiteRead((uint16_t)((a & 0x1C) >> 2));
     else v = peek8(a);
-    if (m_observer) m_observer->onMemoryRead(this, a, v);
+    if (m_readObserver) m_readObserver->onMemoryRead(this, a, v);
     return v;
 }
 

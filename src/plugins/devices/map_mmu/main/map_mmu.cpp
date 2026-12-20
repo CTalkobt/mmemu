@@ -76,7 +76,7 @@ uint8_t MapMmu::read8(uint32_t addr) {
         m_hyperActive && m_hyperActive()) {
         uint8_t val = m_hyperRam[addr - m_hyperBase];
         if (m_logMemAccess) mapLog()->info("READ  ${:04X} -> HYPERVISOR ${:02X}", addr, val);
-        if (m_observer) m_observer->onMemoryRead(this, addr, val);
+        if (m_readObserver) m_readObserver->onMemoryRead(this, addr, val);
         return val;
     }
 
@@ -84,14 +84,14 @@ uint8_t MapMmu::read8(uint32_t addr) {
     uint8_t ioVal = 0;
     if (m_ioRead && m_ioRead(this, addr, &ioVal)) {
         if (m_logMemAccess) mapLog()->info("READ  ${:04X} -> I/O ${:02X}", addr, ioVal);
-        if (m_observer) m_observer->onMemoryRead(this, addr, ioVal);
+        if (m_readObserver) m_readObserver->onMemoryRead(this, addr, ioVal);
         return ioVal;
     }
 
     uint32_t physAddr = translate(addr);
     uint8_t val = m_physBus->read8(physAddr);
     if (m_logMemAccess) mapLog()->info("READ  ${:04X} -> PHYS ${:07X} ${:02X}", addr, physAddr, val);
-    if (m_observer) m_observer->onMemoryRead(this, addr, val);
+    if (m_readObserver) m_readObserver->onMemoryRead(this, addr, val);
     return val;
 }
 

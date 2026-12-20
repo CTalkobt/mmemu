@@ -185,7 +185,7 @@ public:
         else if (!(a & 0x200)) v = m_riot->ram(a);
         else { syncTo(at); v = m_riot->read(a); }
         m_dataBus = v;
-        if (m_observer) m_observer->onMemoryRead(this, addr & 0xFFFF, v);
+        if (m_readObserver) m_readObserver->onMemoryRead(this, addr & 0xFFFF, v);
         return v;
     }
     uint8_t peek8(uint32_t addr) override {

@@ -97,3 +97,40 @@ TEST_CASE(ram_init_pattern_c64) {
     ASSERT_EQ(m[0x4002], 0x00);
     ASSERT_EQ(m[0x8000], 0x00);
 }
+
+// Separate read and write observers (#501)
+#include "libmem/main/sparse_memory_bus.h"
+#include "libdebug/main/execution_observer.h"
+namespace {
+struct CountObs : ExecutionObserver {
+    int reads = 0, writes = 0;
+    void onMemoryRead(IBus*, uint32_t, uint8_t) override { ++reads; }
+    void onMemoryWrite(IBus*, uint32_t, uint8_t, uint8_t) override { ++writes; }
+};
+void checkSplitObservers(IBus& bus) {
+    CountObs r, w;
+    bus.setObservers(&r, &w);
+    bus.read8(0x100);
+    bus.write8(0x100, 1);
+    ASSERT_EQ(r.reads, 1); ASSERT_EQ(r.writes, 0);
+    ASSERT_EQ(w.reads, 0); ASSERT_EQ(w.writes, 1);
+    ASSERT(bus.getReadObserver() == &r && bus.getObserver() == &w && bus.isObserved());
+    bus.setObservers(nullptr, &w);                    // writes only
+    bus.read8(0x100);
+    bus.write8(0x100, 2);
+    ASSERT_EQ(r.reads, 1); ASSERT_EQ(w.reads, 0); ASSERT_EQ(w.writes, 2);
+    bus.setObserver(&r);                              // one for both again
+    bus.read8(0x100);
+    bus.write8(0x100, 3);
+    ASSERT_EQ(r.reads, 2); ASSERT_EQ(r.writes, 1);
+    bus.setObserver(nullptr);
+    ASSERT(!bus.isObserved());
+}
+}
+
+TEST_CASE(bus_separate_read_and_write_observers) {
+    FlatMemoryBus flat("test", 16);
+    checkSplitObservers(flat);
+    SparseMemoryBus sparse("sparse", 28);
+    checkSplitObservers(sparse);
+}
