@@ -131,14 +131,16 @@ public:
     }
 
     // System flags
-    bool isVfast() const;           // $D054.6
+    bool isVfast() const { return (d054() & D054_VFAST) != 0; }   // $D054.6
 
     /**
      * CPU speed select bits as gs4510.vhdl combines them:
      * bit 2 = vicii_2mhz (1 = C128 2 MHz bit NOT set), bit 1 = $D031.6 FAST,
      * bit 0 = $D054.6 VFAST.
      */
-    int cpuSpeedSelect() const;
+    int cpuSpeedSelect() const {
+        return (m_c128Fast ? 0 : 4) | ((m_regs[0x31] & D031_FAST) ? 2 : 0) | (isVfast() ? 1 : 0);
+    }
     /** Set the three speed-select bits directly (no hot-register side effects). */
     void setCpuSpeedSelect(int sel);
     bool isPalNtsc() const;         // $D06F.7 (0=PAL, 1=NTSC)

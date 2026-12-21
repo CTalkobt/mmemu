@@ -96,4 +96,7 @@ private:
     /** Something may need the tick: a byte waiting or being sent, or a far
      *  end. Set by any write or wiring, cleared by a tick that finds none. */
     bool    m_active = true;
+    /** Something to do again: take the parked time first (it only moves the
+     *  clock remainder), then tick (#490) */
+    void markActive() { catchUpTicks(); m_active = true; setTickNeeded(true); }
 };

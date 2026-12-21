@@ -185,6 +185,8 @@ private:
     uint8_t m_regs[16];         // Register shadow: $D700–$D70F
     uint32_t m_dmaListAddr;     // 28-bit pointer into job list (advances as bytes are read)
     bool m_dmaActive;           // Set during execution; CPU halts while true
+    /** m_dmaActive, and ticks only while a job runs (#490) */
+    void setDmaActive(bool on) { m_dmaActive = on; setTickNeeded(on); }
     bool m_enhancedMode;        // Enhanced DMA Jobs mode (triggered via $D705)
     bool m_experimentalDmaOps;  // Enable SWAP, MIX, MODULO (not in real hardware)
 

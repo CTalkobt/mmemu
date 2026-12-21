@@ -46,9 +46,13 @@ public:
     /** Whether the I/O is the C64's now (the $D5xx mirror). */
     void setC64Io(std::function<bool()> c64) { m_c64Io = std::move(c64); }
     /** Both SIDs' tick batching (SID6581::setTickBatch). */
-    void setTickBatch(uint32_t cycles) { for (int i = 0; i < m_count; i++) m_sids[i].setTickBatch(cycles); }
+    void setTickBatch(uint32_t cycles) {
+        catchUpTicks();
+        m_batch = cycles;
+        for (int i = 0; i < m_count; i++) m_sids[i].setTickBatch(cycles);
+    }
     /** SID n's output now, -1..1. */
-    float sidOutput(int n) { return m_sids[n].currentOutput(); }
+    float sidOutput(int n) { catchUpTicks(); return m_sids[n].currentOutput(); }
     /** SID n's POTX/POTY source ($D400 + n*$20; nullptr reads $FF). */
     void setPotSource(int n, const class IPotSource* p) { if (n >= 0 && n < MAX_SIDS) m_sids[n].setPotSource(p); }
     /** The left and right sums now (multisid's leftsid/rightsid_combined). */
@@ -56,6 +60,7 @@ public:
     /** The first SID's ($D400, the MEGA65's right SID) output as the top 8
      *  bits of an 18-bit sample (gs4510.vhdl sid_audio(17 downto 10)). */
     uint8_t rightSidByte() {
+        catchUpTicks();
         const float v = m_sids[0].currentOutput() * 128.0f;
         return (uint8_t)(int8_t)(v >= 127.0f ? 127 : v <= -128.0f ? -128 : (int)std::lround(v));
     }
@@ -114,6 +119,8 @@ private:
     std::string m_name{"Dual SID"};
     uint32_t    m_baseAddr = 0xD400;
     int         m_count = 2;
+    static constexpr uint32_t PARK_CYCLES = 1024;
+    uint32_t    m_batch = 0;   // the SIDs' tick batch: ticked from the registry no more often (#490)
 
     std::array<SID6581, MAX_SIDS> m_sids;
     std::array<std::atomic<uint8_t>, MAX_SIDS> m_panL, m_panR;

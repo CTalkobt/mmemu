@@ -32,9 +32,12 @@ Mega65MathDevice::Mega65MathDevice(uint32_t base)
     m_regs[0x10] = CPU_CONTROL_RESET;
     advanceRng();
     updateCycleCounters();
+    // Its ticks only count: the registry hands them over before a read (#490)
+    setTickNeeded(false);
 }
 
 void Mega65MathDevice::reset() {
+    catchUpTicks();
     std::memset(m_regs, 0, sizeof(m_regs));
     m_rngState = 0xACE1u;
     m_phiCounter = 0;

@@ -7,6 +7,12 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### Devices ticked only when needed (#490)
+
+- `IORegistry` takes a device off its tick list while it has nothing to do (`IOHandler::setTickNeeded(false)`) or until its next event (`parkTicksFor(n)`). It counts the cycles the device misses and hands them over in one tick before any read or write of it, when the device asks again (a register write, the host starting something) or when the event is due, so timers and IRQs land in the same instruction as before. A peek doesn't catch a device up; the CIA works out its timers' counts for one (`ticksOwed()`).
+- MEGA65: the F018 DMA (between jobs), math unit (its counters), Ethernet (idle), keyboard (nothing to type), buffered UARTs (inactive), I/O stub (no key held), the CIAs (between timer and TOD events) and the SIDs (1024 cycles at a time) park; devices whose tick does nothing aren't ticked. The VIC-IV's speed bits are read inline.
+- The MEGA65 at READY (40.5 MHz, no debugger) runs 13.7% fewer instructions (40.5 G against 47.0 G for 3 s).
+
 ### Debugger: execution history for a front end to read in bulk (#490)
 
 - `DebugContext::history()` records every instruction (40-byte records: CPU cycles and the device clock, CPU and physical PC, A X Y Z B P SP, length, first 4 bytes, call/return/BRK/taken flags, and the interrupt that started a handler) every memory write the debugger's buses report (24-byte records: instruction sequence number, device clock, address, before/after, CPU or physical bus) and every memory map change (the map before it, for reverse steps). Three rings with rising sequence numbers, a dropped count and bulk reads of up to two spans. Off by default. For m65ide's recorder, so it no longer has to observe every instruction. See doc/README-EXECUTION-HISTORY.md.

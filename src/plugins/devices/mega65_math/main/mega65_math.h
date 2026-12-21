@@ -67,7 +67,7 @@ public:
     bool divBusy();
 
     // Update frame counter (called at start of each video frame)
-    void resetFrameCounter() { m_frameCounter = 0; }
+    void resetFrameCounter() { catchUpTicks(); m_frameCounter = 0; updateCycleCounters(); }
 
     std::vector<std::string> deviceAliases() const override { return {"MEGA65MATH", "MATH"}; }
 

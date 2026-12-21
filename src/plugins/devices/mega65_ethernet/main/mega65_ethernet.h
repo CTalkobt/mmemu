@@ -76,7 +76,9 @@ public:
     bool ioWrite(IBus* bus, uint32_t addr, uint8_t val) override;
     // With nothing pending nothing happens until a register access or a
     // frame from the host, which sync first: the time can wait for them
-    void tick(uint64_t) override { if (!idle()) sync(); }
+    // Ticks only while something is under way (#490): a register write, a
+    // frame from the host, a TAP/NAT link or etherload ask again (wake())
+    void tick(uint64_t) override { if (idle()) setTickNeeded(false); else sync(); }
     void getDeviceInfo(DeviceInfo& out) const override;
     void setIrqLine(ISignalLine* l) override { m_irq = l; updateIrq(); }
     bool deviceCommand(const std::string& verb, const std::vector<std::string>& args,
@@ -100,7 +102,7 @@ public:
     void    bufferWrite(uint16_t offset, uint8_t v);
 
     /** DIP switch 2: remote control (keycode frames, beacon, etherload). */
-    void setRemoteControl(bool on) { m_remoteControl = on; }
+    void setRemoteControl(bool on) { m_remoteControl = on; wake(); }
     bool remoteControl() const { return m_remoteControl; }
     /** The keyboard scanner delivered an ASCII code (iomapper.vhdl: $E0,
      *  SHIFT+£, toggles etherload's enable; it blinks the power LED). */
@@ -135,6 +137,7 @@ public:
 
     // ---- state (tests, CLI) ------------------------------------------------
     void sync();
+    void wake() { setTickNeeded(true); }
     bool idle() const {
         return !m_rxActive && m_rxQueue.empty() && m_tx.state == TxState::Idle && !m_miimBusy
                && !m_txTrigger && !(m_remoteControl && m_loadEnable) && m_tapFd < 0 && !m_nat;

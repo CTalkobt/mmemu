@@ -552,6 +552,7 @@ TEST_SRCS = tests/src/test_main.cpp \
 	src/libdevices/test/test_ieee488.cpp \
 	src/libdevices/test/test_disk_file.cpp \
 	src/libdevices/test/test_io_peek.cpp \
+	src/libdevices/test/test_lazy_ticks.cpp \
 	src/libdebug/test/test_debug.cpp \
 	src/libdebug/test/test_trace_buffer.cpp src/libdebug/test/test_execution_history.cpp \
 	src/libdebug/test/test_gif_writer.cpp \

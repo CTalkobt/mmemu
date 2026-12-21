@@ -108,6 +108,7 @@ void KbdMega65::tick(uint64_t cycles) {
             m_typeTimer = 20000; // Delay between key events
         }
     }
+    if (m_typeQueue.empty()) setTickNeeded(false);   // until a key is typed (#490)
 }
 
 void KbdMega65::keyDown(int row, int col) {
@@ -210,6 +211,7 @@ bool KbdMega65::pressCombo(const std::vector<std::string>& keys, bool down) {
 }
 
 void KbdMega65::queueKey(const std::string& keyName, bool shifted) {
+    setTickNeeded(true);
     if (shifted) m_typeQueue.push_back({"LSHIFT", true});
     m_typeQueue.push_back({keyName, true});
     m_typeQueue.push_back({keyName, false});

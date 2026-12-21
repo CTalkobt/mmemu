@@ -70,6 +70,7 @@ void Mega65IoStub::pushKey(uint8_t ascii, uint8_t petscii, uint8_t mods) {
 }
 
 void Mega65IoStub::typeKey(int keyNum) {
+    catchUpTicks();   // the debounce and scan position up to now (#490)
     uint8_t mods = m_kbd.modifiers ? m_kbd.modifiers() : 0;
     bool upLeft  = m_kbd.cursorLeftUp ? (m_kbd.cursorLeftUp() & 3) != 0 : false;
     Mega65TypingCode tc = mega65TypingCode(keyNum, mods, upLeft, m_disableMods);
@@ -89,6 +90,7 @@ void Mega65IoStub::typeKey(int keyNum) {
     m_repeatKey       = keyNum;
     m_repeatTimer     = REPEAT_START_STEPS;
     m_repeatExpired   = false;
+    setTickNeeded(true);
 
     ioLog()->debug("key {} -> ascii=${:02X} petscii=${:02X} mods=${:02X}", keyNum, tc.ascii, tc.petscii, mods);
     pushKey(tc.ascii, tc.petscii, mods);
@@ -111,6 +113,8 @@ void Mega65IoStub::tick(uint64_t phiCycles) {
         constexpr uint64_t SCAN = SCAN_STEP_CLOCKS * M65_KEY_COUNT;
         m_stepClocks += clocks;
         if (m_stepClocks >= SCAN) m_stepClocks %= SCAN;
+        // Nothing to time until a key is typed (#490)
+        if (m_debounce == 0) setTickNeeded(false);
         return;
     }
     m_stepClocks += clocks;

@@ -7,6 +7,7 @@
 #include <map>
 #include <utility>
 #include <cstdint>
+#include <atomic>
 #include "io_handler.h"
 
 class IBus;
@@ -85,7 +86,16 @@ public:
      * deviceCycles (skipped when 0). Used when the CPU runs faster than the
      * device clock, e.g. the MEGA65 at 3.5 or 40.5 MHz.
      */
-    void tickAll(uint64_t cpuCycles, uint64_t deviceCycles);
+    void tickAll(uint64_t cpuCycles, uint64_t deviceCycles) {
+        // No device cycle (most instructions at 40 MHz): the CPU-clocked only
+        if (!deviceCycles && !m_tickDirty.load(std::memory_order_relaxed) &&
+            m_cpuClock + cpuCycles < m_nextWakeCpu) {
+            m_cpuClock += cpuCycles;
+            for (auto* handler : m_tickedCpu) handler->tick(cpuCycles);
+            return;
+        }
+        tickAllDevices(cpuCycles, deviceCycles);
+    }
 
     /**
      * Call reset() on all registered handlers.
@@ -130,6 +140,20 @@ public:
     /** A handler whose tick() does nothing: tickAll() skips it. */
     void setUnticked(IOHandler* handler);
 
+    /** The clock a handler is ticked with (CPU or device cycles passed on). */
+    uint64_t clockOf(const IOHandler* h) const { return h->m_tickByDevice ? m_deviceClock : m_cpuClock; }
+    /** Tick every parked handler (IOHandler::setTickNeeded) up to now. */
+    void catchUpAll();
+    /** A parked handler's missed cycles (before it is read or written). */
+    void catchUp(IOHandler* h) {
+        const uint64_t now = h->m_tickByDevice ? m_deviceClock : m_cpuClock;
+        if (now != h->m_tickParkedAt) {
+            const uint64_t owed = now - h->m_tickParkedAt;
+            h->m_tickParkedAt = now;
+            h->tick(owed);
+        }
+    }
+
     /**
      * Return the lowest address that any registered handler claims.
      * Returns UINT32_MAX if no handlers are registered or all have base address 0.
@@ -138,6 +162,14 @@ public:
 
 private:
     void rebuildDeviceClockFlags();
+    /** Park or unpark the handlers that asked (IOHandler::setTickNeeded). */
+    void applyTickChanges();
+    void tickAllDevices(uint64_t cpuCycles, uint64_t deviceCycles);
+    /** Unpark the handlers parkTicksFor() wakes by these clocks. */
+    void wakeDue(uint64_t cpuClock, uint64_t deviceClock);
+    std::atomic<bool> m_tickDirty{false};
+    uint64_t m_cpuClock = 0, m_deviceClock = 0;   // the cycles tickAll() has passed on
+    uint64_t m_nextWakeCpu = ~0ull, m_nextWakeDevice = ~0ull;   // earliest m_tickWakeAt of each kind
 
     std::vector<IOHandler*> m_handlers;
     std::map<IOHandler*, std::vector<std::pair<uint16_t, uint16_t>>> m_claims;

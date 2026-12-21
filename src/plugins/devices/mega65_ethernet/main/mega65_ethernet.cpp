@@ -95,6 +95,7 @@ void Mega65Ethernet::setLinkUp(bool up) {
 }
 
 void Mega65Ethernet::reset() {
+    wake();
     // The machine's reset holds the TX FSM (reset_50mhz) and clears the
     // etherload enable (iomapper.vhdl); the registers and buffers stay
     sync();
@@ -323,6 +324,7 @@ uint8_t Mega65Ethernet::txStatePos() const {
 // ---------------------------------------------------------------------------
 
 void Mega65Ethernet::receiveFrame(const uint8_t* data, size_t len, bool hasFcs) {
+    wake();
     sync();
     if (m_rxQueue.size() >= MAX_RX_QUEUE) { ++m_framesDropped; return; }
     RxFrame f;
@@ -433,6 +435,7 @@ void Mega65Ethernet::ackFrame() {
 // ---------------------------------------------------------------------------
 
 void Mega65Ethernet::keyTyped(uint8_t ascii) {
+    wake();
     if (ascii != 0xE0) return;
     sync();
     m_loadEnable = !m_loadEnable;
@@ -625,6 +628,7 @@ bool Mega65Ethernet::ioWrite(IBus*, uint32_t addr, uint8_t val) {
     addr &= 0xFFFF;
     if (addr >= 0xD6E0 && addr <= 0xD6EF) {
         if (!regsActive()) return false;
+        wake();
         sync();
         writeReg((int)(addr & 0x0F), val);
         sync();                                   // a send starts now
@@ -655,6 +659,7 @@ void Mega65Ethernet::bufferWrite(uint16_t offset, uint8_t v) {
 // ---------------------------------------------------------------------------
 
 bool Mega65Ethernet::attachTap(const std::string& ifname, std::string& err) {
+    wake();
 #ifdef __linux__
     detach();
     int fd = ::open("/dev/net/tun", O_RDWR | O_NONBLOCK | O_CLOEXEC);
@@ -693,6 +698,7 @@ void Mega65Ethernet::detach() {
 }
 
 bool Mega65Ethernet::attachNat(std::string& err) {
+    wake();
     (void)err;
     detach();
     m_nat = std::make_unique<UserNet>();

@@ -1150,6 +1150,10 @@ MachineDescriptor* Mega65MachineFactory::create() {
     fdc->setClock([speed]() { return speed->clocks; });
     dma->setFloppyFlux([fdc](uint64_t now, uint64_t& at, uint16_t& gap) { return fdc->nextFlux(now, at, gap); });
     io->setUnticked(audio);
+    // Their tick() does nothing (the OPL2 runs on the 40.5 MHz clock the
+    // scheduler syncs it to)
+    for (IOHandler* h : std::initializer_list<IOHandler*>{ opl, mixer, bankCtrl, keyReg, serial, exitTrap, sdcard, vdc })
+        io->setUnticked(h);
     // The video standard ($D06F bit 7) sets the phi clock and the CIAs' TOD
     // input, the VIC-IV's frame pulse (iomapper.vhdl todclock =>
     // viciv_frame_indicate): 50 Hz in PAL, 60 Hz in NTSC
