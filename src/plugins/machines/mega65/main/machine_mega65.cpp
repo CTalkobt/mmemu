@@ -1188,6 +1188,16 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // Real time (#169): pace the ~1 MHz phi clock the devices run on. Warp (max) is unpaced.
     desc->clockHz = speed->phiHz;
     desc->deviceCycles = [speed]() { return speed->phiTotal; };
+    desc->deviceCycleCounter = &speed->phiTotal;
+    // The VIC-IV's raster runs on the phi clock (deviceCycles()), warp or not
+    desc->rasterPosition = [speed, vic4](RasterPosition& r) {
+        r.clock = speed->phiTotal;
+        r.line = vic4->rasterLine();
+        r.cycleInLine = vic4->rasterCycle();
+        r.cyclesPerLine = vic4->cyclesPerLine();
+        r.linesPerFrame = vic4->linesPerFrame();
+        return true;
+    };
     desc->setCpuSpeedMHz = [vic4, bankCtrl](double mhz) {
         // Speed select bits as gs4510.vhdl decodes them (see kHalfRatioBySelect)
         int sel;

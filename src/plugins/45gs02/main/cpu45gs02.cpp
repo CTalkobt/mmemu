@@ -84,6 +84,8 @@ void MOS45GS02::setHypervisorRom(const uint8_t* data, uint32_t size) {
 }
 
 void MOS45GS02::enterHypervisor(uint16_t trapAddr) {
+    // Tell the debugger first: the PC is still where the trapping code resumes
+    if (m_observer) m_observer->onInterrupt(this, ExecutionObserver::InterruptKind::Trap);
     // Save current CPU state into virtualisation control registers
     m_hyperState.regA   = m_state.a;
     m_hyperState.regX   = m_state.x;
@@ -401,6 +403,7 @@ int MOS45GS02::step() {
     const bool window = !m_noInterrupt || m_endedViaFetch;
     if (m_nmiPending && !m_state.hypervisor && window) {
         const int c = interruptCycles();   // (reads the opcode it pre-empts)
+        if (m_observer) m_observer->onInterrupt(this, ExecutionObserver::InterruptKind::Nmi);
         m_nmiPending = false;
         m_flat32.prime = m_flat32.armed = false;
         push8((uint8_t)(m_state.pc >> 8));
@@ -419,6 +422,7 @@ int MOS45GS02::step() {
     // IRQ (level-sensitive: while the line is held and I is clear)
     if (irqPending && !m_state.hypervisor && window) {
         const int c = interruptCycles();
+        if (m_observer) m_observer->onInterrupt(this, ExecutionObserver::InterruptKind::Irq);
         m_internalIrq = false;
         m_flat32.prime = m_flat32.armed = false;
         push8((uint8_t)(m_state.pc >> 8));
@@ -2254,6 +2258,12 @@ int MOS45GS02::disassembleEntry(IBus* bus, uint32_t addr, void* entryOut) {
     }
 
     return e->bytes;
+}
+
+bool MOS45GS02::snapshotRegs(CpuRegSnapshot& out) const {
+    out.a = m_state.a; out.x = m_state.x; out.y = m_state.y; out.z = m_state.z;
+    out.b = m_state.b; out.p = m_state.p; out.sp = m_state.sp;
+    return true;
 }
 
 void MOS45GS02::saveState(uint8_t* buf) const { memcpy(buf, &m_state, sizeof(m_state)); }

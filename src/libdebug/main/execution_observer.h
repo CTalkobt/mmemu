@@ -7,6 +7,7 @@
 #include "libtoolchain/main/idisasm.h"
 
 struct MachineDescriptor;
+struct MapState;
 
 /**
  * Interface for observing CPU execution and memory events.
@@ -36,6 +37,27 @@ public:
      */
     virtual void onStepLite(ICore* cpu, uint32_t pc) {
         (void)cpu; (void)pc;
+    }
+
+    /** What a CPU took instead of its next instruction (onInterrupt). */
+    enum class InterruptKind : uint8_t { None = 0, Irq = 1, Nmi = 2, Trap = 3 };
+
+    /**
+     * Called when the CPU takes an interrupt or enters a trap handler (the
+     * MEGA65 hypervisor); the next onStep() is the handler's first
+     * instruction. Not every CPU reports it.
+     */
+    virtual void onInterrupt(ICore* cpu, InterruptKind kind) {
+        (void)cpu; (void)kind;
+    }
+
+    /**
+     * Called by a MAP unit (the MEGA65's MapMmu, as a bus it observes for
+     * writes) just before its memory map changes: MAP, hypervisor entry and
+     * exit, a reset, a loaded state. `before` is the map until now.
+     */
+    virtual void onMapChange(IBus* bus, const MapState& before) {
+        (void)bus; (void)before;
     }
 
     /**
@@ -99,6 +121,14 @@ public:
             if (!obs->onStep(cpu, bus, entry)) cont = false;
         }
         return cont;
+    }
+
+    void onInterrupt(ICore* cpu, InterruptKind kind) override {
+        for (auto* obs : m_observers) obs->onInterrupt(cpu, kind);
+    }
+
+    void onMapChange(IBus* bus, const MapState& before) override {
+        for (auto* obs : m_observers) obs->onMapChange(bus, before);
     }
 
     void onMachineLoad(MachineDescriptor* desc) override {

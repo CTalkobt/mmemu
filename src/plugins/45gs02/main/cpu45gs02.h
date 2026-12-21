@@ -133,6 +133,7 @@ public:
     int decodeEntry     (IBus* bus, uint32_t addr, void* entryOut)      override;
 
     // Snapshot support
+    bool   snapshotRegs(CpuRegSnapshot& out) const override;
     size_t stateSize()             const override { return sizeof(CPU45GS02State); }
     void   saveState(uint8_t* buf) const override;
     void   loadState(const uint8_t* buf) override;

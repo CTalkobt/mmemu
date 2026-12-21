@@ -159,10 +159,12 @@ public:
         std::fill(std::begin(m_fastResolved), std::end(m_fastResolved), false);
         m_physGen.fetch_add(1, std::memory_order_relaxed);
     }
+    const std::atomic<uint32_t>* physGeneration() const override { return &m_physGen; }
     bool isLoggingTranslations() const { return m_logTranslations; }
     bool isLoggingMemAccess() const { return m_logMemAccess; }
 
 private:
+    void noteMapChange(const MapState& next);
     std::string m_name;
     BusConfig   m_config;
     SparseMemoryBus* m_physBus;

@@ -5,6 +5,8 @@
 #include "include/mmemu_plugin_api.h"
 #include "libcore/main/image_loader.h"
 #include "include/util/logging.h"
+#include "imap_controller.h"
+#include "libcore/main/machine_desc.h"
 #include <iostream>
 #include <cstring>
 #include <sstream>
@@ -49,6 +51,7 @@ void DebugContext::resume() {
 void DebugContext::onStepLite(ICore* cpu, uint32_t pc) {
     updateReadsWanted();
     m_resumeSkipAddr = ~0u;   // the skip covers the next instruction only
+    if (!m_traceEnabled) return;
     TraceEntry& te = m_trace.pushNew();
     te.addr = pc;
     te.cycles = cpu->cycles();
@@ -61,30 +64,32 @@ bool DebugContext::onStep(ICore* cpu, IBus* bus, const DisasmEntry& entry) {
         if (!obs->onStep(cpu, bus, entry)) cont = false;
     }
 
+    const uint64_t cycles = cpu->cycles();
     // Capture raw instruction bytes and register values; the trace formats
     // them only when an entry is read (TraceBuffer::at), so stepping does no
     // string formatting or allocation.
-    TraceEntry& te = m_trace.pushNew();
-    te.addr = entry.addr;
-    const uint64_t cycles = cpu->cycles();
-    te.cycles = cycles;
-    int n = entry.bytes < TraceEntry::MAX_INSTR_BYTES ? entry.bytes : TraceEntry::MAX_INSTR_BYTES;
-    if (n < 0) n = 0;
-    static_assert(DisasmEntry::MAX_RAW == TraceEntry::MAX_INSTR_BYTES, "copied whole");
-    if (entry.rawLen >= n) std::memcpy(te.instr, entry.raw, TraceEntry::MAX_INSTR_BYTES);   // already read by the decoder (a fixed size: no branches)
-    else for (int i = 0; i < n; ++i) te.instr[i] = bus->peek8(entry.addr + i);
-    te.instrLen = (uint8_t)n;
-    // Registers: one saveState() snapshot when it fits (decoded on read),
-    // otherwise the non-internal register values. Both depend only on the CPU,
-    // so work out which to use once.
-    if (m_traceRegCpu != cpu) traceRegsFor(cpu);
-    if (m_traceStateSize > 0) {
-        cpu->saveState(te.cpuState);
-        te.cpuStateLen = (uint8_t)m_traceStateSize;
-    } else {
-        int k = 0;
-        for (int idx : m_traceRegIdx) te.rawRegs[k++] = cpu->regRead(idx);
-        te.rawRegCount = (uint8_t)k;
+    if (m_traceEnabled) {
+        TraceEntry& te = m_trace.pushNew();
+        te.addr = entry.addr;
+        te.cycles = cycles;
+        int n = entry.bytes < TraceEntry::MAX_INSTR_BYTES ? entry.bytes : TraceEntry::MAX_INSTR_BYTES;
+        if (n < 0) n = 0;
+        static_assert(DisasmEntry::MAX_RAW == TraceEntry::MAX_INSTR_BYTES, "copied whole");
+        if (entry.rawLen >= n) std::memcpy(te.instr, entry.raw, TraceEntry::MAX_INSTR_BYTES);   // already read by the decoder (a fixed size: no branches)
+        else for (int i = 0; i < n; ++i) te.instr[i] = bus->peek8(entry.addr + i);
+        te.instrLen = (uint8_t)n;
+        // Registers: one saveState() snapshot when it fits (decoded on read),
+        // otherwise the non-internal register values. Both depend only on the CPU,
+        // so work out which to use once.
+        if (m_traceRegCpu != cpu) traceRegsFor(cpu);
+        if (m_traceStateSize > 0) {
+            cpu->saveState(te.cpuState);
+            te.cpuStateLen = (uint8_t)m_traceStateSize;
+        } else {
+            int k = 0;
+            for (int idx : m_traceRegIdx) te.rawRegs[k++] = cpu->regRead(idx);
+            te.rawRegCount = (uint8_t)k;
+        }
     }
 
     // Track cycle count for Lua event system
@@ -97,6 +102,7 @@ bool DebugContext::onStep(ICore* cpu, IBus* bus, const DisasmEntry& entry) {
         m_resumeSkipAddr = ~0u;
         if (skip) {
             trackStack(cpu, entry);
+            if (m_history.enabled()) recordHistory(cpu, bus, entry, cycles);
             return true;
         }
     }
@@ -119,12 +125,86 @@ bool DebugContext::onStep(ICore* cpu, IBus* bus, const DisasmEntry& entry) {
     if (!cont) return false;
 
     trackStack(cpu, entry);
+    // Only an instruction that runs: one a breakpoint stopped comes again on resume
+    if (m_history.enabled()) recordHistory(cpu, bus, entry, cycles);
     // The KERNAL and BASIC call logs run only at debug level: check it here,
     // not in a call on every step
     if (!m_kernalLog || !m_basicLog) lookUpCallLogs();
     if (m_kernalLog->should_log(spdlog::level::debug)) monitorKernal(cpu, entry);
     if (m_basicLog->should_log(spdlog::level::debug)) monitorBasic(cpu, entry);
     return true;
+}
+
+// The history's record of one instruction, inline in onStep: it runs on
+// every instruction while history() is on. The rare cases are out of line.
+inline void DebugContext::recordHistory(ICore* cpu, IBus* bus, const DisasmEntry& entry, uint64_t cycles) {
+    if (cpu != m_histCpu) historyCpuChanged(cpu);
+    const uint32_t pc = entry.addr;
+    HistoryInstr& r = m_history.pushInstr(pc);
+    r.cycles = cycles;
+    r.clock = m_histClock ? *m_histClock : 0;
+    r.pc = pc;
+    // The physical address: a page's answer is kept while the MAP unit's
+    // generation stays (it moves on every change to the memory map)
+    if (!m_histMap) r.physPc = pc;
+    else if ((pc >> 8) == m_histPage && m_histGen && m_histGen->load(std::memory_order_relaxed) == m_histPageGen)
+        r.physPc = m_histPageBase + (pc & 0xFF);
+    else r.physPc = historyPhysNewPage(pc);
+    if (m_histFastRegs) cpu->snapshotRegs(r.regs);   // straight into the record
+    else historyRegsByName(cpu, r.regs);
+    const int len = entry.bytes;
+    r.len = (uint8_t)len;
+    if (entry.rawLen >= 4 || entry.rawLen >= len) std::memcpy(r.bytes, entry.raw, 4);   // read by the decoder
+    else historyBytesByPeek(bus, entry, r.bytes);
+    r.flags = (uint8_t)(r.flags                                  // the interrupt kind, if a handler starts here
+                        | (entry.isCall ? HistoryInstr::CALL : 0)
+                        | (entry.isReturn ? HistoryInstr::RETURN : 0)
+                        | (entry.stackOp == StackOp::BRK ? HistoryInstr::BRK : 0));
+    r.reserved = 0;
+}
+
+uint32_t DebugContext::historyPhysNewPage(uint32_t pc) {
+    if (pc > 0xFFFF || !m_histGen) return m_histMap->resolvePhysical(pc);   // no page cache to keep
+    const uint32_t gen = m_histGen->load(std::memory_order_relaxed);   // before the answer it labels
+    m_histPageBase = m_histMap->resolvePhysical(pc & 0xFF00);
+    m_histPage = pc >> 8;
+    m_histPageGen = gen;
+    return m_histPageBase + (pc & 0xFF);
+}
+
+void DebugContext::historyRegsByName(ICore* cpu, CpuRegSnapshot& out) {
+    auto rd = [&](int k) -> uint32_t { return m_histRegIdx[k] >= 0 ? cpu->regRead(m_histRegIdx[k]) : 0; };
+    out.a = (uint8_t)rd(0); out.x = (uint8_t)rd(1); out.y = (uint8_t)rd(2);
+    out.z = (uint8_t)rd(3); out.b = (uint8_t)rd(4); out.p = (uint8_t)rd(5);
+    out.sp = (uint16_t)rd(6);
+}
+
+void DebugContext::historyBytesByPeek(IBus* bus, const DisasmEntry& entry, uint8_t* out) {
+    for (int i = 0; i < 4; ++i) out[i] = i < entry.bytes ? bus->peek8(entry.addr + i) : 0;
+}
+
+void DebugContext::historyCpuChanged(ICore* cpu) {
+    m_histCpu = cpu;
+    m_histCpuBus = cpu->getDataBus();
+    m_histMap = cpu->getMapMmu();
+    m_histGen = m_histMap ? m_histMap->physGeneration() : nullptr;
+    m_histPage = ~0u;
+    CpuRegSnapshot probe;
+    m_histFastRegs = cpu->snapshotRegs(probe);
+    static const char* const names[7] = {"A", "X", "Y", "Z", "B", "P", "SP"};
+    for (int k = 0; k < 7; ++k) m_histRegIdx[k] = cpu->regIndexByName(names[k]);
+}
+
+void DebugContext::onMapChange(IBus* bus, const MapState& before) {
+    for (auto* obs : *m_globalObs) obs->onMapChange(bus, before);
+    if (m_history.enabled()) m_history.pushMapChange(m_histClock ? *m_histClock : 0, before);
+}
+
+void DebugContext::onInterrupt(ICore* cpu, InterruptKind kind) {
+    for (auto* obs : *m_globalObs) obs->onInterrupt(cpu, kind);
+    // Called before the CPU moves to the handler: its PC is where the
+    // interrupted code resumes
+    if (m_history.enabled()) m_history.noteInterrupt((uint8_t)kind, cpu->pc());
 }
 
 // onStep's rare paths, out of line so the per-step path stays small
@@ -264,8 +344,14 @@ void DebugContext::trackStackOp(ICore* cpu, const DisasmEntry& entry) {
 void DebugContext::onMemoryWrite(IBus* bus, uint32_t addr, uint8_t before, uint8_t after) {
     if (!m_globalObs->empty()) forwardWrite(bus, addr, before, after);
 
+    if (m_history.enabled()) {
+        if (!m_histCpu && m_cpu) historyCpuChanged(m_cpu);   // a write before the first step
+        m_history.pushWrite(m_histClock ? *m_histClock : 0, addr, before, after,
+                            bus == m_histCpuBus ? HistoryWrite::BUS_CPU : HistoryWrite::BUS_PHYS);
+    }
+
     // Record memory write for undo support (time-travel debugging)
-    if (TraceEntry* cur = m_trace.current()) {
+    if (TraceEntry* cur = m_traceEnabled ? m_trace.current() : nullptr) {
         cur->memWrites.push_back({addr, before});
     }
 
@@ -310,6 +396,8 @@ void DebugContext::onMemoryRead(IBus* bus, uint32_t addr, uint8_t val) {
 
 void DebugContext::onMachineLoad(MachineDescriptor* desc) {
     m_lastPausedAddr = m_resumeSkipAddr = ~0u;   // a stop on the old machine skips nothing (#438)
+    m_histCpu = nullptr;   // the history looks at the CPU's buses and MAP afresh
+    if (desc) m_histClock = desc->deviceCycleCounter;
     for (auto* obs : *m_globalObs) {
         obs->onMachineLoad(desc);
     }

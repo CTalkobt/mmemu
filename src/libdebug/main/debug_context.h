@@ -3,6 +3,7 @@
 #include "execution_observer.h"
 #include "breakpoint_list.h"
 #include "trace_buffer.h"
+#include "execution_history.h"
 #include "stack_trace.h"
 #include "memory_heatmap.h"
 #include "lua_event_registry.h"
@@ -34,9 +35,27 @@ public:
     void onMemoryWrite(IBus* bus, uint32_t addr, uint8_t before, uint8_t after) override;
     void onMemoryRead(IBus* bus, uint32_t addr, uint8_t val) override;
     void onMachineLoad(MachineDescriptor* desc) override;
+    void onInterrupt(ICore* cpu, InterruptKind kind) override;
+    void onMapChange(IBus* bus, const MapState& before) override;
 
     BreakpointList& breakpoints() { return m_breakpoints; }
     TraceBuffer&    trace()       { return m_trace; }
+    /**
+     * Fixed-size records of every instruction and memory write, read in bulk
+     * (execution_history.h); off until history().enable(). Writes come from
+     * the buses this context observes for writes.
+     */
+    ExecutionHistory& history()   { return m_history; }
+    /**
+     * The per-step trace (trace(), reverseStep()) on or off; on by default.
+     * A front end that keeps its own history from history() can turn it off
+     * and save its register snapshot and write list on every instruction.
+     */
+    /** The counter the history stamps records with (MachineDescriptor::
+     *  deviceCycleCounter, taken from onMachineLoad); null stamps 0. */
+    void setHistoryClock(const uint64_t* clock) { m_histClock = clock; }
+    void setTraceEnabled(bool on) { if (!on) m_trace.clear(); m_traceEnabled = on; }   // off: nothing left to reverse
+    bool isTraceEnabled() const   { return m_traceEnabled; }
     StackTrace&     stackTrace()  { return m_stackTrace; }
     SymbolTable&    symbols()     { return m_symbols; }
     VariableSymbolTable& variables() { return m_variables; }
@@ -110,6 +129,12 @@ private:
     __attribute__((noinline)) void checkReadWatch(uint32_t addr);
     __attribute__((noinline)) void checkWriteWatch(uint32_t addr);
     __attribute__((noinline)) void traceRegsFor(ICore* cpu);
+    inline void recordHistory(ICore* cpu, IBus* bus, const DisasmEntry& entry, uint64_t cycles);
+    // its rare paths, out of line
+    __attribute__((noinline)) void historyCpuChanged(ICore* cpu);
+    __attribute__((noinline)) uint32_t historyPhysNewPage(uint32_t pc);
+    __attribute__((noinline)) void historyRegsByName(ICore* cpu, CpuRegSnapshot& out);
+    __attribute__((noinline)) void historyBytesByPeek(IBus* bus, const DisasmEntry& entry, uint8_t* out);
     // Whether onMemoryRead has anything to do, worked out before each
     // instruction (its reads come after): what it looks at can change from
     // outside at any time, through breakpoints(), heatmap() or the global list
@@ -128,6 +153,18 @@ private:
 
     BreakpointList m_breakpoints;
     TraceBuffer    m_trace;
+    ExecutionHistory m_history;
+    // history's view of the CPU, worked out when it changes (historyCpuChanged)
+    ICore*          m_histCpu = nullptr;
+    IBus*           m_histCpuBus = nullptr;      // writes on it are BUS_CPU
+    IMapController* m_histMap = nullptr;         // resolvePhysical() for physPc
+    const uint64_t* m_histClock = nullptr;       // the device clock the records are stamped with
+    const std::atomic<uint32_t>* m_histGen = nullptr;   // its physGeneration(), if any
+    uint32_t        m_histPage = ~0u;            // the last page resolved, its base and generation
+    uint32_t        m_histPageBase = 0;
+    uint32_t        m_histPageGen = 0;
+    bool            m_histFastRegs = false;      // snapshotRegs() works
+    int             m_histRegIdx[7] = {-1, -1, -1, -1, -1, -1, -1};   // A X Y Z B P SP otherwise
     StackTrace     m_stackTrace;
     SymbolTable    m_symbols;
     VariableSymbolTable m_variables;
@@ -147,6 +184,7 @@ private:
     ICore* m_stackRegCpu = nullptr;
     int    m_stackRegIdx[5] = {-1, -1, -1, -1, -1};
     std::vector<SystemSnapshot> m_snapshots;
+    bool        m_traceEnabled    = true;
     bool        m_paused          = false;
     bool        m_pauseOnBrk      = true;  // Pause on BRK instruction (default enabled)
     uint32_t    m_lastPausedAddr  = ~0u;
