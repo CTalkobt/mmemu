@@ -6,6 +6,7 @@
 #include "libcore/main/image_loader.h"
 #include "include/util/logging.h"
 #include "imap_controller.h"
+#include "libcore/main/machine_desc.h"
 #include <iostream>
 #include <cstring>
 #include <sstream>
@@ -141,6 +142,7 @@ inline void DebugContext::recordHistory(ICore* cpu, IBus* bus, const DisasmEntry
     const uint32_t pc = entry.addr;
     HistoryInstr& r = m_history.pushInstr(pc);
     r.cycles = cycles;
+    r.clock = m_histClock ? *m_histClock : 0;
     r.pc = pc;
     // The physical address: a page's answer is kept while the MAP unit's
     // generation stays (it moves on every change to the memory map)
@@ -191,6 +193,11 @@ void DebugContext::historyCpuChanged(ICore* cpu) {
     m_histFastRegs = cpu->snapshotRegs(probe);
     static const char* const names[7] = {"A", "X", "Y", "Z", "B", "P", "SP"};
     for (int k = 0; k < 7; ++k) m_histRegIdx[k] = cpu->regIndexByName(names[k]);
+}
+
+void DebugContext::onMapChange(IBus* bus, const MapState& before) {
+    for (auto* obs : *m_globalObs) obs->onMapChange(bus, before);
+    if (m_history.enabled()) m_history.pushMapChange(m_histClock ? *m_histClock : 0, before);
 }
 
 void DebugContext::onInterrupt(ICore* cpu, InterruptKind kind) {
@@ -339,7 +346,7 @@ void DebugContext::onMemoryWrite(IBus* bus, uint32_t addr, uint8_t before, uint8
 
     if (m_history.enabled()) {
         if (!m_histCpu && m_cpu) historyCpuChanged(m_cpu);   // a write before the first step
-        m_history.pushWrite(addr, before, after,
+        m_history.pushWrite(m_histClock ? *m_histClock : 0, addr, before, after,
                             bus == m_histCpuBus ? HistoryWrite::BUS_CPU : HistoryWrite::BUS_PHYS);
     }
 
@@ -390,6 +397,7 @@ void DebugContext::onMemoryRead(IBus* bus, uint32_t addr, uint8_t val) {
 void DebugContext::onMachineLoad(MachineDescriptor* desc) {
     m_lastPausedAddr = m_resumeSkipAddr = ~0u;   // a stop on the old machine skips nothing (#438)
     m_histCpu = nullptr;   // the history looks at the CPU's buses and MAP afresh
+    if (desc) m_histClock = desc->deviceCycleCounter;
     for (auto* obs : *m_globalObs) {
         obs->onMachineLoad(desc);
     }

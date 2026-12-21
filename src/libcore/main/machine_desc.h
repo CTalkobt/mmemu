@@ -11,6 +11,21 @@
 #include <map>
 
 /**
+ * Where the video chip's raster is now, against the machine's device clock
+ * (MachineDescriptor::rasterPosition), to place a deviceCycles() stamp
+ * (the debugger's history) on a raster line: the stamp's line is
+ * line + floor((cycleInLine + stamp - clock) / cyclesPerLine), modulo
+ * linesPerFrame, and a frame starts where that wraps.
+ */
+struct RasterPosition {
+    uint64_t clock = 0;        ///< deviceCycles() now
+    int      line = 0;         ///< the raster line being drawn (the chip's own count, from 0)
+    int      cycleInLine = 0;  ///< device cycles into it
+    int      cyclesPerLine = 0;
+    int      linesPerFrame = 0;
+};
+
+/**
  * Slot for a CPU in a machine.
  */
 struct CpuSlot {
@@ -302,6 +317,12 @@ struct MachineDescriptor {
     double                      clockHz = 0;
     /** Device cycles elapsed; unset = the main CPU's cycle count. */
     std::function<uint64_t()>   deviceCycles;
+    /** deviceCycles() as a counter to read directly (null if the machine has
+     *  none): the debugger's history stamps each record with it. */
+    const uint64_t*             deviceCycleCounter = nullptr;
+    /** The raster now, against deviceCycles() (RasterPosition); false or
+     *  unset when the machine has no such video chip. */
+    std::function<bool(RasterPosition&)> rasterPosition;
     /** Run unpaced; used by machines without getWarp/setWarp. */
     bool                        maxSpeed = true;
 

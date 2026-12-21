@@ -6,15 +6,18 @@ static size_t roundUpPow2(size_t n) {
     return p;
 }
 
-void ExecutionHistory::enable(size_t instrCapacity, size_t writeCapacity) {
+void ExecutionHistory::enable(size_t instrCapacity, size_t writeCapacity, size_t mapCapacity) {
     m_instrs.assign(roundUpPow2(instrCapacity), HistoryInstr{});
     m_writes.assign(roundUpPow2(writeCapacity), HistoryWrite{});
+    m_maps.assign(roundUpPow2(mapCapacity), HistoryMapChange{});
     m_instrMask = m_instrs.size() - 1;
     m_writeMask = m_writes.size() - 1;
+    m_mapMask = m_maps.size() - 1;
     // Sequence numbers keep rising, so a reader's position stays meaningful;
     // what came before is gone (dropped) once the rings start afresh
     m_instrBase = m_instrSeq;
     m_writeBase = m_writeSeq;
+    m_mapBase = m_mapSeq;
     m_pendingInterrupt = 0;
     m_lastValid = false;
     m_enabled = true;
@@ -26,9 +29,11 @@ void ExecutionHistory::disable() {
     m_pendingInterrupt = 0;
     std::vector<HistoryInstr>().swap(m_instrs);
     std::vector<HistoryWrite>().swap(m_writes);
-    m_instrMask = m_writeMask = 0;
+    std::vector<HistoryMapChange>().swap(m_maps);
+    m_instrMask = m_writeMask = m_mapMask = 0;
     m_instrBase = m_instrSeq;
     m_writeBase = m_writeSeq;
+    m_mapBase = m_mapSeq;
 }
 
 template <typename T>
@@ -64,4 +69,8 @@ int ExecutionHistory::readInstrs(uint64_t fromSeq, uint32_t currentPc, HistorySp
 
 int ExecutionHistory::readWrites(uint64_t fromSeq, HistorySpan<HistoryWrite> out[2], uint64_t* dropped) {
     return spans(m_writes, m_writeMask, m_writeBase, m_writeSeq, fromSeq, out, dropped);
+}
+
+int ExecutionHistory::readMapChanges(uint64_t fromSeq, HistorySpan<HistoryMapChange> out[2], uint64_t* dropped) {
+    return spans(m_maps, m_mapMask, m_mapBase, m_mapSeq, fromSeq, out, dropped);
 }

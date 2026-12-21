@@ -4,9 +4,10 @@
 #include <cstdint>
 #include <vector>
 #include "libcore/main/icore.h"   // CpuRegSnapshot
+#include "imap_controller.h"       // MapState
 
 /**
- * One instruction as it was about to run (ExecutionHistory). 32 bytes, POD.
+ * One instruction as it was about to run (ExecutionHistory). 40 bytes, POD.
  */
 struct HistoryInstr {
     /** flags: what kind of instruction it was and how control left it. */
@@ -21,7 +22,10 @@ struct HistoryInstr {
     static constexpr uint8_t INT_SHIFT = 4;
     static constexpr uint8_t INT_MASK  = 0x30;
 
-    uint64_t cycles;    ///< CPU cycles before it ran
+    uint64_t cycles;    ///< CPU cycles before it ran (the CPU's own, at its speed)
+    /** The machine's device clock before it ran (MachineDescriptor::
+     *  deviceCycleCounter; 0 without one): RasterPosition places it on a line. */
+    uint64_t clock;
     uint32_t pc;        ///< CPU address
     uint32_t physPc;    ///< physical address (the MAP's resolvePhysical), or pc with no MAP
     CpuRegSnapshot regs;  ///< A X Y Z B P SP before it ran (0 where the CPU has none)
@@ -33,22 +37,37 @@ struct HistoryInstr {
     int interruptKind() const { return (flags & INT_MASK) >> INT_SHIFT; }
 };
 static_assert(sizeof(CpuRegSnapshot) == 8, "CpuRegSnapshot packs into 8 bytes");
-static_assert(sizeof(HistoryInstr) == 32, "HistoryInstr is 32 bytes");
+static_assert(sizeof(HistoryInstr) == 40, "HistoryInstr is 40 bytes");
 
 /**
- * One memory write as a bus reported it (ExecutionHistory). 16 bytes, POD.
+ * One memory write as a bus reported it (ExecutionHistory). 24 bytes, POD.
  */
 struct HistoryWrite {
     static constexpr uint8_t BUS_CPU  = 0;  ///< the CPU's own bus: addr is a CPU address
     static constexpr uint8_t BUS_PHYS = 1;  ///< any other bus (MEGA65: physical, DMA included)
 
     uint64_t instrSeq;  ///< sequence number of the latest instruction before it
+    /** The device clock when it was reported: a CPU write carries its
+     *  instruction's start (the clock moves on after it), a DMA write its own. */
+    uint64_t clock;
     uint32_t addr;
     uint8_t  before, after;
     uint8_t  bus;
     uint8_t  reserved;
 };
-static_assert(sizeof(HistoryWrite) == 16, "HistoryWrite is 16 bytes");
+static_assert(sizeof(HistoryWrite) == 24, "HistoryWrite is 24 bytes");
+
+/**
+ * A change to the memory map (ExecutionHistory): the map until then, so a
+ * reverse step can put it back. POD.
+ */
+struct HistoryMapChange {
+    /** The first instruction that runs under the new map: the change came
+     *  after instruction instrSeq - 1 (a MAP, a trap) and before this one. */
+    uint64_t instrSeq;
+    uint64_t clock;     ///< the device clock when it changed
+    MapState before;    ///< the map until then
+};
 
 /** A contiguous run of records starting at sequence number `firstSeq`. */
 template <typename T>
@@ -60,7 +79,7 @@ struct HistorySpan {
 
 /**
  * The debugger's execution history (#490): fixed-size records of every
- * instruction and every memory write, in two rings, for a front end that
+ * instruction, every memory write and every memory map change, in three rings, for a front end that
  * records history (m65ide) to read in bulk instead of observing each step.
  *
  * Off until enable(). Sequence numbers count from 0 and keep rising across
@@ -72,16 +91,18 @@ struct HistorySpan {
 class ExecutionHistory {
 public:
     /** Start recording; capacities round up to a power of two (min 16). Clears the rings. */
-    void enable(size_t instrCapacity, size_t writeCapacity);
+    void enable(size_t instrCapacity, size_t writeCapacity, size_t mapCapacity = 1024);
     /** Stop recording and free the rings. Sequence numbers carry on from where they were. */
     void disable();
     bool enabled() const { return m_enabled; }
 
     size_t instrCapacity() const { return m_instrs.size(); }
     size_t writeCapacity() const { return m_writes.size(); }
+    size_t mapCapacity() const { return m_maps.size(); }
     /** Sequence number the next instruction / write will get. */
     uint64_t nextInstrSeq() const { return m_instrSeq; }
     uint64_t nextWriteSeq() const { return m_writeSeq; }
+    uint64_t nextMapSeq() const { return m_mapSeq; }
 
     /**
      * Instructions from `fromSeq` to the newest, as up to two spans (two when
@@ -93,6 +114,8 @@ public:
                    uint64_t* dropped = nullptr);
     /** Writes from `fromSeq` on, as readInstrs. */
     int readWrites(uint64_t fromSeq, HistorySpan<HistoryWrite> out[2], uint64_t* dropped = nullptr);
+    /** Memory map changes from `fromSeq` on (their own sequence), as readInstrs. */
+    int readMapChanges(uint64_t fromSeq, HistorySpan<HistoryMapChange> out[2], uint64_t* dropped = nullptr);
 
     // ---- Recording (DebugContext) ----
 
@@ -115,15 +138,23 @@ public:
         settleTaken(returnPc);
         m_pendingInterrupt = (uint8_t)((kind << HistoryInstr::INT_SHIFT) & HistoryInstr::INT_MASK);
     }
-    void pushWrite(uint32_t addr, uint8_t before, uint8_t after, uint8_t bus) {
+    void pushWrite(uint64_t clock, uint32_t addr, uint8_t before, uint8_t after, uint8_t bus) {
         HistoryWrite& w = m_writes[m_writeSeq & m_writeMask];
         ++m_writeSeq;
         w.instrSeq = m_instrSeq ? m_instrSeq - 1 : 0;
+        w.clock = clock;
         w.addr = addr;
         w.before = before;
         w.after = after;
         w.bus = bus;
         w.reserved = 0;
+    }
+    void pushMapChange(uint64_t clock, const MapState& before) {
+        HistoryMapChange& m = m_maps[m_mapSeq & m_mapMask];
+        ++m_mapSeq;
+        m.instrSeq = m_instrSeq;
+        m.clock = clock;
+        m.before = before;
     }
 
 private:
@@ -142,9 +173,10 @@ private:
     bool m_enabled = false;
     std::vector<HistoryInstr> m_instrs;
     std::vector<HistoryWrite> m_writes;
-    uint64_t m_instrMask = 0, m_writeMask = 0;
-    uint64_t m_instrSeq = 0, m_writeSeq = 0;
-    uint64_t m_instrBase = 0, m_writeBase = 0;   // first sequence numbers since enable()
+    std::vector<HistoryMapChange> m_maps;
+    uint64_t m_instrMask = 0, m_writeMask = 0, m_mapMask = 0;
+    uint64_t m_instrSeq = 0, m_writeSeq = 0, m_mapSeq = 0;
+    uint64_t m_instrBase = 0, m_writeBase = 0, m_mapBase = 0;   // first sequence numbers since enable()
     uint8_t  m_pendingInterrupt = 0;
     bool     m_lastValid = false;   // the newest record's TAKEN is still open
 };

@@ -115,10 +115,10 @@ TEST_CASE(history_writes_tagged_with_instruction) {
     ExecutionHistory h;
     h.enable(16, 16);
     push(h, 0x1000, 3);
-    h.pushWrite(0xD020, 0x06, 0x01, HistoryWrite::BUS_CPU);
-    h.pushWrite(0xFFD3020, 0x06, 0x01, HistoryWrite::BUS_PHYS);
+    h.pushWrite(100, 0xD020, 0x06, 0x01, HistoryWrite::BUS_CPU);
+    h.pushWrite(100, 0xFFD3020, 0x06, 0x01, HistoryWrite::BUS_PHYS);
     push(h, 0x1003, 1);
-    h.pushWrite(0x0400, 0x20, 0x41, HistoryWrite::BUS_CPU);
+    h.pushWrite(103, 0x0400, 0x20, 0x41, HistoryWrite::BUS_CPU);
     HistorySpan<HistoryWrite> w[2];
     uint64_t dropped = 0;
     ASSERT_EQ(h.readWrites(0, w, &dropped), 1);
@@ -129,12 +129,39 @@ TEST_CASE(history_writes_tagged_with_instruction) {
     ASSERT_EQ(w[0].data[1].addr, (uint32_t)0xFFD3020);
     ASSERT_EQ(w[0].data[1].bus, HistoryWrite::BUS_PHYS);
     ASSERT_EQ(w[0].data[2].instrSeq, (uint64_t)1);
+    ASSERT_EQ(w[0].data[0].clock, (uint64_t)100);
+    ASSERT_EQ(w[0].data[2].clock, (uint64_t)103);
     ASSERT_EQ(w[0].data[2].before, 0x20);
     ASSERT_EQ(w[0].data[2].after, 0x41);
     // The write ring wraps on its own
-    for (int i = 0; i < 20; i++) h.pushWrite(i, 0, 1, HistoryWrite::BUS_CPU);
+    for (int i = 0; i < 20; i++) h.pushWrite(200 + i, i, 0, 1, HistoryWrite::BUS_CPU);
     ASSERT(h.readWrites(0, w, &dropped) >= 1);
     ASSERT_EQ(dropped, (uint64_t)7);
+}
+
+TEST_CASE(history_map_changes) {
+    ExecutionHistory h;
+    h.enable(16, 16, 4);
+    ASSERT_EQ(h.mapCapacity(), (size_t)16);
+    push(h, 0x2000, 1);   // a MAP: the change comes after it
+    MapState before{};
+    before.offsets[2] = 0x12300;
+    before.enables = 0x0C;
+    before.megabyteLow = 0x100000;
+    h.pushMapChange(500, before);
+    HistorySpan<HistoryMapChange> m[2];
+    uint64_t dropped = 9;
+    ASSERT_EQ(h.readMapChanges(0, m, &dropped), 1);
+    ASSERT_EQ(dropped, (uint64_t)0);
+    ASSERT_EQ(m[0].count, (size_t)1);
+    ASSERT_EQ(m[0].data[0].instrSeq, (uint64_t)1);   // the first instruction under the new map
+    ASSERT_EQ(m[0].data[0].clock, (uint64_t)500);
+    ASSERT_EQ(m[0].data[0].before.offsets[2], (uint32_t)0x12300);
+    ASSERT_EQ(m[0].data[0].before.enables, 0x0C);
+    ASSERT_EQ(m[0].data[0].before.megabyteLow, (uint32_t)0x100000);
+    for (int i = 0; i < 20; i++) h.pushMapChange(600 + i, before);
+    ASSERT(h.readMapChanges(0, m, &dropped) >= 1);
+    ASSERT_EQ(dropped, (uint64_t)5);   // 21 changes, 16 kept
 }
 
 #include "libdebug/main/debug_context.h"

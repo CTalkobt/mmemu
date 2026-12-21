@@ -1734,6 +1734,53 @@ TEST_CASE(mega65_execution_history_at_ready) {
     ASSERT_EQ(takenBad, 0);
     ASSERT(irqs >= 2);
 
+    // Stamps: the device clock, rising; placed on the raster through
+    // rasterPosition, the KERNAL's IRQ handler starts on the raster IRQ's line
+    RasterPosition rp;
+    ASSERT(desc->rasterPosition && desc->rasterPosition(rp));
+    ASSERT_EQ(rp.clock, desc->deviceCycles());
+    ASSERT(rp.cyclesPerLine == 63 || rp.cyclesPerLine == 65);
+    const int irqLine = 255;   // the KERNAL's raster IRQ
+    auto lineOf = [&](uint64_t stamp) {
+        const int64_t c = (int64_t)rp.cycleInLine + (int64_t)stamp - (int64_t)rp.clock;
+        int64_t lines = c >= 0 ? c / rp.cyclesPerLine : -((-c + rp.cyclesPerLine - 1) / rp.cyclesPerLine);
+        int64_t l = (rp.line + lines) % rp.linesPerFrame;
+        return (int)(l < 0 ? l + rp.linesPerFrame : l);
+    };
+    int clockBad = 0;
+    for (size_t i = 1; i < recs.size(); i++) if (recs[i].clock < recs[i - 1].clock) clockBad++;
+    ASSERT_EQ(clockBad, 0);
+    int onLine = 0, irqSeen = 0;
+    for (const auto& r : recs)
+        if (r.interruptKind() == 1) {
+            irqSeen++;
+            const int l = lineOf(r.clock);
+            if (l == irqLine) onLine++;
+        }
+    ASSERT_EQ(onLine, irqSeen);   // every one (they all start within a line of the IRQ)
+
+    // A memory map change: the history keeps the map before it, from the
+    // next instruction on; a loaded state counts too
+    HistorySpan<HistoryMapChange> mc[2];
+    const uint64_t mapSeq0 = dbg.history().nextMapSeq();
+    const MapState oldMap = mmu->getMapState();
+    MapState newMap = oldMap;
+    newMap.enables ^= 0x04;
+    newMap.offsets[2] = 0x34500;
+    mmu->setMapState(newMap);
+    mmu->setMapState(newMap);   // no change: nothing recorded
+    std::vector<uint8_t> saved(mmu->stateSize());
+    std::memcpy(saved.data(), &oldMap, sizeof(MapState));
+    mmu->loadState(saved.data());
+    ASSERT_EQ(dbg.history().readMapChanges(mapSeq0, mc, &dropped), 1);
+    ASSERT_EQ(mc[0].count, (size_t)2);
+    ASSERT_EQ(mc[0].data[0].instrSeq, dbg.history().nextInstrSeq());
+    ASSERT_EQ(mc[0].data[0].before.enables, oldMap.enables);
+    ASSERT_EQ(mc[0].data[0].before.offsets[2], oldMap.offsets[2]);
+    ASSERT_EQ(mc[0].data[1].before.enables, newMap.enables);
+    ASSERT_EQ(mc[0].data[1].before.offsets[2], (uint32_t)0x34500);
+    ASSERT_EQ(mc[0].data[1].clock, desc->deviceCycles());
+
     // The newest record against the trace and the machine as it is now
     const HistoryInstr& last = recs.back();
     const TraceEntry& te = dbg.trace().at(dbg.trace().size() - 1);

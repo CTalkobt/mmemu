@@ -197,7 +197,19 @@ void MapMmu::setHypervisorOverlay(std::function<bool()> isActive,
     invalidateFastPages();
 }
 
+// The write observer (the debugger) hears of a change before it happens,
+// with the map until now (ExecutionObserver::onMapChange)
+void MapMmu::noteMapChange(const MapState& next) {
+    if (!m_observer) return;
+    const MapState& cur = m_mapState;
+    bool same = cur.enables == next.enables && cur.megabyteLow == next.megabyteLow &&
+                cur.megabyteHigh == next.megabyteHigh;
+    for (int i = 0; i < 8 && same; i++) same = cur.offsets[i] == next.offsets[i];
+    if (!same) m_observer->onMapChange(this, cur);
+}
+
 void MapMmu::setMapState(const MapState& state) {
+    noteMapChange(state);
     auto* log = mapLog();
     if (log->should_log(spdlog::level::debug)) {
         log->debug("setMapState: enables=${:02X} mbLow=${:07X} mbHigh=${:07X}",
@@ -214,6 +226,9 @@ void MapMmu::reset() {
 }
 
 void MapMmu::clearMapState() {
+    MapState none;
+    std::memset(&none, 0, sizeof(MapState));
+    noteMapChange(none);
     std::memset(&m_mapState, 0, sizeof(MapState));
     invalidateFastPages();
 }
@@ -227,6 +242,9 @@ void MapMmu::saveState(uint8_t *buf) const {
 }
 
 void MapMmu::loadState(const uint8_t *buf) {
+    MapState next;
+    std::memcpy(&next, buf, sizeof(MapState));
+    noteMapChange(next);
     std::memcpy(&m_mapState, buf, sizeof(MapState));
     invalidateFastPages();
 }

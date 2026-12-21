@@ -36,6 +36,7 @@ public:
     void onMemoryRead(IBus* bus, uint32_t addr, uint8_t val) override;
     void onMachineLoad(MachineDescriptor* desc) override;
     void onInterrupt(ICore* cpu, InterruptKind kind) override;
+    void onMapChange(IBus* bus, const MapState& before) override;
 
     BreakpointList& breakpoints() { return m_breakpoints; }
     TraceBuffer&    trace()       { return m_trace; }
@@ -50,6 +51,9 @@ public:
      * A front end that keeps its own history from history() can turn it off
      * and save its register snapshot and write list on every instruction.
      */
+    /** The counter the history stamps records with (MachineDescriptor::
+     *  deviceCycleCounter, taken from onMachineLoad); null stamps 0. */
+    void setHistoryClock(const uint64_t* clock) { m_histClock = clock; }
     void setTraceEnabled(bool on) { if (!on) m_trace.clear(); m_traceEnabled = on; }   // off: nothing left to reverse
     bool isTraceEnabled() const   { return m_traceEnabled; }
     StackTrace&     stackTrace()  { return m_stackTrace; }
@@ -154,6 +158,7 @@ private:
     ICore*          m_histCpu = nullptr;
     IBus*           m_histCpuBus = nullptr;      // writes on it are BUS_CPU
     IMapController* m_histMap = nullptr;         // resolvePhysical() for physPc
+    const uint64_t* m_histClock = nullptr;       // the device clock the records are stamped with
     const std::atomic<uint32_t>* m_histGen = nullptr;   // its physGeneration(), if any
     uint32_t        m_histPage = ~0u;            // the last page resolved, its base and generation
     uint32_t        m_histPageBase = 0;

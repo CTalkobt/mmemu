@@ -7,6 +7,7 @@
 #include "libtoolchain/main/idisasm.h"
 
 struct MachineDescriptor;
+struct MapState;
 
 /**
  * Interface for observing CPU execution and memory events.
@@ -48,6 +49,15 @@ public:
      */
     virtual void onInterrupt(ICore* cpu, InterruptKind kind) {
         (void)cpu; (void)kind;
+    }
+
+    /**
+     * Called by a MAP unit (the MEGA65's MapMmu, as a bus it observes for
+     * writes) just before its memory map changes: MAP, hypervisor entry and
+     * exit, a reset, a loaded state. `before` is the map until now.
+     */
+    virtual void onMapChange(IBus* bus, const MapState& before) {
+        (void)bus; (void)before;
     }
 
     /**
@@ -115,6 +125,10 @@ public:
 
     void onInterrupt(ICore* cpu, InterruptKind kind) override {
         for (auto* obs : m_observers) obs->onInterrupt(cpu, kind);
+    }
+
+    void onMapChange(IBus* bus, const MapState& before) override {
+        for (auto* obs : m_observers) obs->onMapChange(bus, before);
     }
 
     void onMachineLoad(MachineDescriptor* desc) override {

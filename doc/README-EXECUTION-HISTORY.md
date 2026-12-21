@@ -1,8 +1,8 @@
-# Execution history (bulk instruction and write records)
+# Execution history (bulk instruction, write and memory map records)
 
 `DebugContext::history()` (`src/libdebug/main/execution_history.h`) records every
-instruction the CPU runs and every memory write its buses report, as fixed-size
-records in two rings. A front end that keeps its own history (m65ide's recorder)
+instruction the CPU runs, every memory write its buses report and every change
+to the memory map, as fixed-size records in three rings. A front end that keeps its own history (m65ide's recorder)
 reads them in bulk between run slices, so it doesn't need to be an
 `ExecutionObserver` called on every instruction.
 
@@ -11,12 +11,13 @@ instruction while off.
 
 ## Records
 
-`HistoryInstr`, 32 bytes, one per instruction that runs (an instruction a
+`HistoryInstr`, 40 bytes, one per instruction that runs (an instruction a
 breakpoint stopped is recorded when it runs on resume):
 
 | Field | Meaning |
 |-------|---------|
-| `cycles` | CPU cycles before it ran |
+| `cycles` | CPU cycles before it ran (the CPU's own count, at its speed) |
+| `clock` | the machine's device clock before it ran (see Raster lines) |
 | `pc` | CPU address |
 | `physPc` | physical address (the MAP unit's `resolvePhysical`), or `pc` without a MAP |
 | `regs` | A X Y Z B P SP before it ran (`CpuRegSnapshot`; 0 where the CPU has none) |
@@ -31,11 +32,12 @@ breakpoint stopped is recorded when it runs on resume):
   hypervisor) on the first instruction of the handler, 0 otherwise. The CPU
   reports these through `ExecutionObserver::onInterrupt`; the 45GS02 does.
 
-`HistoryWrite`, 16 bytes, one per write a bus reported:
+`HistoryWrite`, 24 bytes, one per write a bus reported:
 
 | Field | Meaning |
 |-------|---------|
 | `instrSeq` | sequence number of the latest instruction before it |
+| `clock` | the device clock: a CPU write carries its instruction's start, a DMA write its own |
 | `addr` | the address on that bus |
 | `before`, `after` | the byte before and after |
 | `bus` | `BUS_CPU` (the CPU's own bus: a CPU address) or `BUS_PHYS` (any other) |
@@ -46,11 +48,40 @@ CPU write to RAM comes as the physical bus's record and then the CPU bus's
 on the CPU bus. DMA writes come on the physical bus and carry the sequence
 number of the last instruction before them.
 
+`HistoryMapChange`, one per change to the memory map (the MEGA65's MapMmu
+reports MAP, hypervisor entry and exit, the flat 32-bit jumps, a reset and a
+loaded state, through `ExecutionObserver::onMapChange`):
+
+| Field | Meaning |
+|-------|---------|
+| `instrSeq` | the first instruction that runs under the new map |
+| `clock` | the device clock when it changed |
+| `before` | the `MapState` until then |
+
+To reverse past instruction `n`, put back `before` from each change with
+`instrSeq > n`, newest first.
+
+## Raster lines
+
+`clock` is the machine's `deviceCycleCounter` (the MEGA65's phi clock,
+`deviceCycles()`), the clock the VIC-IV's raster runs on, warp or not; 0 on a
+machine without one. `MachineDescriptor::rasterPosition` gives the raster now
+against it (`RasterPosition`: `clock`, `line`, `cycleInLine`, `cyclesPerLine`,
+`linesPerFrame`; 63 or 65 cycles a line, 313 or 263 lines on the MEGA65). A
+stamp's line is
+
+    line + floor((cycleInLine + stamp - clock) / cyclesPerLine)   modulo linesPerFrame
+
+and a frame starts where it wraps to 0. `line` is the chip's own count from 0,
+not what `$D012` reads (NTSC reads a line behind). Take a `RasterPosition`
+when you read the history: within a frame of it the answer is exact while the
+video standard stays the same.
+
 ## Reading
 
 ```cpp
 ExecutionHistory& h = dbg.history();
-h.enable(1 << 19, 1 << 17);                    // instructions, writes (powers of two)
+h.enable(1 << 19, 1 << 17);                    // instructions, writes (map changes: 1024)
 
 HistorySpan<HistoryInstr> s[2];
 uint64_t dropped;
@@ -59,7 +90,7 @@ for (int k = 0; k < n; k++) {
     copy(s[k].data, s[k].count);               // records s[k].firstSeq ...
     nextSeq = s[k].firstSeq + s[k].count;
 }
-// readWrites(nextWriteSeq, w, &dropped) the same way
+// readWrites(nextWriteSeq, w, &dropped) and readMapChanges(...) the same way
 ```
 
 - Sequence numbers count from 0 and keep rising across wraps and re-enables.
@@ -88,9 +119,9 @@ MMSIM_BENCH_DEBUG=1`, `perf stat` cycles):
 
 | Configuration | Cycles |
 |---------------|--------|
-| trace on, no history | 19.3 G |
-| trace off, history on and read every frame | 19.5 G |
-| trace off, no history | 18.0 G |
+| trace on, no history | 17.3 G |
+| trace off, history on and read every frame | 18.3 G |
+| trace off, no history | 15.9 G |
 
 `MMSIM_BENCH_HISTORY=1` turns the history on in the benchmark (read out after
 every frame) and `MMSIM_BENCH_NOTRACE=1` turns the trace off.

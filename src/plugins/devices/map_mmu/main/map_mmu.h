@@ -164,6 +164,7 @@ public:
     bool isLoggingMemAccess() const { return m_logMemAccess; }
 
 private:
+    void noteMapChange(const MapState& next);
     std::string m_name;
     BusConfig   m_config;
     SparseMemoryBus* m_physBus;
