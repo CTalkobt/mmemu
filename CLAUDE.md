@@ -30,7 +30,7 @@ CPU cores: 6502/6510/65C02, 45GS02, 65816, 6801/6803, 6809/HD6309, Z80, 8085, SM
 
 - **`make -j 12 all`** — CLI, GUI, MCP and all plugins (~70 `.so` in `lib/`).
 - **`make cli` / `gui` / `mcp`** — `bin/mmemu-cli`, `bin/mmemu-gui` (wxWidgets, SDL2, ALSA), `bin/mmemu-mcp`.
-- **`make -j 12 test`** — unit tests (**2116**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`, `test-monitor`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
+- **`make -j 12 test`** — unit tests (**2124**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`, `test-monitor`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
 - **`make test-mega65`** — 45GS02 cross-validation (needs `ca45`). **`make test-mcp`**, **`make test-gdb`**, **`make test-monitor`** (serial and VICE monitor servers).
 - **`make man`** — man pages from the Markdown docs (`pandoc`; docs are read as GitHub Markdown).
 - **`make clean`**, **`make serve`**.
@@ -48,7 +48,7 @@ python3 tests/45gs02/opcode_compare.py      # every 45GS02 opcode, mmsim vs xemu
 
 Tests run at max speed (`--speed max`); the GUI and CLI default to real time.
 
-MEGA65 speed benchmark (#490): `MMSIM_BENCH=3 bin/mmemu-test "*bench_real_time*"` prints the share of real time at the READY prompt at 40.5 MHz with the screen watched; `MMSIM_BENCH_DEBUG=1` attaches a debugger as the IDE does, and `MMSIM_BENCH_RECORDER=1` a do-nothing write-only observer as its history recorder is attached. For comparisons count `perf stat -e instructions:u,cycles:u` with `MMSIM_VIC4_RENDER_THREAD=0` (wall time on a shared host is noisy).
+MEGA65 speed benchmark (#490): `MMSIM_BENCH=3 bin/mmemu-test "*bench_real_time*"` prints the share of real time at the READY prompt at 40.5 MHz with the screen watched; `MMSIM_BENCH_DEBUG=1` attaches a debugger as the IDE does, `MMSIM_BENCH_RECORDER=1` a do-nothing write-only observer as its history recorder is attached, `MMSIM_BENCH_HISTORY=1` the debugger's execution history (read every frame) and `MMSIM_BENCH_NOTRACE=1` the debugger's trace off. For comparisons count `perf stat -e instructions:u,cycles:u` with `MMSIM_VIC4_RENDER_THREAD=0` (wall time on a shared host is noisy).
 
 ---
 
@@ -189,7 +189,7 @@ Run from the repository directory: copies under `~/.local/share/mmsim/machines/`
 
 ## Current State (2026-12-17)
 
-- Build clean; 2116/2116 unit tests, MCP, GDB (6502, 45GS02, SM83, 8085) and serial/VICE monitor suites pass.
+- Build clean; 2124/2124 unit tests, MCP, GDB (6502, 45GS02, SM83, 8085) and serial/VICE monitor suites pass.
 - Recent work: VIC-IV text modes through the raster rewrite buffer and a per-pixel source report in `IVideoInspect` (#467); GDB server step/continue through the machine's scheduler, real-time continue, machine switches, IDE fixes and protocol fixes (#438-#453); serial/VICE monitors follow machine switches and step the whole machine (#459, #465); GUI `-i`/`-t` wait for READY on the Commodore machines (#455, #468); 45GS02 timing and interrupts from a GHDL run of gs4510.vhdl (#2); MEGA65 Ethernet, F011 format, GeoRAM, OPL2, VDC simulation, audio DMA (#423-#434).
 - Open: leftovers #355 (CoCo 1/2, Dragon), #356 (CoCo 3/6309), #358 (Model 100), #372 (TRS-80); new machines #397-#410 (8-bit consoles), #413 (LOBO Max-80), #425 (C64 Ultimate).
 - No GitHub release has been published yet.

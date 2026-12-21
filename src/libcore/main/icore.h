@@ -52,6 +52,15 @@ class ExecutionObserver;
 class PcInterceptHook;
 
 /**
+ * The 65xx-style registers of a CPU in one go, for the debugger's execution
+ * history (ICore::snapshotRegs). Registers a CPU lacks read 0.
+ */
+struct CpuRegSnapshot {
+    uint8_t  a = 0, x = 0, y = 0, z = 0, b = 0, p = 0;
+    uint16_t sp = 0;
+};
+
+/**
  * Interface for CPU register access.
  */
 class ICpuRegs {
@@ -161,6 +170,13 @@ public:
     virtual IBus* getIoBus()   const = 0;
 
     virtual uint64_t cycles() const = 0;
+
+    /**
+     * Fill `out` with the registers as they are now, without one regRead()
+     * per register (the debugger's history asks before every instruction).
+     * False when the CPU doesn't offer it: the caller reads them by name.
+     */
+    virtual bool snapshotRegs(CpuRegSnapshot& out) const { (void)out; return false; }
 
     // Memory map support (MEGA65 MAP instruction)
     virtual void          setMapMmu(IMapController*) { }

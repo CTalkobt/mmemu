@@ -7,6 +7,13 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### Debugger: execution history for a front end to read in bulk (#490)
+
+- `DebugContext::history()` records every instruction (32-byte records: cycles, CPU and physical PC, A X Y Z B P SP, length, first 4 bytes, call/return/BRK/taken flags, and the interrupt that started a handler) and every memory write the debugger's buses report (16-byte records: instruction sequence number, address, before/after, CPU or physical bus). Two rings with rising sequence numbers, a dropped count and bulk reads of up to two spans. Off by default. For m65ide's recorder, so it no longer has to observe every instruction. See doc/README-EXECUTION-HISTORY.md.
+- `DebugContext::setTraceEnabled(false)` turns off the debugger's own trace (and reverse step) for a front end that keeps the history instead. With the trace off and the history on and read every frame, the MEGA65 at READY with a debugger costs about what it did with the trace alone (19.5 G against 19.3 G cycles for 3 s).
+- New interfaces: `ExecutionObserver::onInterrupt` (IRQ, NMI, trap; the 45GS02 reports them), `ICore::snapshotRegs` (the 45GS02 has it), `IMapController::physGeneration` (MapMmu's page-cache generation, so the history keeps a page's physical address).
+- Benchmark options `MMSIM_BENCH_HISTORY` and `MMSIM_BENCH_NOTRACE`.
+
 ### Debugger: less work per instruction (#490)
 
 - With a debugger attached, the MEGA65 at the READY prompt at 40.5 MHz takes about 5% fewer CPU cycles (`perf stat`: 17.9 G to 17.1 G for 3 s emulated; about 75% of real time to about 81%) and 5% fewer instructions. Without a debugger nothing changes.

@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 
 #include <cstdint>
 
@@ -58,6 +59,12 @@ public:
     // Debug logging control for MAP translations and memory access patterns
     /** Forget any cached view of the address space (MAP, banking or mode changed). */
     virtual void invalidateFastPages() {}
+    /**
+     * A counter that changes whenever resolvePhysical()'s answer for any page
+     * may have changed (MapMmu: each invalidateFastPages()), or null if there
+     * is none. A caller may keep a page's answer while it stays the same.
+     */
+    virtual const std::atomic<uint32_t>* physGeneration() const { return nullptr; }
 
     virtual void setLogMapTranslations(bool enabled) {}
     virtual void setLogMemoryAccess(bool enabled) {}

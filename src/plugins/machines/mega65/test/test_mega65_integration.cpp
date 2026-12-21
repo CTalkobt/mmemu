@@ -1662,6 +1662,127 @@ TEST_CASE(mega65_decode_entry_through_fast_pages) {
     delete desc;
 }
 
+// The debugger's execution history (#490) at the READY prompt, attached as
+// m65ide attaches its debugger: every instruction and write recorded, in
+// order, matching the machine, the trace and the CPU's interrupts.
+TEST_CASE(mega65_execution_history_at_ready) {
+    ensureMega65Registered();
+    auto* desc = MachineRegistry::instance().createMachine("mega65");
+    ASSERT(desc != nullptr);
+    if (!desc->warnings.empty()) {
+        printf("  (skipped: %s)\n", desc->warnings[0].c_str());
+        delete desc;
+        return;
+    }
+    if (desc->onReset) desc->onReset(*desc);
+    IBus* phys = desc->buses[0].bus;
+    const uint8_t ready[] = { 0x12, 0x05, 0x01, 0x04, 0x19, 0x2E };
+    bool found = false;
+    for (long s = 0; s < 20000000 && !found; s++) {
+        desc->schedulerStep(*desc);
+        if (s % 100000 == 0)
+            for (uint32_t a = 0x0800; a < 0x1000 && !found; a++) {
+                bool m = true;
+                for (int k = 0; k < 6 && m; k++) m = phys->peek8(a + k) == ready[k];
+                found = m;
+            }
+    }
+    ASSERT(found);
+    desc->setWarp(false);
+    auto* cpu = static_cast<MOS45GS02*>(desc->cpus[0].cpu);
+    IBus* cpuBus = cpu->getDataBus();
+    ASSERT(cpuBus != phys);
+    DebugContext dbg(cpu, phys);
+    cpu->setObserver(&dbg);
+    phys->setObserver(&dbg);
+    cpuBus->setObserver(&dbg);
+    dbg.onMachineLoad(desc);
+    dbg.history().enable(1 << 20, 1 << 20);
+
+    // Three frames: the KERNAL's raster IRQ runs at least twice
+    const uint64_t end = desc->deviceCycles() + desc->clockHz * 3 / 50;
+    while (desc->deviceCycles() < end) desc->schedulerStep(*desc);
+
+    HistorySpan<HistoryInstr> s[2];
+    uint64_t dropped = 99;
+    const int n = dbg.history().readInstrs(0, cpu->pc(), s, &dropped);
+    ASSERT_EQ(dropped, (uint64_t)0);
+    ASSERT(n >= 1);
+    std::vector<HistoryInstr> recs;
+    for (int k = 0; k < n; k++) recs.insert(recs.end(), s[k].data, s[k].data + s[k].count);
+    ASSERT_EQ((uint64_t)recs.size(), dbg.history().nextInstrSeq());
+    ASSERT(recs.size() > 10000);
+
+    auto* mmu = dynamic_cast<MapMmu*>(cpu->getMapMmu());
+    ASSERT(mmu != nullptr);
+    const uint16_t irqVec = (uint16_t)(cpuBus->peek8(0xFFFE) | (cpuBus->peek8(0xFFFF) << 8));
+    int irqs = 0, takenBad = 0, cycleBad = 0;
+    for (size_t i = 0; i < recs.size(); i++) {
+        const HistoryInstr& r = recs[i];
+        ASSERT(r.len >= 1 && r.len <= 8);
+        if (i && r.cycles < recs[i - 1].cycles) cycleBad++;
+        if (r.interruptKind() == 1) {
+            irqs++;
+            ASSERT_EQ(r.pc, (uint32_t)irqVec);
+        }
+        if (i + 1 < recs.size() && recs[i + 1].interruptKind() == 0) {
+            const bool seq = ((recs[i + 1].pc - r.pc) & 0xFFFF) == r.len;
+            if (seq == ((r.flags & HistoryInstr::TAKEN) != 0)) takenBad++;
+        }
+    }
+    ASSERT_EQ(cycleBad, 0);
+    ASSERT_EQ(takenBad, 0);
+    ASSERT(irqs >= 2);
+
+    // The newest record against the trace and the machine as it is now
+    const HistoryInstr& last = recs.back();
+    const TraceEntry& te = dbg.trace().at(dbg.trace().size() - 1);
+    ASSERT_EQ(last.pc, te.addr);
+    ASSERT_EQ(last.cycles, te.cycles);
+    ASSERT_EQ((uint32_t)last.regs.a, te.regs.at("A"));
+    ASSERT_EQ((uint32_t)last.regs.x, te.regs.at("X"));
+    ASSERT_EQ((uint32_t)last.regs.y, te.regs.at("Y"));
+    ASSERT_EQ((uint32_t)last.regs.z, te.regs.at("Z"));
+    ASSERT_EQ((uint32_t)last.regs.p, te.regs.at("P"));
+    ASSERT_EQ(last.physPc, mmu->resolvePhysical(last.pc));
+    for (int i = 0; i < last.len && i < 4; i++) ASSERT_EQ(last.bytes[i], te.instr[i]);
+
+    // Writes: from both buses, each after the instruction it names
+    HistorySpan<HistoryWrite> w[2];
+    const int nw = dbg.history().readWrites(0, w, &dropped);
+    ASSERT_EQ(dropped, (uint64_t)0);
+    ASSERT(nw >= 1);
+    int cpuWrites = 0, physWrites = 0, paired = 0;
+    uint64_t prevSeq = 0;
+    for (int k = 0; k < nw; k++)
+        for (size_t i = 0; i < w[k].count; i++) {
+            const HistoryWrite& h = w[k].data[i];
+            ASSERT(h.instrSeq < recs.size());
+            ASSERT(h.instrSeq >= prevSeq);   // in order
+            prevSeq = h.instrSeq;
+            if (h.bus == HistoryWrite::BUS_CPU) {
+                cpuWrites++;
+                ASSERT(h.addr < 0x10000);
+                // A RAM write: the physical bus reported it just before (the
+                // MAP unit's own report follows the write it passes on)
+                const HistoryWrite* pv = i ? &w[k].data[i - 1] : nullptr;
+                if (pv && pv->bus == HistoryWrite::BUS_PHYS && pv->instrSeq == h.instrSeq &&
+                    pv->addr == mmu->resolvePhysical(h.addr) && pv->after == h.after)
+                    paired++;
+            } else {
+                physWrites++;
+            }
+        }
+    ASSERT(cpuWrites > 0);
+    ASSERT(physWrites > 0);
+    ASSERT(paired > 0);
+
+    cpu->setObserver(nullptr);
+    phys->setObserver(nullptr);
+    cpuBus->setObserver(nullptr);
+    delete desc;
+}
+
 // Benchmark (#490), run only with MMSIM_BENCH set: the READY prompt at
 // 40.5 MHz, unpaced, with the screen watched (a frame drawn every 20 ms of
 // emulated time) as a front end does. Prints emulated time / wall time.
@@ -1717,6 +1838,36 @@ TEST_CASE(mega65_bench_real_time_headroom) {
         phys->setObservers(dbg.get(), &recorder);
         if (cpuBus != phys) cpuBus->setObservers(dbg.get(), &recorder);
     }
+    // MMSIM_BENCH_HISTORY: the debugger's execution history on (#490), read
+    // out after every slice as m65ide reads it (copied into its own buffers)
+    const char* histEnv = std::getenv("MMSIM_BENCH_HISTORY");
+    const bool withHistory = dbg && histEnv && *histEnv;
+    std::vector<HistoryInstr> histInstrs;
+    std::vector<HistoryWrite> histWrites;
+    uint64_t histInstrSeq = 0, histWriteSeq = 0, histDropped = 0;
+    // (a frame at 40.5 MHz is about 270k instructions and 50k writes)
+    if (withHistory) dbg->history().enable(1 << 19, 1 << 17);
+    // MMSIM_BENCH_NOTRACE: and the debugger's own trace off, as a front end
+    // that keeps the history instead would run it
+    const char* noTraceEnv = std::getenv("MMSIM_BENCH_NOTRACE");
+    if (dbg && noTraceEnv && *noTraceEnv) dbg->setTraceEnabled(false);
+    auto drainHistory = [&]() {
+        HistorySpan<HistoryInstr> si[2];
+        HistorySpan<HistoryWrite> sw[2];
+        uint64_t d = 0;
+        histInstrs.clear();
+        histWrites.clear();
+        for (int k = 0, n = dbg->history().readInstrs(histInstrSeq, desc->cpus[0].cpu->pc(), si, &d); k < n; k++) {
+            histInstrs.insert(histInstrs.end(), si[k].data, si[k].data + si[k].count);
+            histInstrSeq = si[k].firstSeq + si[k].count;
+        }
+        histDropped += d;
+        for (int k = 0, n = dbg->history().readWrites(histWriteSeq, sw, &d); k < n; k++) {
+            histWrites.insert(histWrites.end(), sw[k].data, sw[k].data + sw[k].count);
+            histWriteSeq = sw[k].firstSeq + sw[k].count;
+        }
+        histDropped += d;
+    };
     auto* vout = dynamic_cast<IVideoOutput*>(desc->ioRegistry->findHandler("VIC-IV"));
     ASSERT(vout != nullptr);
     const auto dim = vout->getDimensions();
@@ -1731,7 +1882,11 @@ TEST_CASE(mega65_bench_real_time_headroom) {
     for (;;) {
         for (int k = 0; k < 256; k++) desc->schedulerStep(*desc);
         const uint64_t c = desc->deviceCycles();
-        if (c >= nextFrame) { vout->renderFrame(frame.data()); nextFrame += frameCycles; }
+        if (c >= nextFrame) {
+            vout->renderFrame(frame.data());
+            nextFrame += frameCycles;
+            if (withHistory) drainHistory();   // a slice: one frame
+        }
         if (c >= end) break;
     }
     const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -1739,6 +1894,10 @@ TEST_CASE(mega65_bench_real_time_headroom) {
     printf("  %.2f s emulated in %.2f s: %.0f%% of real time, %.1f M CPU cycles/s\n", emu, wall,
            100.0 * emu / wall, (desc->cpus[0].cpu->cycles() - i0) / wall / 1e6);
     if (withRecorder) printf("  recorder heard %llu writes\n", (unsigned long long)recorder.writes);
+    if (withHistory)
+        printf("  history: %llu instructions, %llu writes, %llu dropped\n",
+               (unsigned long long)histInstrSeq, (unsigned long long)histWriteSeq,
+               (unsigned long long)histDropped);
     if (dbg) {
         desc->cpus[0].cpu->setObserver(nullptr);
         phys->setObserver(nullptr);

@@ -38,6 +38,18 @@ public:
         (void)cpu; (void)pc;
     }
 
+    /** What a CPU took instead of its next instruction (onInterrupt). */
+    enum class InterruptKind : uint8_t { None = 0, Irq = 1, Nmi = 2, Trap = 3 };
+
+    /**
+     * Called when the CPU takes an interrupt or enters a trap handler (the
+     * MEGA65 hypervisor); the next onStep() is the handler's first
+     * instruction. Not every CPU reports it.
+     */
+    virtual void onInterrupt(ICore* cpu, InterruptKind kind) {
+        (void)cpu; (void)kind;
+    }
+
     /**
      * Called whenever a new machine is loaded.
      */
@@ -99,6 +111,10 @@ public:
             if (!obs->onStep(cpu, bus, entry)) cont = false;
         }
         return cont;
+    }
+
+    void onInterrupt(ICore* cpu, InterruptKind kind) override {
+        for (auto* obs : m_observers) obs->onInterrupt(cpu, kind);
     }
 
     void onMachineLoad(MachineDescriptor* desc) override {
