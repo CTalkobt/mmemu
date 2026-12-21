@@ -62,6 +62,8 @@ public:
      */
     void setPowerHz(uint32_t hz) {
         if (!hz) return;
+        catchUpTicks();
+        setTickNeeded(true);
         m_powerHz = hz;
         m_powerTickCounter = 0;
         m_powerTicks = 0;
@@ -97,8 +99,10 @@ public:
     void setSerialOut(std::function<void(uint8_t)> out) { m_serialOut = std::move(out); }
     void receiveSerialByte(uint8_t b) {
         if (m_cra & 0x40) return;                       // output mode: not listening
+        catchUpTicks();
         m_sdr = b;
         setIrqFlag(ICR_SP);
+        setTickNeeded(true);
     }
     /** The CNT pin as the serial port drives it (high when idle). */
     bool cntOut() const { return m_cntOut; }
@@ -209,6 +213,11 @@ private:
     }
 
     bool readReg(uint32_t addr, uint8_t* val, bool peek);
+    /** A timer's count now: parked (only a peek sees it so), it has counted
+     *  down by the cycles it hasn't been ticked yet (#490) */
+    uint16_t timerNow(const Timer& t, bool counting) const {
+        return counting ? (uint16_t)(t.cnt - ticksOwed()) : t.cnt;
+    }
     void flagTrigger();
     void runCycle();
     void runTimers(uint64_t cycles);

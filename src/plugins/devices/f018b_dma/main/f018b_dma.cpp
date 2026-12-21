@@ -25,6 +25,7 @@ F018bDmaDevice::F018bDmaDevice(uint32_t base)
     m_spiralMode.rowWidth = 40;  // Default to 40 bytes/row (VIC-IV standard)
     m_spiralMode.bytesInPhase = 1;
     m_spiralMode.bytesPhaseStep = 0;
+    setTickNeeded(false);   // until a job starts (#490)
 }
 
 void F018bDmaDevice::getDeviceInfo(DeviceInfo& out) const {
@@ -59,7 +60,7 @@ void F018bDmaDevice::getDeviceInfo(DeviceInfo& out) const {
 void F018bDmaDevice::reset() {
     std::memset(m_regs, 0, sizeof(m_regs));
     m_dmaListAddr = 0;
-    m_dmaActive = false;
+    setDmaActive(false);
     m_hasChain = false;
     m_bytesRemaining = 0;
     m_inheritSrcMB = 0; m_inheritSrcMBset = false;
@@ -178,13 +179,13 @@ void F018bDmaDevice::beginDma(uint32_t listAddr) {
 
     // Read and begin the first job
     if (!fetchAndBeginNextJob()) {
-        m_dmaActive = false;
+        setDmaActive(false);
         if (m_inline && m_setPc) m_setPc((uint16_t)m_dmaListAddr);
         m_inline = false;
         return;
     }
 
-    m_dmaActive = true;
+    setDmaActive(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -361,7 +362,7 @@ bool F018bDmaDevice::fetchAndBeginNextJob() {
         if (m_hasChain) {
             return fetchAndBeginNextJob();
         } else {
-            m_dmaActive = false;
+            setDmaActive(false);
             return false;
         }
     }
@@ -501,7 +502,7 @@ void F018bDmaDevice::tickOneByte() {
         if (m_finishAfterWait) { m_finishAfterWait = false; finishJob(); return; }
     }
     if (!m_bus || m_bytesRemaining == 0) {
-        m_dmaActive = false;
+        setDmaActive(false);
         return;
     }
 
@@ -538,7 +539,7 @@ void F018bDmaDevice::tickOneByte() {
         case DMA_SWAP: {
             if (!m_experimentalDmaOps) {
                 // Real MEGA65 hardware doesn't support SWAP — abort like the real device
-                m_dmaActive = false;
+                setDmaActive(false);
                 break;
             }
             uint8_t s = dmaRead(srcAddr, m_srcIo);
@@ -550,7 +551,7 @@ void F018bDmaDevice::tickOneByte() {
         case DMA_MIX: {
             if (!m_experimentalDmaOps) {
                 // Real MEGA65 hardware doesn't support MIX — abort like the real device
-                m_dmaActive = false;
+                setDmaActive(false);
                 break;
             }
             // MINTERM: combine source and dest using 4 boolean masks
@@ -632,14 +633,14 @@ void F018bDmaDevice::finishJob() {
         // Current job done — if chain bit was set, read next job from list
         if (m_hasChain) {
             if (!fetchAndBeginNextJob()) {
-                m_dmaActive = false;
+                setDmaActive(false);
             }
         } else {
             // Last job in chain: reset enhanced options (dmagic_reset_options)
             m_inheritSrcMB = 0; m_inheritSrcMBset = false;
             m_inheritDstMB = 0; m_inheritDstMBset = false;
             m_floppyMode = m_floppyIgnoreFF = m_sidMode = false;
-            m_dmaActive = false;
+            setDmaActive(false);
             // An inline job: the CPU continues after the list
             if (m_inline && m_setPc) m_setPc((uint16_t)m_dmaListAddr);
             m_inline = false;

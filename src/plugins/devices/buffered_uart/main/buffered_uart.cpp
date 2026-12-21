@@ -14,12 +14,12 @@ void BufferedUart::reset() {
     m_selected = 0;
     m_clockAcc = 0;
     m_control = 0;
-    m_active = true;
+    markActive();
 }
 
 void BufferedUart::setEndpoint(int n, std::shared_ptr<SerialEndpoint> ep) {
     if (n >= 0 && n < NUM_UARTS) m_uart[n].endpoint = std::move(ep);
-    m_active = true;
+    markActive();
 }
 
 bool BufferedUart::attachSerial(const std::string& spec) {
@@ -31,7 +31,7 @@ bool BufferedUart::attachSerial(const std::string& spec) {
     auto ep = makeSerialEndpoint(spec.substr(6));
     if (!ep) return false;
     m_uart[spec[4] - '0'].endpoint = std::shared_ptr<SerialEndpoint>(std::move(ep));
-    m_active = true;
+    markActive();
     return true;
 }
 
@@ -80,7 +80,7 @@ bool BufferedUart::ioRead(IBus*, uint32_t addr, uint8_t* val) {
 
 bool BufferedUart::ioWrite(IBus*, uint32_t addr, uint8_t val) {
     if ((addr & 0xFFF0) != 0xD0E0) return false;
-    m_active = true;
+    markActive();
     uint8_t reg = addr & 0x0F;
     if (reg == 0x0) {
         m_control = val & 0xF0;
@@ -158,4 +158,5 @@ void BufferedUart::tick(uint64_t phiCycles) {
     for (const Uart& u : m_uart)
         active = active || u.endpoint || u.txBusy || !u.txEmpty();
     m_active = active;
+    if (!active) setTickNeeded(false);   // until a write or an endpoint (#490)
 }

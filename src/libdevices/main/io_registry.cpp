@@ -62,20 +62,71 @@ void IORegistry::rebuildDeviceClockFlags() {
     for (size_t i = 0; i < m_handlers.size(); ++i)
         if (std::find(m_deviceClocked.begin(), m_deviceClocked.end(), m_handlers[i]) != m_deviceClocked.end())
             m_isDeviceClocked[i] = 1;
+    for (size_t i = 0; i < m_handlers.size(); ++i) {
+        m_handlers[i]->m_tickDirty = &m_tickDirty;
+        m_handlers[i]->m_tickRegistry = this;
+        m_handlers[i]->m_tickByDevice = m_isDeviceClocked[i];
+        m_handlers[i]->m_tickNever =
+            std::find(m_unticked.begin(), m_unticked.end(), m_handlers[i]) != m_unticked.end();
+    }
+    applyTickChanges();
+}
+
+void IORegistry::applyTickChanges() {
+    m_tickDirty.store(false, std::memory_order_acquire);
+    m_nextWakeCpu = m_nextWakeDevice = ~0ull;
+    // (the page lists don't change: only the tick lists)
     m_ticked.clear();
     m_tickedIsDevice.clear();
     m_tickedCpu.clear();
-    for (size_t i = 0; i < m_handlers.size(); ++i) {
-        if (std::find(m_unticked.begin(), m_unticked.end(), m_handlers[i]) != m_unticked.end()) continue;
-        m_ticked.push_back(m_handlers[i]);
-        m_tickedIsDevice.push_back(m_isDeviceClocked[i]);
-        if (!m_isDeviceClocked[i]) m_tickedCpu.push_back(m_handlers[i]);
+    for (IOHandler* h : m_handlers) {
+        if (h->m_tickNever) continue;
+        const bool want = h->m_tickWanted.load(std::memory_order_relaxed);
+        const uint64_t clock = h->m_tickByDevice ? m_deviceClock : m_cpuClock;
+        if (want && h->m_tickParked) {
+            catchUp(h);
+            h->m_tickParked = false;
+            h->m_tickWakeAt = ~0ull;
+        } else if (!want && !h->m_tickParked) {
+            h->m_tickParked = true;
+            h->m_tickParkedAt = clock;
+            h->m_tickWakeAt = ~0ull;
+        }
+        if (h->m_tickParked && h->m_tickWakeIn) {
+            h->m_tickWakeAt = clock + h->m_tickWakeIn;
+            h->m_tickWakeIn = 0;
+        }
+        if (h->m_tickParked) {
+            uint64_t& next = h->m_tickByDevice ? m_nextWakeDevice : m_nextWakeCpu;
+            if (h->m_tickWakeAt < next) next = h->m_tickWakeAt;
+            continue;
+        }
+        if (h->m_tickNever) continue;
+        m_ticked.push_back(h);
+        m_tickedIsDevice.push_back(h->m_tickByDevice);
+        if (!h->m_tickByDevice) m_tickedCpu.push_back(h);
     }
+}
+
+void IORegistry::wakeDue(uint64_t cpuClock, uint64_t deviceClock) {
+    for (IOHandler* h : m_handlers)
+        if (h->m_tickParked && h->m_tickWakeAt <= (h->m_tickByDevice ? deviceClock : cpuClock))
+            h->m_tickWanted.store(true, std::memory_order_relaxed);
+    applyTickChanges();
+}
+
+void IORegistry::catchUpAll() {
+    for (IOHandler* h : m_handlers)
+        if (h->m_tickParked) catchUp(h);
 }
 
 bool IORegistry::unregisterHandler(IOHandler* handler) {
     auto it = std::find(m_handlers.begin(), m_handlers.end(), handler);
     if (it == m_handlers.end()) return false;
+    if (handler->m_tickParked) catchUp(handler);
+    handler->m_tickParked = false;
+    handler->m_tickDirty = nullptr;
+    handler->m_tickRegistry = nullptr;
     m_handlers.erase(it);
     auto d = std::find(m_deviceClocked.begin(), m_deviceClocked.end(), handler);
     if (d != m_deviceClocked.end()) m_deviceClocked.erase(d);
@@ -101,6 +152,7 @@ IORegistry::~IORegistry() {
 
 bool IORegistry::dispatchRead(IBus* bus, uint32_t addr, uint8_t* val) {
     for (auto* handler : handlersFor(addr)) {
+        if (handler->m_tickParked) catchUp(handler);
         if (handler->ioRead(bus, addr, val)) {
             return true;
         }
@@ -119,6 +171,7 @@ bool IORegistry::dispatchPeek(IBus* bus, uint32_t addr, uint8_t* val) {
 
 bool IORegistry::dispatchWrite(IBus* bus, uint32_t addr, uint8_t val) {
     for (auto* handler : handlersFor(addr)) {
+        if (handler->m_tickParked) catchUp(handler);
         if (handler->ioWrite(bus, addr, val)) {
             if (addr < 0x10000 && m_watchPage[addr >> 8])
                 for (auto& w : m_writeWatches)
@@ -130,13 +183,22 @@ bool IORegistry::dispatchWrite(IBus* bus, uint32_t addr, uint8_t val) {
 }
 
 void IORegistry::tickAll(uint64_t cycles) {
+    if (m_cpuClock + cycles >= m_nextWakeCpu || m_deviceClock + cycles >= m_nextWakeDevice)
+        wakeDue(m_cpuClock + cycles, m_deviceClock + cycles);
+    else if (m_tickDirty.load(std::memory_order_relaxed)) applyTickChanges();
+    m_cpuClock += cycles;
+    m_deviceClock += cycles;
     for (auto* handler : m_ticked) {
         handler->tick(cycles);
     }
 }
 
-void IORegistry::tickAll(uint64_t cpuCycles, uint64_t deviceCycles) {
-    // No device cycle (most instructions at 40 MHz): the CPU-clocked only
+void IORegistry::tickAllDevices(uint64_t cpuCycles, uint64_t deviceCycles) {
+    if (m_cpuClock + cpuCycles >= m_nextWakeCpu || m_deviceClock + deviceCycles >= m_nextWakeDevice)
+        wakeDue(m_cpuClock + cpuCycles, m_deviceClock + deviceCycles);
+    else if (m_tickDirty.load(std::memory_order_relaxed)) applyTickChanges();
+    m_cpuClock += cpuCycles;
+    m_deviceClock += deviceCycles;
     if (!deviceCycles) {
         for (auto* handler : m_tickedCpu) handler->tick(cpuCycles);
         return;
@@ -151,6 +213,7 @@ void IORegistry::tickAll(uint64_t cpuCycles, uint64_t deviceCycles) {
 }
 
 void IORegistry::resetAll() {
+    catchUpAll();   // (what they missed came before the reset)
     for (auto* handler : m_handlers) {
         handler->reset();
     }

@@ -153,7 +153,11 @@ void CIA6526::reset() {
 // Address decode
 // ---------------------------------------------------------------------------
 
-bool CIA6526::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) { return readReg(addr, val, false); }
+bool CIA6526::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
+    if (!readReg(addr, val, false)) return false;
+    if (!m_quiet) setTickNeeded(true);   // (an ICR read: the IRQ output moves next cycle)
+    return true;
+}
 bool CIA6526::ioPeek(IBus* /*bus*/, uint32_t addr, uint8_t* val) { return readReg(addr, val, true); }
 
 // A register read; `peek` returns the same value without its side effects
@@ -190,11 +194,11 @@ bool CIA6526::readReg(uint32_t addr, uint8_t* val, bool peek) {
         case DDRA: *val = m_ddra; break;
         case DDRB: *val = m_ddrb; break;
 
-        case TALO: *val = m_ta.cnt & 0xFF; break;
-        case TAHI: *val = (m_ta.cnt >> 8) & 0xFF; break;
+        case TALO: *val = timerNow(m_ta, m_quietA) & 0xFF; break;
+        case TAHI: *val = (timerNow(m_ta, m_quietA) >> 8) & 0xFF; break;
 
-        case TBLO: *val = m_tb.cnt & 0xFF; break;
-        case TBHI: *val = (m_tb.cnt >> 8) & 0xFF; break;
+        case TBLO: *val = timerNow(m_tb, m_quietB) & 0xFF; break;
+        case TBHI: *val = (timerNow(m_tb, m_quietB) >> 8) & 0xFF; break;
 
         // TOD reads: reading TODHR latches all TOD registers; reading TODTEN
         // releases the latch (the clock keeps running)
@@ -275,6 +279,7 @@ bool CIA6526::readReg(uint32_t addr, uint8_t* val, bool peek) {
 bool CIA6526::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
     if ((addr & ~m_decodeMask) != m_baseAddr) return false;
     m_quiet = 0;                                // the timers may change
+    setTickNeeded(true);
 
     uint8_t reg = addr & 0x0F;
     switch (reg) {
@@ -700,6 +705,12 @@ void CIA6526::tick(uint64_t cycles) {
     }
     m_todCountdown -= cycles;
     runCycles(cycles);
+    // Nothing but steady counting until the timers' next event or the next
+    // mains tick: the registry needn't tick it till then (#490). Anything
+    // else that could change that (a register access, the FLAG pin, a serial
+    // byte) catches it up and wakes it.
+    const uint64_t calm = m_quiet < m_todCountdown ? m_quiet : m_todCountdown;
+    if (calm >= 16) parkTicksFor(calm);
 }
 
 void CIA6526::runCycles(uint64_t cycles) {
@@ -790,7 +801,9 @@ void CIA6526::powerTick() {
 // ---------------------------------------------------------------------------
 
 void CIA6526::flagTrigger() {
+    catchUpTicks();
     setIrqFlag(0x10);
+    setTickNeeded(true);
 }
 
 void CIA6526::getDeviceInfo(DeviceInfo& out) const {

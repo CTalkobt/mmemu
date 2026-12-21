@@ -113,9 +113,14 @@ void SidPair::reset() {
 
 void SidPair::tick(uint64_t cycles) {
     for (int i = 0; i < m_count; i++) m_sids[i].tick(cycles);
+    // They synthesize a batch at a time anyway: the registry hands the cycles
+    // over in chunks of at least 1024 (~1 ms; parking costs a little each
+    // time), and before any access, which then sees them exactly (#490)
+    if (m_batch) parkTicksFor(m_batch > PARK_CYCLES ? m_batch : PARK_CYCLES);
 }
 
 void SidPair::combinedNow(float& left, float& right) {
+    catchUpTicks();
     left = right = 0.0f;
     for (int i = 0; i < m_count; i++) {
         const float v = m_sids[i].currentOutput();
