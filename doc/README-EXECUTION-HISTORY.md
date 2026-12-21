@@ -81,6 +81,7 @@ video standard stays the same.
 
 ```cpp
 ExecutionHistory& h = dbg.history();
+dbg.setHistoryClock(desc->deviceCycleCounter); // onMachineLoad does this too
 h.enable(1 << 19, 1 << 17);                    // instructions, writes (map changes: 1024)
 
 HistorySpan<HistoryInstr> s[2];
@@ -112,6 +113,11 @@ frame at the READY prompt, so `1 << 19` and `1 << 17` hold a 20 ms slice.
 `setTraceEnabled(false)` and save its register snapshot and write list on every
 instruction.
 
+m65ide's recorder enables `(1 << 20, 1 << 18, 4096)`, reads at the end of
+each run slice, when a ring is half full and before every query (after every
+step while a rule can stop the program), and takes one `RasterPosition` per
+read.
+
 ## Cost
 
 MEGA65 at READY, 40.5 MHz, debugger attached (`MMSIM_BENCH=3
@@ -125,3 +131,6 @@ MMSIM_BENCH_DEBUG=1`, `perf stat` cycles):
 
 `MMSIM_BENCH_HISTORY=1` turns the history on in the benchmark (read out after
 every frame) and `MMSIM_BENCH_NOTRACE=1` turns the trace off.
+
+In m65ide (raster-asm at real time, MEGA65), reading all three rings with no
+work on the records keeps 99-100% of real time.
