@@ -12,6 +12,12 @@ VERSION    := $(shell cat VERSION 2>/dev/null || echo 0.0.0)
 GIT_HASH   := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 
 CXX      ?= g++
+# Lua 5.4 from pkg-config: its name (lua5.4 on Debian / Ubuntu and Alpine, lua-5.4 on some, lua on
+# Fedora / Arch / macOS) and its flags; LUA_CFLAGS / LUA_LIBS on the command line override them.
+LUA_PC     := $(firstword $(foreach p,lua5.4 lua-5.4 lua,$(shell pkg-config --exists $(p) 2>/dev/null && echo $(p))))
+LUA_CFLAGS ?= $(if $(LUA_PC),$(shell pkg-config --cflags $(LUA_PC)),-I/usr/include/lua5.4)
+LUA_LIBS   ?= $(if $(LUA_PC),$(shell pkg-config --libs $(LUA_PC)),-llua5.4)
+
 CXXFLAGS ?= -std=c++17 -Wall -Wextra -Wpedantic -Wno-unused-parameter -O2 -fPIC -fvisibility=default -MMD -MP
 INCLUDES  = -Isrc -Isrc/include -Isrc/cli/main -Isrc/gui/main -Isrc/libcore/main \
 	-Isrc/libdebug/main -Isrc/libdevices/main -Isrc/libmem/main \
@@ -43,7 +49,7 @@ INCLUDES  = -Isrc -Isrc/include -Isrc/cli/main -Isrc/gui/main -Isrc/libcore/main
 	-Isrc/plugins/devices/map_mmu/main \
 	-Isrc/plugins/machines/mega65/main \
 	-Isrc/plugins/machines/pet/main -Itests/src \
-	-I/usr/include/lua5.4
+	$(LUA_CFLAGS)
 
 BINDIR   = bin
 LIBDIR   = lib
@@ -1182,7 +1188,7 @@ LIBS = $(ILIBDIR)/libmem.a $(ILIBDIR)/libcore.a $(ILIBDIR)/libdevices.a \
 	$(ILIBDIR)/libtoolchain.a $(ILIBDIR)/libdebug.a $(ILIBDIR)/libplugins.a \
 	$(ILIBDIR)/libproject.a
 
-BASE_LIBS = -Wl,--whole-archive -L$(ILIBDIR) -lproject -lplugins -ldebug -ltoolchain -ldevices -lcore -lmem -Wl,--no-whole-archive -ldl -lspdlog -lfmt /lib/x86_64-linux-gnu/liblua5.4.so -lz
+BASE_LIBS = -Wl,--whole-archive -L$(ILIBDIR) -lproject -lplugins -ldebug -ltoolchain -ldevices -lcore -lmem -Wl,--no-whole-archive -ldl -lspdlog -lfmt $(LUA_LIBS) -lz
 
 # ---------------------------------------------------------------------------
 # Build rules
