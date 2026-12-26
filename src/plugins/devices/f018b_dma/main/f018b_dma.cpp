@@ -397,8 +397,8 @@ void F018bDmaDevice::dmaWrite(uint32_t addr, uint8_t val, bool ioFlag) {
 
 // Address stepping: normal mode or line drawing mode.
 // In line mode (slopeType bit 7 set), uses Bresenham-like slope accumulator
-// to trace lines across VIC-IV 8×8 card-based pixel addresses.
-// Based on xemu's dma65.c address_stepping() (lines 180-219).
+// to trace lines across VIC-IV 8×8 card-based pixel addresses
+// (gs4510.vhdl; the slope accumulator as xemu's dma65.c address_stepping()).
 void F018bDmaDevice::stepAddress(uint32_t& accum, uint32_t base,
                                   uint16_t step, bool hold, bool dir,
                                   LineMode& lm) {
@@ -433,40 +433,27 @@ void F018bDmaDevice::stepAddress(uint32_t& accum, uint32_t base,
         return;
     }
 
-    // Line Drawing Mode (LDM)
-    // addr in accum is fixed-point (low 8 bits = fractional).
-    // X position within cards: bits [10:8] of (accum >> 8)
-    // Y position: stepping by ±8 pixels (±0x800 in fixed-point)
+    // Line Drawing Mode (LDM), as gs4510.vhdl steps dmagic_dest_addr: the
+    // card checks look at the whole address (the job's start + the steps so
+    // far, 8 fraction bits: X within the card at bits 10-8, Y at 13-11), and
+    // before the step. A pixel past a card's last column or row also adds
+    // the X or Y column bytes.
     lm.slopeAccum += lm.slope;
-
+    const bool minor = lm.slopeAccum >= 0x10000;
+    if (minor) lm.slopeAccum -= 0x10000;
+    int dx = 0, dy = 0;
     if (lm.slopeType & 0x40) {
-        // Y is major axis: always step Y, conditionally step X on overflow
-        accum += 0x800;  // +8 rows (Y step)
-        // Check Y card boundary (bits [14:11])
-        if ((accum & (7u << (3 + 8))) == (7u << (3 + 8)))
-            accum += lm.yCol;
-
-        if (lm.slopeAccum >= 0x10000) {
-            lm.slopeAccum -= 0x10000;
-            // Minor axis (X) step
-            if (lm.slopeType & 0x20) {
-                // Negative X
-                accum -= ((accum & 0x700) == 0) ? lm.xCol + 0x100 : 0x100;
-            } else {
-                // Positive X
-                accum += ((accum & 0x700) == 0x700) ? lm.xCol + 0x100 : 0x100;
-            }
-        }
+        dy = 1;                                        // Y major (always forward)
+        if (minor) dx = (lm.slopeType & 0x20) ? -1 : 1;
     } else {
-        // X is major axis: always step X, conditionally step Y on overflow
-        accum += ((accum & 0x700) == 0x700) ? lm.xCol + 0x100 : 0x100;
-
-        if (lm.slopeAccum >= 0x10000) {
-            lm.slopeAccum -= 0x10000;
-            // Minor axis (Y) step
-            accum += (lm.slopeType & 0x20) ? (uint32_t)-0x800 : 0x800u;
-        }
+        dx = 1;                                        // X major
+        if (minor) dy = (lm.slopeType & 0x20) ? -1 : 1;
     }
+    const uint32_t at = accum + (base << 8);
+    if (dx > 0)      accum += 0x100 + (((at & 0x700) == 0x700) ? lm.xCol : 0);
+    else if (dx < 0) accum -= 0x100 + (((at & 0x700) == 0) ? lm.xCol : 0);
+    if (dy > 0)      accum += 0x800 + (((at & 0x3800) == 0x3800) ? lm.yCol : 0);
+    else if (dy < 0) accum -= 0x800 + (((at & 0x3800) == 0) ? lm.yCol : 0);
 }
 
 uint8_t F018bDmaDevice::listRead(uint32_t addr) const {

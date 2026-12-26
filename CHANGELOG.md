@@ -7,6 +7,12 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: I/O at its physical addresses, DMA line drawing from mid-card (#512)
+
+- `$FFD0000-$FFD3FFF` is the I/O (gs4510.vhdl), in the mode bits 13-12 give: `$FFD0xxx` C64, `$FFD1xxx` C65, `$FFD2xxx` Ethernet, `$FFD3xxx` MEGA65, whatever `$D02F`, `$01` or MAP select (the CPU's own mode is kept). A far store or a DMA job without the I/O flag now reaches the palette at `$FFD3100` and the other registers; they went to RAM, so a program that loads its palette that way (cc45's `dma_copy_far(0xFFD3100, ...)`) showed the default colours.
+- The F018 DMA's line drawing mode checks the 8x8 card boundaries on the whole address, the job's start included, and before the step (gs4510.vhdl): a row starting at x = 6 of a card moves to the next card after two pixels, not eight, and a Y step leaves a card after its row 7 (it left after row 6, as in xemu). Spans drawn from mid-card landed in the wrong columns.
+- VELOCITY 65 (a cc45 road racer that draws with both) now looks as it does in xemu and on a MEGA65: its colours, and its road, signs and cars without ghosting.
+
 ### Devices ticked only when needed (#490)
 
 - `IORegistry` takes a device off its tick list while it has nothing to do (`IOHandler::setTickNeeded(false)`) or until its next event (`parkTicksFor(n)`). It counts the cycles the device misses and hands them over in one tick before any read or write of it, when the device asks again (a register write, the host starting something) or when the event is due, so timers and IRQs land in the same instruction as before. A peek doesn't catch a device up; the CIA works out its timers' counts for one (`ticksOwed()`).

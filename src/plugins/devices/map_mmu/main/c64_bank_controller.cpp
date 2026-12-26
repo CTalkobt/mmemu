@@ -117,7 +117,7 @@ const uint8_t* C64BankController::romAt(uint32_t addr) const {
 
     // Character ROM: $D000-$DFFF when HIRAM=1 && CHAREN=0 && block 6 not MAP'd
     if (addr >= 0xD000 && addr <= 0xDFFF) {
-        if (hiram() && !charen() && m_charRom && !isBlockMapped(6)) {
+        if (!m_ioForced && hiram() && !charen() && m_charRom && !isBlockMapped(6)) {
             uint32_t off = (addr - 0xD000) & (m_charSize - 1);
             return &m_charRom[off];
         }

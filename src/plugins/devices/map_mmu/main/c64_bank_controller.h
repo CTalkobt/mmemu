@@ -91,6 +91,9 @@ public:
     uint8_t portDdr()   const { return m_portDDR; }
     /** Set the CPU port ($00 DDR, $01 data) directly, e.g. on hypervisor entry/exit. */
     void setPort(uint8_t ddr, uint8_t value) { m_portDDR = ddr; m_portOut = value; updateOverlays(); }
+    /** While set, $D000-$DFFF is I/O whatever $01 says: an access at the
+     *  physical I/O addresses $FFD0000-$FFD3FFF (gs4510.vhdl), not the CPU's. */
+    void setIoForced(bool on) { m_ioForced = on; }
 
 private:
     SparseMemoryBus* m_physBus;
@@ -98,6 +101,7 @@ private:
 
     uint8_t m_portDDR = 0x2F;   // Data direction register ($00)
     bool    m_forceFast = false;
+    bool    m_ioForced = false;
     uint8_t m_portOut = 0x37;   // Port output latch ($01)
 
     const uint8_t* m_basicRom  = nullptr;  uint32_t m_basicSize  = 0;
