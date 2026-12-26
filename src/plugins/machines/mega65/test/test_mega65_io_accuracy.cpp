@@ -1415,3 +1415,29 @@ TEST_CASE(mega65_d6a1_reaches_sd_controller) {
     ASSERT_EQ((int)(m.rd(0xD6A1) & 0x05), 0x05);
     ASSERT_EQ((int)(m.rd(0xD6A0) & 0x18), 0x18);      // read data and disk changed high
 }
+
+// The I/O at its physical addresses (gs4510.vhdl: $FFDxxxx is I/O, the I/O
+// mode in bits 13-12): $FFD3xxx is MEGA65 I/O whatever $D02F, $01 or MAP
+// select, so a far store or a DMA job without the I/O flag reaches the
+// palette ($FFD3100) and the VIC-IV's registers
+TEST_CASE(mega65_physical_io_addresses) {
+    M65 m;
+    auto* vic = dynamic_cast<VIC4*>(m.d->ioRegistry->findHandler("VIC-IV"));
+    auto* key = dynamic_cast<KeyRegister*>(m.d->ioRegistry->findHandler("KEY"));
+    ASSERT(vic && key);
+    key->setPersonality(IopersonalityMode::C64);
+    m.wr(0x0001, 0x33);                         // HIRAM, CHAREN = 0: character ROM at $D000
+
+    const uint32_t before = vic->paletteColorInBank(20, 0);
+    m.phys()->write8(0xFFD3100 + 20, 0xFF);     // red
+    m.phys()->write8(0xFFD3200 + 20, 0x00);     // green
+    m.phys()->write8(0xFFD3300 + 20, 0x00);     // blue
+    ASSERT_NE(vic->paletteColorInBank(20, 0), before);
+    ASSERT_EQ((int)m.phys()->read8(0xFFD3100 + 20), 0xFF);
+
+    m.phys()->write8(0xFFD3020, 0x03);          // border colour
+    ASSERT_EQ(m.phys()->read8(0xFFD3020) & 0x0F, 3);
+    ASSERT(key->getCurrentPersonality() == IopersonalityMode::C64);   // the CPU's mode is kept
+    m.wr(0x0001, 0x37);
+    ASSERT_EQ(m.rd(0xD020) & 0x0F, 3);
+}

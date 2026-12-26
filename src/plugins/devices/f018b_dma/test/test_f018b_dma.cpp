@@ -5,6 +5,7 @@
 #include "plugins/devices/map_mmu/main/map_mmu.h"
 #include "include/imap_controller.h"
 #include <cstring>
+#include <vector>
 
 struct F018bFixture {
     FlatMemoryBus flatBus{"flat", 16};
@@ -1281,4 +1282,53 @@ TEST_CASE(f018b_copy_pauses_for_audio_fetch) {
     for (int i = 0; i < 50; ++i) f.dma.tick(1);
     ASSERT_EQ((int)f.sparseBus.read8(0x3000), 1);
     ASSERT_EQ((int)f.sparseBus.read8(0x300F), 16);
+}
+
+// Line drawing mode (gs4510.vhdl): the card checks look at the destination's
+// whole address, the job's start included, before each step. Runs one
+// enhanced fill job of n bytes with the given line-mode options.
+static void runLineFill(F018bFixture& f, uint32_t dst, uint16_t n,
+                        const std::vector<uint8_t>& lineOpts) {
+    std::vector<uint8_t> list = { 0x0B };
+    list.insert(list.end(), lineOpts.begin(), lineOpts.end());
+    const uint8_t job[] = {
+        0x00,                                           // end of options
+        0x03, (uint8_t)(n & 0xFF), (uint8_t)(n >> 8),   // FILL
+        0xAA, 0x00, 0x00,                               // the byte
+        (uint8_t)(dst & 0xFF), (uint8_t)(dst >> 8), (uint8_t)((dst >> 16) & 0x0F),
+        0x00, 0x00, 0x00 };
+    list.insert(list.end(), job, job + sizeof(job));
+    const uint32_t at = 0x1000;
+    for (size_t i = 0; i < list.size(); ++i) f.sparseBus.write8(at + i, list[i]);
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD701, (at >> 8) & 0xFF));
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD702, 0x00));
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD705, at & 0xFF));
+    for (int i = 0; i < 1000 && f.dma.isHaltRequested(); ++i) f.dma.tick(1);
+    ASSERT(!f.dma.isHaltRequested());
+}
+
+TEST_CASE(f018b_line_mode_x_card_from_start_address) {
+    // A row from x = 6 of a card, cards 1536 bytes apart along x (X column
+    // bytes $5F8): x = 6, 7, then the next card's x = 0, 1
+    F018bFixture f;
+    runLineFill(f, 0x4006, 4, { 0x87, 0xF8, 0x88, 0x05, 0x8B, 0x00, 0x8C, 0x00,
+                                0x8D, 0x00, 0x8E, 0x00, 0x8F, 0x80 });
+    ASSERT_EQ(f.sparseBus.read8(0x4006), 0xAA);
+    ASSERT_EQ(f.sparseBus.read8(0x4007), 0xAA);
+    ASSERT_EQ(f.sparseBus.read8(0x4600), 0xAA);
+    ASSERT_EQ(f.sparseBus.read8(0x4601), 0xAA);
+    ASSERT_NE(f.sparseBus.read8(0x4008), 0xAA);
+    ASSERT_NE(f.sparseBus.read8(0x4009), 0xAA);
+}
+
+TEST_CASE(f018b_line_mode_y_card_after_its_last_row) {
+    // Y major from row 6 of a card, cards 40 * 64 bytes apart down (Y column
+    // bytes $9C0): rows 6 and 7, then row 0 of the card below
+    F018bFixture f;
+    runLineFill(f, 0x4033, 3, { 0x89, 0xC0, 0x8A, 0x09, 0x8B, 0x00, 0x8C, 0x00,
+                                0x8D, 0x00, 0x8E, 0x00, 0x8F, 0xC0 });
+    ASSERT_EQ(f.sparseBus.read8(0x4033), 0xAA);
+    ASSERT_EQ(f.sparseBus.read8(0x403B), 0xAA);
+    ASSERT_EQ(f.sparseBus.read8(0x4A03), 0xAA);
+    ASSERT_NE(f.sparseBus.read8(0x4043), 0xAA);     // (no row 8 in the same card)
 }

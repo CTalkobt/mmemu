@@ -546,6 +546,36 @@ MachineDescriptor* Mega65MachineFactory::create() {
     for (IOHandler* h : std::initializer_list<IOHandler*>{ vdc, opl, bankCtrl, keyReg, serial, exitTrap, sdcard, mixer })
         io->setUnticked(h);
     dma->setIoRegistry(io);  // DMA needs I/O dispatch for bank byte bit 7
+
+    // The I/O at its physical addresses (gs4510.vhdl: long addresses $FFDxxxx
+    // are I/O; the CPU's $Dxxx resolves to $FFD0000 + the I/O mode * $1000):
+    // $FFD0xxx C64, $FFD1xxx C65, $FFD2xxx Ethernet, $FFD3xxx MEGA65 I/O,
+    // whatever $01, MAP or $D02F select. A far store or a DMA job without
+    // the I/O flag reaches the palette at $FFD3100, say.
+    {
+        struct PhysIo {
+            IORegistry* io; KeyRegister* key; C64BankController* bank; SparseMemoryBus* bus;
+            bool at(uint32_t a, const std::function<bool(uint32_t)>& f) const {
+                static const IopersonalityMode kModes[] = {
+                    IopersonalityMode::C64, IopersonalityMode::C65,
+                    IopersonalityMode::ETHERNET, IopersonalityMode::MEGA65 };
+                const IopersonalityMode was = key->getCurrentPersonality();
+                const IopersonalityMode mode = kModes[(a >> 12) & 3];
+                key->setPersonality(mode);
+                bank->setIoForced(true);
+                const bool ok = f((uint32_t)(0xD000 | (a & 0x0FFF)));
+                bank->setIoForced(false);
+                // (a knock at $FFDx02F changes the mode for good)
+                if (key->getCurrentPersonality() == mode) key->setPersonality(was);
+                return ok;
+            }
+        };
+        const PhysIo p{io, keyReg, bankCtrl, physBus};
+        physBus->addIoWindow({0xFFD0000, 0x4000,
+            [p](uint32_t a, uint8_t* v) { return p.at(a, [&](uint32_t d) { return p.io->dispatchRead(p.bus, d, v); }); },
+            [p](uint32_t a, uint8_t v)  { return p.at(a, [&](uint32_t d) { return p.io->dispatchWrite(p.bus, d, v); }); },
+            [p](uint32_t a, uint8_t* v) { return p.at(a, [&](uint32_t d) { return p.io->dispatchPeek(p.bus, d, v); }); }});
+    }
     desc->ioRegistry = io;
 
     // Register named devices for device-specific CLI commands (e.g., cia1.advance)
