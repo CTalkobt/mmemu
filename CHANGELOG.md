@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: the scheduler step keeps its speed state (#490)
+
+- The step derives the CPU speed, the instruction timing, SLIEN and its clock ratios only when one of their inputs changes (hypervisor, force_fast, CAPS LOCK, the speed select bits, `$D710`, warp or the phi clock), not every instruction. Timing is unchanged (the same cycles, clocks and PCs as before); about 2% fewer host instructions at the READY prompt.
+
 ### MEGA65: I/O at its physical addresses, DMA line drawing from mid-card (#512)
 
 - `$FFD0000-$FFD3FFF` is the I/O (gs4510.vhdl), in the mode bits 13-12 give: `$FFD0xxx` C64, `$FFD1xxx` C65, `$FFD2xxx` Ethernet, `$FFD3xxx` MEGA65, whatever `$D02F`, `$01` or MAP select (the CPU's own mode is kept). A far store or a DMA job without the I/O flag now reaches the palette at `$FFD3100` and the other registers; they went to RAM, so a program that loads its palette that way (cc45's `dma_copy_far(0xFFD3100, ...)`) showed the default colours.

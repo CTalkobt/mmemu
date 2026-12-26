@@ -1253,91 +1253,136 @@ MachineDescriptor* Mega65MachineFactory::create() {
         cpu45->setChargeBranches(v & 0x08);
     });
     vic4->setBadlineExtraCycles((Mega65MathDevice::CPU_CONTROL_RESET >> 4) & 3);
-    desc->schedulerStep = [dma, audio, opl, math, phiBacklog, speed, halfRatio, cpu45, ethTrap](MachineDescriptor& d) -> int {
-        // Advance devices by `cycles` CPU cycles: CPU-clocked devices by the
-        // cycles, phi-clocked ones by the phi cycles that elapsed at this speed.
-        const int real = halfRatio();
-        // Phi cycles a CPU cycle takes at a speed: 1, 1/2 and 2/7 at 1, 2 and
-        // 3.5 MHz (a cycle per phi_1mhz/2mhz/3mhz tick); phiHz / 40.5 MHz at
-        // full speed
-        auto phiPerCycle = [&](int r, uint64_t& num, uint64_t& den) {
-            switch (r) {
-                case 2:  num = 1; den = 1; break;
-                case 4:  num = 1; den = 2; break;
-                case 7:  num = 2; den = 7; break;
-                default: num = speed->phiHz; den = 40500000; break;
+    // What a step derives from the CPU's speed, kept until one of its inputs
+    // changes (#490): the speed (hypervisor, force_fast, CAPS LOCK and the
+    // select bits, as halfRatio), SLIEN, warp and the phi clock, packed into
+    // a key compared every step. The clock ratios hold what phiPerCycle gives.
+    struct ClockStep {
+        bool direct = true;        // one per CPU cycle (no division)
+        uint64_t num = 1, den = 1; // per CPU cycle: num / den
+        uint64_t cden = 1;         // 40.5 MHz clocks: den * phiHz (as clockDen)
+    };
+    struct SpeedCache {
+        uint64_t key = ~0ull;
+        int real = 81, ratio = 81;
+        bool slien = false;
+        MOS45GS02::Timing timing = MOS45GS02::Timing::Fast;
+        ClockStep clk, phi;        // 40.5 MHz clocks at real, phi cycles at ratio
+        ClockStep clk81, phi81;    // the same at 40.5 MHz (an interrupt below it)
+    };
+    auto cache = std::make_shared<SpeedCache>();
+    desc->schedulerStep = [dma, audio, opl, math, phiBacklog, speed, cache, cpu45, ethTrap,
+                           vic4, bankCtrl, kbd](MachineDescriptor& d) -> int {
+        SpeedCache& sc = *cache;
+        {
+            const uint64_t key = (uint64_t)cpu45->isHypervisor() | (uint64_t)bankCtrl->forceFast() << 1 |
+                                 (uint64_t)kbd->capsLock() << 2 | (uint64_t)(vic4->cpuSpeedSelect() & 7) << 3 |
+                                 (uint64_t)(math->cpuControl() & 0x02) << 5 | (uint64_t)speed->warp << 7 |
+                                 (uint64_t)speed->phiHz << 8;
+            if (key != sc.key) {
+                sc.key = key;
+                // The hypervisor, force_fast ("POKE 0,65", $D67D bit 4) and a
+                // locked ASC/DIN (CAPS LOCK) key, the keyboard's fast key, run
+                // at full speed (gs4510.vhdl: the slow-down needs fast_key = '1')
+                sc.real = (cpu45->isHypervisor() || bankCtrl->forceFast() || kbd->capsLock())
+                        ? 81 : kHalfRatioBySelect[vic4->cpuSpeedSelect() & 7];
+                sc.ratio = speed->warp ? 2 : sc.real;
+                sc.slien = math->cpuControl() & 0x02;
+                // Instruction timing follows the real speed, warp or not (#4)
+                sc.timing = sc.real <= 4 ? MOS45GS02::Timing::Slow
+                          : sc.real == 7 ? MOS45GS02::Timing::C65 : MOS45GS02::Timing::Fast;
+                // Phi cycles a CPU cycle takes at a speed: 1, 1/2 and 2/7 at 1,
+                // 2 and 3.5 MHz (a cycle per phi_1mhz/2mhz/3mhz tick); phiHz /
+                // 40.5 MHz at full speed
+                auto per = [&](int r, uint64_t& num, uint64_t& den) {
+                    switch (r) {
+                        case 2:  num = 1; den = 1; break;
+                        case 4:  num = 1; den = 2; break;
+                        case 7:  num = 2; den = 7; break;
+                        default: num = speed->phiHz; den = 40500000; break;
+                    }
+                };
+                // The 40.5 MHz clocks: cycles * (phi a cycle) * 40.5 MHz / phiHz,
+                // which at 40.5 MHz is the cycles themselves
+                auto clkAt = [&](int r) {
+                    ClockStep c;
+                    per(r, c.num, c.den);
+                    c.cden = c.den * speed->phiHz;
+                    c.direct = r == 81;
+                    c.num *= 40500000ull;
+                    return c;
+                };
+                auto phiAt = [&](int r) {
+                    ClockStep c;
+                    per(r, c.num, c.den);
+                    c.direct = speed->warp || r == 2;
+                    return c;
+                };
+                sc.clk = clkAt(sc.real);
+                sc.phi = phiAt(sc.ratio);
+                sc.clk81 = clkAt(81);
+                sc.phi81 = phiAt(speed->warp ? sc.ratio : 81);
             }
-        };
-        // (clk: the speed the cycles ran at, when not the CPU's: 81 for an
-        // interrupt that runs at 40.5 MHz)
-        auto advance = [&](uint64_t cycles, int ratio, int clk = 0) {
-            const int rc = clk ? clk : real;
-            // The 40.5 MHz clocks: cycles * (phi a cycle) * 40.5 MHz / phiHz,
-            // which at 40.5 MHz is the cycles themselves. The divisions run
-            // only when a whole clock (or phi cycle) is due.
+        }
+        // Advance devices by `cycles` CPU cycles: CPU-clocked devices by the
+        // cycles, phi-clocked ones by the phi cycles that elapsed. The
+        // divisions run only when a whole clock (or phi cycle) is due.
+        auto advance = [&](uint64_t cycles, const ClockStep& clk, const ClockStep& ph) {
             speed->cpuCycles += cycles;
-            uint64_t num, den;
-            phiPerCycle(rc, num, den);
-            const uint64_t cden = den * speed->phiHz;
-            if (cden != speed->clockDen) { speed->clockDen = cden; speed->clockAcc = 0; }
-            if (rc == 81) {
+            if (clk.cden != speed->clockDen) { speed->clockDen = clk.cden; speed->clockAcc = 0; }
+            if (clk.direct) {
                 speed->clocks += cycles;
             } else {
-                speed->clockAcc += cycles * num * 40500000ull;
-                if (speed->clockAcc >= cden) {
-                    const uint64_t q = speed->clockAcc / cden;
+                speed->clockAcc += cycles * clk.num;
+                if (speed->clockAcc >= clk.cden) {
+                    const uint64_t q = speed->clockAcc / clk.cden;
                     speed->clocks += q;
-                    speed->clockAcc -= q * cden;
+                    speed->clockAcc -= q * clk.cden;
                 }
             }
             if (speed->clocks >= audio->nextEvent()) audio->sync();
             if (speed->clocks >= opl->nextEvent()) opl->sync();
             if (!d.ioRegistry) return;
-            if (speed->warp || ratio == 2) {
+            if (ph.direct) {
                 speed->phiTotal += cycles;
                 d.ioRegistry->tickAll(cycles);
                 return;
             }
-            phiPerCycle(ratio, num, den);
-            if (den != speed->phiDen) { speed->phiDen = den; speed->phiAcc = 0; }
-            speed->phiAcc += cycles * num;
+            if (ph.den != speed->phiDen) { speed->phiDen = ph.den; speed->phiAcc = 0; }
+            speed->phiAcc += cycles * ph.num;
             uint64_t phi = 0;
-            if (speed->phiAcc >= den) {
-                phi = speed->phiAcc / den;
-                speed->phiAcc -= phi * den;
+            if (speed->phiAcc >= ph.den) {
+                phi = speed->phiAcc / ph.den;
+                speed->phiAcc -= phi * ph.den;
             }
             speed->phiTotal += phi;
             d.ioRegistry->tickAll(cycles, phi);
         };
-        const int ratio = speed->warp ? 2 : real;
+        const int real = sc.real;
 
         if (dma->isHaltRequested()) {
             // DMA active: tick devices (processes one DMA byte), CPU stays halted
-            advance(1, ratio);
+            advance(1, sc.clk, sc.phi);
             return 1;
         }
         if (*phiBacklog > 0) {
-            if (!speed->warp && ratio == 81) {
+            if (!speed->warp && sc.ratio == 81) {
                 // gs4510.vhdl applies badline/phi backlog only below full speed
                 *phiBacklog = 0;
             } else {
                 // Badline or I/O stall: CPU paused, tick devices to count down
                 (*phiBacklog)--;
-                advance(1, ratio);
+                advance(1, sc.clk, sc.phi);
                 return 1;
             }
         }
-        // Instruction timing follows the real speed, warp or not (#4)
-        cpu45->setTiming(real <= 4 ? MOS45GS02::Timing::Slow
-                         : real == 7 ? MOS45GS02::Timing::C65 : MOS45GS02::Timing::Fast);
-        auto* cpu = d.cpus[0].cpu;
+        cpu45->setTiming(sc.timing);
         if (*ethTrap && !cpu45->isHypervisor()) {
             *ethTrap = false;
             cpu45->enterHypervisor((uint16_t)(0x8000 + Mega65Ethernet::TRAP_ETHERNET * 4));
         }
-        const bool slien = math->cpuControl() & 0x02;
-        cpu45->setSlowInterrupts(slien);
-        int cycles = cpu->step();
+        cpu45->setSlowInterrupts(sc.slien);
+        int cycles = d.cpus[0].cpu->step();
         // The clocks the CPU used chip RAM in hold off an audio fetch (at
         // 40.5 MHz a cycle is a clock; below it fetches wait anyway)
         if (real == 81 && audio->needsCpuBus()) audio->addCpuBus((uint32_t)cycles, cpu45->busFree());
@@ -1349,12 +1394,12 @@ MachineDescriptor* Mega65MachineFactory::create() {
         if (real != 81) {
             const auto kind = cpu45->lastStepKind();
             if (kind == MOS45GS02::StepKind::Interrupt && cycles == 0) {
-                advance(8, speed->warp ? ratio : 81, 81);
+                advance(8, sc.clk81, sc.phi81);
                 return 8;
             }
-            if (kind == MOS45GS02::StepKind::Brk && slien) cycles += 7;
+            if (kind == MOS45GS02::StepKind::Brk && sc.slien) cycles += 7;
         }
-        advance((uint64_t)cycles, ratio);
+        advance((uint64_t)cycles, sc.clk, sc.phi);
         return cycles;
     };
 
