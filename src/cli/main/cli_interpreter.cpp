@@ -1472,6 +1472,19 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
             if (h->deviceCommand("drivewire", args, out)) { done = true; break; }
         }
         m_output(done ? out : "No DriveWire server (CoCo: expansion cart becker, or serial drivewire).\n");
+    } else if (cmd == "turbo") {
+        // The C64 Ultimate's turbo: its menu settings (control, speed, bad lines)
+        if (!m_ctx.machine) { m_output("No machine created.\n"); return; }
+        std::vector<std::string> args;
+        for (std::string a; ss >> a;) args.push_back(a);
+        std::vector<IOHandler*> handlers;
+        if (m_ctx.machine->ioRegistry) m_ctx.machine->ioRegistry->enumerate(handlers);
+        std::string out;
+        bool done = false;
+        for (auto* h : handlers) {
+            if (h->deviceCommand("turbo", args, out)) { done = true; break; }
+        }
+        m_output(done ? out : "No turbo in this machine (C64 Ultimate: c64u).\n");
     } else if (cmd == "ethernet" || cmd == "eth") {
         // The MEGA65's Ethernet controller: its host link (a TAP interface),
         // a pcap capture, DIP switch 2 (remote control) and injected frames
@@ -3682,6 +3695,8 @@ void CliInterpreter::printHelpCategory(const std::string& category) {
                  "  ethernet [...]      - The MEGA65's Ethernet: ethernet nat (user-mode NAT, DHCP 10.0.2.15)\n"
                  "                        | forward [addr:]hostport guestport | tap tap0 | detach | capture f.pcap|off\n"
                  "                        | remote on|off (DIP 2) | link up|down | inject <hex frame>\n"
+                 "  turbo [...]         - The C64 Ultimate's turbo: turbo control off|manual|registers|enable-bit\n"
+                 "                        | speed 1-64 (MHz) | badlines on|off; no arguments: its state\n"
                  "  sid load <path>     - Load a SID music file (C64)\n"
                  "  sid voices [chip]   - Show each SID voice: waveform, frequency/note, PW, ADSR, envelope\n"
                  "  sid scope <file>    - Save the SID oscilloscope as .png, or .gif with 'frames N'\n"

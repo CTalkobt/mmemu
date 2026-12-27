@@ -13,6 +13,7 @@
 #include "libmem/main/memory_bus.h"
 #include "libmem/main/sparse_memory_bus.h"
 #include "libdevices/main/io_registry.h"
+#include "libdevices/main/cpu_clock_ratio.h"
 #include "libdevices/main/device_registry.h"
 #include "libdevices/main/isignal_line.h"
 #include "libdevices/main/ikeyboard_matrix.h"
@@ -1116,6 +1117,18 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
             int t = 0;          // bus cycles so far, BA waits included
             int ticked = 0;     // bus cycles the devices have run
             uint32_t waited = 0; // CPU cycles that waited for BA (bit i: cycle i)
+            // A turbo (ICpuClockRatio, the C64 Ultimate's): the CPU runs its
+            // cycles per bus cycle, `sub` of the current one done so far, and
+            // waits for BA only while it says so. Null: one each, always waits.
+            ICpuClockRatio* ratio = nullptr;
+            int sub = 0;
+            uint64_t busCycles = 0;   // bus cycles run (deviceCycles with a turbo)
+            bool waitsForBa() const { return !ratio || ratio->cpuWaitsForBa(); }
+            // A CPU cycle's own share of a bus cycle
+            void cpuCycle() {
+                if (!ratio) { ++t; return; }
+                if (++sub >= ratio->cpuCyclesPerPhi()) { sub = 0; ++t; }
+            }
             // Through CPU cycle k: a read cycle waits while BA is low; `~k`:
             // through cycle k's waits, not the cycle (the CPU's RDY poll).
             // Returns the cycles so far that waited (SHA, ANE use it).
@@ -1124,9 +1137,10 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
                 if (k < 0) {
                     k = ~k;
                     if (k > 0) advance(k - 1);
-                    if (i == k && !(i < 32 && ((writes >> i) & 1)))
+                    if (i == k && !(i < 32 && ((writes >> i) & 1)) && waitsForBa())
                         while (ba->baLow(t - ticked)) {
                             ++t;
+                            sub = 0;
                             if (i < 32) waited |= 1u << i;
                             if (d->ioRegistry) d->ioRegistry->tickAll(1);
                             ++ticked;
@@ -1134,12 +1148,13 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
                     return waited;
                 }
                 while (i <= k) {
-                    if (!(i < 32 && ((writes >> i) & 1)))
+                    if (!(i < 32 && ((writes >> i) & 1)) && waitsForBa())
                         while (ba->baLow(t - ticked)) {
                             ++t;
+                            sub = 0;
                             if (i < 32) waited |= 1u << i;
                         }
-                    ++t;
+                    cpuCycle();
                     ++i;
                 }
                 if (t > ticked) {
@@ -1152,6 +1167,13 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
         auto clock = std::make_shared<StepClock>();
         clock->d = desc;
         clock->ba = baSource;
+        for (auto& [n, dev] : devPtrs)
+            if (auto* r = dynamic_cast<ICpuClockRatio*>(dev)) { clock->ratio = r; break; }
+        if (clock->ratio) {
+            // The CPU's cycles outrun the bus's: pace and count by the bus
+            desc->deviceCycles = [clock]() { return clock->busCycles; };
+            desc->cpuSpeedMHz = [clock]() { return (double)clock->ratio->cpuCyclesPerPhi(); };
+        }
         for (auto& s : desc->cpus)
             if (s.cpu) {
                 clock->cpu = s.cpu;
@@ -1165,6 +1187,7 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
             int total = 0;
             if (d.busMasterStep && (total = d.busMasterStep()) > 0) {
                 if (d.ioRegistry && total > d.busMasterTicked) d.ioRegistry->tickAll(total - d.busMasterTicked);
+                clock->busCycles += (uint64_t)total;
                 return total;
             }
             for (auto& s : d.cpus) {
@@ -1175,6 +1198,7 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
                         const int n = s.cpu->step();
                         clock->advance(n - 1);
                         total += clock->t;
+                        clock->busCycles += (uint64_t)clock->t;
                         continue;
                     }
                     const int n = s.cpu->step();
