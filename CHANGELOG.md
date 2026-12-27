@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### C64 Ultimate: its SIDs (#425)
+
+- The `c64u` machine's SIDs (`u64_sids` device): two sockets and two UltiSIDs at the firmware's addresses (`$D400`-`$D7E0`, `$DE00`-`$DFE0`, or unmapped), its range splits (up to 4 SIDs per UltiSID, 8 in all; a dual SID in a socket), auto address mirroring, the UltiSID filter curves and the mixer's volumes, as in the Ultimate firmware's `u64_config.cc`. Options in the machine's JSON and the CLI's `sids` command; the SID scope shows each playing SID.
+- The mixer's output is mono (the front ends play one channel), so its panning isn't heard.
+
 ### C64 Ultimate: the `c64u` machine with its turbo (#425)
 
 - A new machine, `c64u` (Commodore 64 Ultimate), under Commodore: the C64 with the C64U's additions, starting as the firmware does (turbo off, so it runs cycle for cycle as the `c64`). Documentation: `doc/README-C64U.md`.

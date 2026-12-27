@@ -28,6 +28,7 @@
 #include "plugins/devices/reu/main/reu.h"
 #include "plugins/devices/georam/main/georam.h"
 #include "plugins/devices/u64_turbo/main/u64_turbo.h"
+#include "plugins/devices/u64_sids/main/u64_sids.h"
 #include "plugins/devices/acia6551/main/acia6551.h"
 #include "plugins/devices/mouse1351/main/mouse1351.h"
 #include "libdevices/main/debug_cart.h"
@@ -121,6 +122,8 @@ static void ensureBootTestRegistriesReady() {
         []() -> IOHandler* { return new GeoRam(); });
     DeviceRegistry::instance().registerDevice("u64_turbo",
         []() -> IOHandler* { return new U64Turbo(); });
+    DeviceRegistry::instance().registerDevice("u64_sids",
+        []() -> IOHandler* { return new U64Sids(); });
     DeviceRegistry::instance().registerDevice("reu",
         []() -> IOHandler* { return new Reu(); });
     DeviceRegistry::instance().registerDevice("datasette",
@@ -315,6 +318,41 @@ TEST_CASE(c64_boot_screen) {
 
 TEST_CASE(c64u_boot_screen) {
     verifyMachineBoot("c64u", 10000000);
+}
+
+// The C64U's SIDs (#425): its SID device answers $D400-$D7FF; a CPU write
+// reaches both UltiSIDs, and an UltiSID moved to $DE00 is reached there
+TEST_CASE(c64u_sids_on_the_bus) {
+    ensureRegistriesAndLoad();
+    auto* desc = MachineRegistry::instance().createMachine("c64u");
+    ASSERT(desc != nullptr);
+    U64Sids* sids = nullptr;
+    std::vector<IOHandler*> hs;
+    desc->ioRegistry->enumerate(hs);
+    for (auto* h : hs) if ((sids = dynamic_cast<U64Sids*>(h))) break;
+    ASSERT(sids != nullptr);
+    desc->onReset(*desc);
+    for (int i = 0; i < 200000; ++i) desc->schedulerStep(*desc);
+    IBus* bus = desc->buses[0].bus;
+    auto vol = [](SID6581& s) {
+        DeviceInfo i; s.getDeviceInfo(i);
+        for (auto& r : i.registers) if (r.offset == 0x18) return (int)r.value;
+        return -1;
+    };
+    bus->write8(0xD718, 0x07);                      // a mirror of $D418
+    EXPECT_EQ(vol(sids->engine(2, 0)), 0x07);
+    EXPECT_EQ(vol(sids->engine(3, 0)), 0x07);
+    std::string err;
+    EXPECT_TRUE(sids->setOption("ultisid2Addr", "$DE00", err));
+    bus->write8(0xDE18, 0x0A);
+    EXPECT_EQ(vol(sids->engine(3, 0)), 0x0A);
+    EXPECT_EQ(vol(sids->engine(2, 0)), 0x07);
+    bus->write8(0xD418, 0x05);
+    EXPECT_EQ(vol(sids->engine(3, 0)), 0x0A);
+    // The CIAs and colour RAM behind it still answer
+    bus->write8(0xD800, 0x03);
+    EXPECT_EQ(bus->read8(0xD800) & 0x0F, 0x03);
+    delete desc;
 }
 
 // The C64 Ultimate's turbo (#425): the CPU runs N cycles per phi cycle, the
