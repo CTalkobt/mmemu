@@ -17,7 +17,7 @@ It uses the C64's ROMs (`roms/c64/basic.bin`, `kernal.bin`, `char.bin`).
 - The Ultimate's firmware: `../refs/1541ultimate` (github.com/GideonZ/1541ultimate), `software/u64/u64_config.cc` (the menu settings and what they write to the C64 core) and `software/system/u64.h` (the core's registers).
 - The C64 core's HDL isn't public. Where the documentation and firmware don't say, mmsim's behaviour is noted below as unverified, to be checked against a real C64U.
 
-The firmware's defaults make a C64U act as a stock C64: turbo off, every SID at `$D400`, no REU, the command interface off. mmsim's `c64u` starts the same way, so at 1 MHz it runs cycle for cycle as the `c64` machine does.
+The firmware's defaults make a C64U act as a stock C64: turbo off, every SID at `$D400`, no REU, the command interface off. mmsim's `c64u` starts the same way, so at 1 MHz its CPU runs cycle for cycle as the `c64` machine's does (its UltiSIDs default to the 8580 filter curve, as the firmware's do).
 
 ---
 
@@ -66,17 +66,48 @@ Not modelled yet: the SuperCPU detect register `$D0BC`.
 
 ---
 
+## SIDs
+
+Two SID sockets and two UltiSIDs (the Ultimate's emulated SIDs), each at an address of its own (the `u64_sids` device, named `SID`). From the firmware's address decoding (`u64_config.cc`: `get_sid_addresses`, `fix_splits`, `auto_mirror`) and `config/multi_sid.rst`.
+
+| Option | Values | Default |
+|--------|--------|---------|
+| `socket1`, `socket2` | `off`, `6581`, `8580` (a chip fitted and enabled) | `off` |
+| `socket1Addr`, `socket2Addr`, `ultisid1Addr`, `ultisid2Addr` | `unmapped`, `$D400`-`$D7E0` or `$DE00`-`$DFE0` in steps of `$20` | `$D400` |
+| `socketSplit` (the firmware's Ext DualSID Range Split) | `off`, `a5`-`a9` | `off` |
+| `ultisidSplit` (UltiSID Range Split) | `off`, `a5`, `a6`, `a7`, `a8`, `a5a6`, `a5a8`, `a7a8` | `off` |
+| `mirroring` (Auto Address Mirroring) | `on`, `off` | `on` |
+| `ultisid1Filter`, `ultisid2Filter` | `8580lo`, `8580hi`, `6581`, `6581alt`, `u2low`, `u2mid`, `u2high` | `8580lo` |
+| `socket1Vol`, `socket2Vol`, `ultisid1Vol`, `ultisid2Vol` | `off`, `-42` to `6` (dB) | `0` |
+
+```
+sids                          the map: each decode's address, base/mask/split, volume
+sids ultisid2addr $D420
+sids ultisidsplit a7a8        8 SIDs: $D400/$D480/$D500/$D580 and $D420/$D4A0/$D520/$D5A0
+sids mirroring off
+```
+
+- **Decoding**: A11-A4 of an address in `$D400`-`$D7FF` or `$DE00`-`$DFFF` (`$D400` = `$40`) is compared with each decode's base under its mask (`$FE`: a SID is 32 bytes). A range split takes its address bits out of the mask and picks one of two or four SID engines with them: with `a7a8`, UltiSID 1 at `$D400` has A at `$D400`, B at `$D480`, C at `$D500`, D at `$D580`.
+- **Mirroring**: A5-A9 become don't care wherever all four decodes in `$D400`-`$D7FF` agree on them (disabled sockets included, as in the firmware). The default (everything at `$D400`) fills `$D400`-`$D7FF` with mirrors, as a C64's SID does.
+- **Writes** reach every decode that matches; **reads** come from the first that matches, in the order socket 1, socket 2, UltiSID 1, UltiSID 2 (unverified: the core isn't public).
+- **Sockets** play only when given a chip; mmsim models the chip with its SID.
+- **UltiSID filter curves**: the two 6581 curves use mmsim's 6581 filter, the rest its 8580 filter (the U2 curves aren't modelled separately).
+- **Mixer**: each source's volume, summed to mono and halved, so the default (both UltiSIDs at `$D400`, playing the same) is as loud as one SID. Panning is left out: the front ends play mono.
+- The SID scope and `sid voices` show each playing SID (`UltiSID 1A` ...).
+
+---
+
 ## Debugging
 
 - `turbo` (CLI) shows the menu's settings and the speed and bad line setting in force.
-- The device's registers and state are in the device view (`Turbo`).
+- `sids` (CLI) shows the SID map; the device view has the turbo's registers (`Turbo`) and the SID map (`SID`).
 - `deviceCycles()` (the GDB server's and the CLI's real-time pacing) counts phi cycles; the CPU's own cycle counter counts its cycles at the turbo speed.
 
 ---
 
 ## Still to do (#425)
 
-- Extra SIDs (UltiSID and the sockets) at the C64U's configurable addresses, with the stereo mix.
+- Stereo: the front ends play one mono stream, so the mixer's panning isn't heard.
 - The REU and GeoRAM as the C64U's menu sets them (the `c64` machine's expansions are already there).
 - The Ultimate Command Interface (`$DF1C`-`$DF1F`): DOS and control targets, file access from the C64 side.
 - 1541/1571/1581 drives with images mounted from the host.
