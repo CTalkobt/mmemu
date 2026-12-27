@@ -312,6 +312,8 @@ PLUGIN_REU_SRCS = src/plugins/devices/reu/main/reu.cpp \
 
 PLUGIN_GEORAM_SRCS = src/plugins/devices/georam/main/georam.cpp \
 	src/plugins/devices/georam/main/plugin_init.cpp
+PLUGIN_U64_TURBO_SRCS = src/plugins/devices/u64_turbo/main/u64_turbo.cpp \
+	src/plugins/devices/u64_turbo/main/plugin_init.cpp
 
 PLUGIN_MOUSE1351_SRCS = src/plugins/devices/mouse1351/main/plugin_init.cpp
 
@@ -743,6 +745,7 @@ TEST_SRCS = tests/src/test_main.cpp \
 	src/plugins/devices/c64_pla/test/test_c64_pla.cpp \
 	src/plugins/devices/reu/test/test_reu.cpp \
 	src/plugins/devices/georam/test/test_georam.cpp \
+	src/plugins/devices/u64_turbo/test/test_u64_turbo.cpp \
 	src/plugins/devices/vic3/test/test_vic3.cpp \
 	src/plugins/devices/virtual_iec/test/test_virtual_iec_unit.cpp \
 	tests/src/test_cross_validation.cpp \
@@ -925,6 +928,7 @@ ALL_PLUGIN_OBJS = src/plugins/6502/main/cpu6502.o \
 	src/plugins/devices/c64_pla/main/c64_pla.o \
 	src/plugins/devices/reu/main/reu.o \
 	src/plugins/devices/georam/main/georam.o \
+	src/plugins/devices/u64_turbo/main/u64_turbo.o \
 	src/plugins/devices/cia6526/main/cia6526.o \
 	src/plugins/devices/vic2/main/vic2.o \
 	src/plugins/devices/sid6581/main/sid6581.o \
@@ -1032,6 +1036,7 @@ PLUGIN_MEGA65IMPORTER_OBJS = $(PLUGIN_MEGA65IMPORTER_SRCS:.cpp=.o)
 PLUGIN_C64PLA_OBJS   = $(PLUGIN_C64PLA_SRCS:.cpp=.o)
 PLUGIN_REU_OBJS      = $(PLUGIN_REU_SRCS:.cpp=.o)
 PLUGIN_GEORAM_OBJS   = $(PLUGIN_GEORAM_SRCS:.cpp=.o)
+PLUGIN_U64_TURBO_OBJS = $(PLUGIN_U64_TURBO_SRCS:.cpp=.o)
 PLUGIN_MOUSE1351_OBJS = $(PLUGIN_MOUSE1351_SRCS:.cpp=.o)
 PLUGIN_ACIA6551_OBJS = $(PLUGIN_ACIA6551_SRCS:.cpp=.o)
 PLUGIN_CIA6526_OBJS  = $(PLUGIN_CIA6526_SRCS:.cpp=.o)
@@ -1125,6 +1130,7 @@ PLUGINS = $(LIBDIR)/mmemu-plugin-6502.so \
 	$(LIBDIR)/mmemu-plugin-c64-pla.so \
 	$(LIBDIR)/mmemu-plugin-reu.so \
 	$(LIBDIR)/mmemu-plugin-georam.so \
+	$(LIBDIR)/mmemu-plugin-u64-turbo.so \
 	$(LIBDIR)/mmemu-plugin-mouse1351.so \
 	$(LIBDIR)/mmemu-plugin-acia6551.so \
 	$(LIBDIR)/mmemu-plugin-wd17xx.so \
@@ -1260,6 +1266,9 @@ $(LIBDIR)/mmemu-plugin-reu.so: $(PLUGIN_REU_OBJS) | $(LIBDIR)
 	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(WXLIBS) $(PLUGIN_LIBS)
 
 $(LIBDIR)/mmemu-plugin-georam.so: $(PLUGIN_GEORAM_OBJS) | $(LIBDIR)
+	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(WXLIBS) $(PLUGIN_LIBS)
+
+$(LIBDIR)/mmemu-plugin-u64-turbo.so: $(PLUGIN_U64_TURBO_OBJS) | $(LIBDIR)
 	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(WXLIBS) $(PLUGIN_LIBS)
 
 $(LIBDIR)/mmemu-plugin-mouse1351.so: $(PLUGIN_MOUSE1351_OBJS) | $(LIBDIR)

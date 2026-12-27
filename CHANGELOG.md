@@ -7,6 +7,12 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### C64 Ultimate: the `c64u` machine with its turbo (#425)
+
+- A new machine, `c64u` (Commodore 64 Ultimate), under Commodore: the C64 with the C64U's additions, starting as the firmware does (turbo off, so it runs cycle for cycle as the `c64`). Documentation: `doc/README-C64U.md`.
+- Its turbo (`u64_turbo` device, from the Ultimate's documentation and firmware): the CPU at 1-64 MHz against the phi clock, with or without bad lines; the menu's Turbo Control (off, manual, registers, enable-bit) as device options and the CLI's `turbo` command; `$D031` speed and bad lines, `$D030` enable bit, `$D07A`/`$D07B` SuperCPU speed selects.
+- The C64's scheduler takes a CPU clock ratio from a device (`ICpuClockRatio`): its CPU cycles per phi cycle and whether the CPU waits for BA. Machines without one are unchanged; with one, `deviceCycles()` counts phi cycles for pacing.
+
 ### MEGA65: the scheduler step keeps its speed state (#490)
 
 - The step derives the CPU speed, the instruction timing, SLIEN and its clock ratios only when one of their inputs changes (hypervisor, force_fast, CAPS LOCK, the speed select bits, `$D710`, warp or the phi clock), not every instruction. Timing is unchanged (the same cycles, clocks and PCs as before); about 2% fewer host instructions at the READY prompt.

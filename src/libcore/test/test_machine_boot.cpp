@@ -27,6 +27,7 @@
 #include "plugins/devices/datasette/main/datasette.h"
 #include "plugins/devices/reu/main/reu.h"
 #include "plugins/devices/georam/main/georam.h"
+#include "plugins/devices/u64_turbo/main/u64_turbo.h"
 #include "plugins/devices/acia6551/main/acia6551.h"
 #include "plugins/devices/mouse1351/main/mouse1351.h"
 #include "libdevices/main/debug_cart.h"
@@ -118,6 +119,8 @@ static void ensureBootTestRegistriesReady() {
     DeviceRegistry::instance().registerDevice("mouse1351", []() -> IOHandler* { return new Mouse1351(); });
     DeviceRegistry::instance().registerDevice("georam",
         []() -> IOHandler* { return new GeoRam(); });
+    DeviceRegistry::instance().registerDevice("u64_turbo",
+        []() -> IOHandler* { return new U64Turbo(); });
     DeviceRegistry::instance().registerDevice("reu",
         []() -> IOHandler* { return new Reu(); });
     DeviceRegistry::instance().registerDevice("datasette",
@@ -308,6 +311,53 @@ TEST_CASE(vic20_boot_screen) {
 TEST_CASE(c64_boot_screen) {
     // 10 seconds is ample for C64 Kernal to initialize and display message
     verifyMachineBoot("c64", 10000000);
+}
+
+TEST_CASE(c64u_boot_screen) {
+    verifyMachineBoot("c64u", 10000000);
+}
+
+// The C64 Ultimate's turbo (#425): the CPU runs N cycles per phi cycle, the
+// devices (and pacing) keep the phi clock; bad lines stall it only when on
+TEST_CASE(c64u_turbo_runs_the_cpu_faster) {
+    ensureRegistriesAndLoad();
+    auto* desc = MachineRegistry::instance().createMachine("c64u");
+    ASSERT(desc != nullptr);
+    U64Turbo* turbo = nullptr;
+    std::vector<IOHandler*> hs;
+    desc->ioRegistry->enumerate(hs);
+    for (auto* h : hs) if ((turbo = dynamic_cast<U64Turbo*>(h))) break;
+    ASSERT(turbo != nullptr);
+    ASSERT(desc->deviceCycles != nullptr);
+    desc->onReset(*desc);
+    ICore* cpu = desc->cpus[0].cpu;
+    auto run = [&](uint64_t phi) {         // CPU cycles over `phi` bus cycles
+        const uint64_t c0 = cpu->cycles(), p0 = desc->deviceCycles();
+        while (desc->deviceCycles() - p0 < phi) desc->schedulerStep(*desc);
+        return cpu->cycles() - c0;
+    };
+    run(3000000);                           // to READY (the screen on: bad lines)
+    const uint64_t n = 200000;
+    const uint64_t stock = run(n);
+    EXPECT_TRUE(stock < n && stock > n * 9 / 10);   // a C64: BA steals ~5%
+    std::string err;
+    EXPECT_TRUE(turbo->setOption("control", "manual", err));
+    EXPECT_TRUE(turbo->setOption("speed", "8", err));
+    const uint64_t eight = run(n);
+    EXPECT_TRUE(eight > stock * 7 && eight < n * 8);
+    EXPECT_TRUE(turbo->setOption("badlines", "off", err));
+    const uint64_t free8 = run(n);
+    EXPECT_TRUE(free8 > eight && free8 >= n * 8 - 16 && free8 <= n * 8 + 16);
+    // Through the registers, as a program sets it
+    EXPECT_TRUE(turbo->setOption("control", "registers", err));
+    IBus* bus = desc->buses[0].bus;
+    bus->write8(0xD031, 0x80 | 2);          // 3 MHz, bad lines off
+    EXPECT_EQ(bus->read8(0xD031), 0xF2);
+    const uint64_t three = run(n);
+    EXPECT_TRUE(three >= n * 3 - 16 && three <= n * 3 + 16);
+    EXPECT_TRUE(turbo->setOption("control", "off", err));
+    EXPECT_EQ(bus->read8(0xD031), 0xFF);    // the VIC-II's unused register
+    delete desc;
 }
 
 // The Commodore KERNALs' READY check (CbmReadyPrompt, machine JSON
