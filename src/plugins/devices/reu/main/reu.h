@@ -35,6 +35,19 @@
  *   lost). Above 512 KB the bank's upper bits are a latch straight to the
  *   DRAM, so the units wrap at their size.
  * - The RAM survives a reset (as a RAM disk does), not a new install.
+ *
+ * The Ultimate's REU ("model" "ultimate"; 1541ultimate
+ * fpga/cart_slot/vhdl_source/reu.vhd, g_extended false as in every build):
+ * - Registers at $DF00-$DF1F only (no mirrors); $DF0B-$DF17 read $FF and
+ *   $DF18-$DF1F aren't driven.
+ * - The address is masked to the size: banks 0-7 wrap at the size below
+ *   512K (a 256K unit mirrors, nothing floats); above it the bank's top five
+ *   bits come from the bank register as written and the counter wraps in
+ *   that 512K. The bank reads 11111 and the counter's bits 16-18.
+ * - The DMA starts a cycle after the command (its start delay).
+ * - A verify mismatch stops at the byte that differs: the addresses and
+ *   the length stay on it, without end of block or autoload.
+ * - The IRQ follows the mask: clearing a mask bit drops it.
  */
 class Reu : public IOHandler {
 public:
@@ -128,4 +141,11 @@ private:
     uint16_t m_dHost = 0;
     uint32_t m_dReu = 0;
     uint8_t m_floating = 0xFF;
+
+    // The Ultimate's REU (reu.vhd)
+    bool m_ultimate = false;
+    int m_startDelay = 0;
+    uint32_t ultimateMask() const { return (uint32_t)(m_ram.size() >> 16) - 1; }   // reu.vhd "mask"
+    void verifyFail();
+    void updateIrq();
 };
