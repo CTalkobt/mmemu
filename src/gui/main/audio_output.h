@@ -8,7 +8,8 @@
  * ALSA streaming audio output.
  *
  * Spawns a background thread that continuously pulls float samples from an
- * IAudioOutput source and writes them to the default ALSA PCM device.
+ * IAudioOutput source and writes them to the default ALSA PCM device, in
+ * mono or stereo as the source's channels() says.
  * Underruns are recovered silently; buffer starvation (source paused) is
  * filled with silence so the ALSA stream stays open.
  */
@@ -38,6 +39,7 @@ private:
 
     IAudioOutput*     m_source  = nullptr;
     void*             m_handle  = nullptr; // opaque snd_pcm_t*
+    int               m_channels = 1;
     std::thread       m_thread;
     std::atomic<bool> m_running{false};
 };

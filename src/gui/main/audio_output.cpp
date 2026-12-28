@@ -11,6 +11,7 @@ bool AudioOutput::start(IAudioOutput* source) {
     stop(); // ensure any previous stream is closed
 
     m_source = source;
+    m_channels = source && source->channels() == 2 ? 2 : 1;
 
     snd_pcm_t* pcm = nullptr;
     int err = snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0);
@@ -20,11 +21,12 @@ bool AudioOutput::start(IAudioOutput* source) {
         return false;
     }
 
-    // Configure: mono float32, 44100 Hz, ~50 ms target latency.
+    // Configure: float32, the source's channels (stereo frames interleaved
+    // L, R), 44100 Hz, ~50 ms target latency.
     err = snd_pcm_set_params(pcm,
         SND_PCM_FORMAT_FLOAT,
         SND_PCM_ACCESS_RW_INTERLEAVED,
-        1,           // channels: mono
+        (unsigned)m_channels,
         SAMPLE_RATE,
         1,           // allow software resampling
         50000);      // latency in µs
@@ -55,16 +57,17 @@ void AudioOutput::stop() {
 
 void AudioOutput::threadFn() {
     auto* pcm = static_cast<snd_pcm_t*>(m_handle);
-    float buf[PERIOD_FRAMES];
+    float buf[PERIOD_FRAMES * 2];
+    const int want = (int)PERIOD_FRAMES * m_channels;     // floats: a period of frames
 
     while (m_running) {
         // Pull samples from the device's ring buffer.
-        int got = m_source ? m_source->pullSamples(buf, (int)PERIOD_FRAMES) : 0;
+        int got = m_source ? m_source->pullSamples(buf, want) : 0;
 
         // Pad with silence if the source hasn't generated enough yet
         // (machine paused, first frame, etc.).
-        if (got < (int)PERIOD_FRAMES)
-            std::memset(buf + got, 0, ((int)PERIOD_FRAMES - got) * sizeof(float));
+        if (got < want)
+            std::memset(buf + got, 0, (size_t)(want - got) * sizeof(float));
 
         snd_pcm_sframes_t written = snd_pcm_writei(pcm, buf, PERIOD_FRAMES);
         if (written < 0) {

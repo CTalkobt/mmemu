@@ -4370,13 +4370,7 @@ Json handleToolsCall(const Json& params) {
                     auto* ao = dynamic_cast<IAudioOutput*>(h);
                     if (ao) {
                         audioDev = ao;
-                        // Check if stereo by device name heuristic
-                        std::string devName = h->name();
-                        if (devName.find("SidPair") != std::string::npos ||
-                            devName.find("Pair") != std::string::npos ||
-                            devName.find("Stereo") != std::string::npos) {
-                            isStereo = true;
-                        }
+                        isStereo = ao->channels() == 2;
                         break;
                     }
                 }

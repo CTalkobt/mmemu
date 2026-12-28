@@ -118,3 +118,9 @@ TEST_CASE(sid_pair_device_info) {
     ASSERT(info.baseAddr == 0xD400);
     ASSERT(!info.registers.empty());
 }
+
+// Its frames are L, R: the front ends must play them as stereo (#425)
+TEST_CASE(sid_pair_reports_stereo) {
+    SidPair p;
+    EXPECT_EQ(p.channels(), 2);
+}

@@ -29,9 +29,13 @@
  * order is a guess). The sockets play only when enabled ("socket1": 6581
  * or 8580), as a real chip would; mmsim models them with its SID.
  *
- * The audio is the mixer's mono sum: each source's volume (off, -42 to +6
- * dB), panning left out (the front ends play mono), halved, so the
- * firmware's default (both UltiSIDs at $D400) plays as loud as one SID.
+ * The audio is the mixer's stereo pair (U64Config::setMixer): each source
+ * at its volume (off, -42 to +6 dB) and pan (left 5 .. center .. right 5,
+ * pan_ctrl: left gets pan_ctrl[10 - pan] / 256, right pan_ctrl[pan] / 256),
+ * halved, and scaled so that a centred source keeps its level (pan_ctrl[5]
+ * = 181, -3 dB): the firmware's default (both UltiSIDs centred at $D400)
+ * plays as loud as one SID on each side. Pan defaults: UltiSIDs centre,
+ * socket 1 left 3, socket 2 right 3.
  *
  * Defaults are the firmware's: sockets off, all four at $D400, no split,
  * mirroring on, UltiSID filters "8580 Lo".
@@ -74,6 +78,9 @@ public:
 
     // IAudioOutput: mono
     int nativeSampleRate() const override { return m_sids[0][0].nativeSampleRate(); }
+    int channels() const override { return 2; }
+    /** The pan of a decode: 0 (left 5) .. 5 (centre) .. 10 (right 5). */
+    int pan(int d) const { return m_pan[d]; }
     int pullSamples(float* buffer, int maxSamples) override;
 
     // IAudioInspect: the active engines, in decode order
@@ -101,6 +108,7 @@ private:
     int  m_ultiFilter[2] = {0, 0};              // filter_sel
     float m_gain[DECODES] = {1.0f, 1.0f, 1.0f, 1.0f};
     std::string m_vol[DECODES] = {"0", "0", "0", "0"};
+    int m_pan[DECODES] = {2, 8, 5, 5};     // u64_config.cc's defaults
     // The map
     uint8_t m_base[DECODES] = {}, m_mask[DECODES] = {}, m_split[DECODES] = {};
     std::vector<Ref> m_active;

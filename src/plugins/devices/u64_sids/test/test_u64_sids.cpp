@@ -136,3 +136,51 @@ TEST_CASE(u64_sids_mixer_volume) {
     const float one = play(c);
     EXPECT_TRUE(one > both * 0.35f && one < both * 0.65f);
 }
+
+// Stereo (U64Config::setMixer's pan law): a source panned hard left plays
+// only on the left; centred it plays on both at its mono level; right 3
+// leans right by pan_ctrl[8] / pan_ctrl[2] = 243 / 79
+TEST_CASE(u64_sids_mixer_pan) {
+    auto play = [](U64Sids& s, float& left, float& right) {
+        s.setClockHz(985248);
+        auto w = [&](uint32_t a, uint8_t v) { s.ioWrite(nullptr, a, v); };
+        w(0xD418, 0x0F);
+        w(0xD400, 0x00); w(0xD401, 0x20);
+        w(0xD405, 0x00); w(0xD406, 0xF0);
+        w(0xD404, 0x21);
+        s.tick(985248 / 10);
+        std::vector<float> buf(4096);
+        const int n = s.pullSamples(buf.data(), (int)buf.size());
+        left = right = 0;
+        for (int i = n / 2; i + 1 < n; i += 2) {
+            left = std::max(left, std::fabs(buf[(size_t)i]));
+            right = std::max(right, std::fabs(buf[(size_t)i + 1]));
+        }
+    };
+    U64Sids probe;
+    EXPECT_EQ(probe.channels(), 2);
+    EXPECT_EQ(probe.pan(0), 2);                      // the firmware's defaults
+    EXPECT_EQ(probe.pan(1), 8);
+    EXPECT_EQ(probe.pan(2), 5);
+    // UltiSID 1 alone at $D400 (UltiSID 2 moved away)
+    float l, r;
+    U64Sids a;
+    opt(a, "ultisid2Addr", "$D420");
+    play(a, l, r);                                   // centred: equal sides
+    EXPECT_TRUE(l > 0.02f && std::fabs(l - r) < l * 0.01f);
+    const float centre = l;
+    U64Sids b;
+    opt(b, "ultisid2Addr", "$D420");
+    opt(b, "ultisid1Pan", "left5");
+    play(b, l, r);
+    EXPECT_TRUE(r < 0.0001f);
+    EXPECT_TRUE(l > centre * 1.35f && l < centre * 1.48f);   // 256 / 181
+    U64Sids c;
+    opt(c, "ultisid2Addr", "$D420");
+    opt(c, "ultisid1Pan", "3");                      // right 3
+    play(c, l, r);
+    EXPECT_TRUE(r > l * 2.9f && r < l * 3.3f);
+    std::string err;
+    EXPECT_TRUE(!c.setOption("ultisid1Pan", "6", err));
+    EXPECT_TRUE(!c.setOption("ultisid1Pan", "middle", err));
+}
