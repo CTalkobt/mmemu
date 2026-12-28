@@ -94,7 +94,7 @@ Several drives share one bus with `"devices"` in place of `"device"` (the C64 Ul
 
 The computer drives every one of them, and reads CLK and DATA as the wired AND of what each pulls (`CombinedPortDevice`).
 
-`IecDrive` (`iec_drive`, the C64's drive 8) takes the options `unit` (8-11), `power` (on/off: off, it never answers and pulls nothing; on again, it starts afresh) and `type` (1541/1571/1581: a label, since its DOS reads D64, D71 and D81 alike; mounting a D71 or D81 sets it, a D64 turns a 1581 back into a 1541). The CLI's `drives` lists the drives and sets them (`drives b power on`).
+`IecDrive` (`iec_drive`, the C64's drive 8) takes the options `unit` (8-11), `power` (on/off: off, it never answers and pulls nothing; on again, it starts afresh) and `type` (1541/1571/1581: a label, since its DOS reads D64, D71 and D81 alike; mounting a D71 or D81 sets it, a D64 turns a 1581 back into a 1541) and `mode` (`dos`, its own DOS; `true`, a true 1541, `Drive1541` with its CPU and ROM, answering in its place on the same port: D64/G64/P64 images only). The CLI's `drives` lists the drives and sets them (`drives b power on`).
 
 ---
 

@@ -320,3 +320,36 @@ TEST_CASE(u64_cmdif_dos_drives) {
     EXPECT_TRUE(!b.imageMounted());
     fs::remove_all(root);
 }
+
+// A true 1541 (mode true) takes D64 and G64; D81 is no image for it
+TEST_CASE(u64_cmdif_dos_true_drive) {
+    IecDrive a(8);
+    std::string err;
+    if (!a.setOption("mode", "true", err)) { printf("  (skipped: %s)\n", err.c_str()); return; }
+    const std::string root = tempDir();
+    ASSERT(!root.empty());
+    {
+        std::ofstream f(root + "/BIG.D81", std::ios::binary);
+        std::string z(819200, '\0');
+        f.write(z.data(), (std::streamsize)z.size());
+    }
+    {
+        // A G64 with no tracks: the signature, version, 84 half-tracks, size
+        std::ofstream f(root + "/COPY.G64", std::ios::binary);
+        std::string g("GCR-1541");
+        g += '\0'; g += (char)84; g += (char)0xF8; g += (char)0x1E;
+        g += std::string(84 * 8, '\0');
+        f.write(g.data(), (std::streamsize)g.size());
+    }
+    Rig t;
+    t.uci.setOption("root", root, t.err);
+    t.uci.setLinkedDevice("driveA", &a);
+    t.run(Rig::cmd({0x01, 0x11}, "/Usb0"));
+    t.run(Rig::cmd({0x01, 0x23, 8}, "BIG.D81"));
+    EXPECT_EQ(t.status, std::string("91,INCOMPATIBLE IMAGE"));
+    t.run(Rig::cmd({0x01, 0x23, 8}, "COPY.G64"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    EXPECT_TRUE(a.imageMounted());
+    EXPECT_TRUE(a.getMountedDiskPath(8).find("COPY.G64") != std::string::npos);
+    fs::remove_all(root);
+}

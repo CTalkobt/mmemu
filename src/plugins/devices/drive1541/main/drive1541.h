@@ -60,6 +60,9 @@ public:
 
     bool mountDisk(int unit, const std::string& path) override;
     int defaultDiskUnit() const override { return m_unit; }
+    /** The device number jumpers (8-11); the DOS reads them at reset. */
+    void setUnit(int unit) { m_unit = unit; }
+    int unit() const { return m_unit; }
     void ejectDisk(int unit) override;
     bool getDiskStatus(int unit, int& track, int& sector, bool& led) override;
     std::string getMountedDiskPath(int unit) override { return unit == m_unit ? m_path : ""; }
