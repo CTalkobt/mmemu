@@ -159,7 +159,11 @@ The machine JSON sets the same options on the `UCI` device (`enabled`, `root`, `
   - Open flags follow the firmware's code (`FileManager::fopen_impl`): `$04` (create new) refuses an existing file even with `$08`, whatever the manual says about `$0E`.
   - Set time moves the Ultimate's clock as an offset from the host's; the host's clock stays.
   - Mount, unmount and swap disk act on drives A and B (see Drives).
-  - Not modelled: disk images entered as directories (`.D64`); the RAM disk commands answer `21,UNKNOWN COMMAND`.
+  - **Disk images are directories** (`filesystem_d64.cc`), as on the Ultimate. Change directory into a D64, D71 or D81 (`/Usb0/GAMES.D64/`) and it lists the disk's name first, as a volume entry (attribute `$08`, 24 bytes of the header: name, padding, ID, DOS type). Each file follows in directory order: its PETSCII name with no extension, `$01` if locked, `$10` for a DIR. Names are given in their FAT form, which is the name with `{hex}` for bytes FAT can't hold, then the type in lower case (`HELLO.prg`, `COPY{2F}ALL.prg`). They match case-blind, with `*` and `?`.
+    - Stat gives the size as blocks × 254, the entry's date and time, the type as the extension (SEQ, PRG, USR, REL, CBM; CVT for GEOS) and the PETSCII name.
+    - Opening a file reads its block chain; a REL file starts with its record size and 0. Read, write, seek and the REU commands then work as on any file.
+    - A new or written file (SEQ, PRG or USR; the type comes from the extension, PRG if none) goes back into the image when it is closed. Delete and rename work inside an image. Copy works into and out of one, with the firmware's names. A read-only image answers `WRITE PROTECTED`.
+  - Not modelled: creating REL or GEOS files in an image, and GEOS files as CVT (they read as their block chain); D81 partitions and subdirectories; directories created in an image (`ACCESS DENIED`); an image open in a drive and changed here at the same time; the RAM disk commands, which answer `21,UNKNOWN COMMAND`.
 - **4: Control** (`control_target.cc`): identify (`CONTROL TARGET V1.1`) and the hardware info's product, `Ultimate 64-II` (the Elite-II board's name; unverified on a C64U). Its other commands act on the Ultimate's own hardware and answer `21,UNKNOWN COMMAND`.
 - **Others** (network, SoftIEC, HTTP) answer as an absent target does: identify gives `NO TARGET`.
 
@@ -203,6 +207,6 @@ disk mount 9 game.d64   an image (or a host folder) on unit 9
 ## Still to do (#425)
 
 - Stereo: the front ends play one mono stream, so the mixer's panning isn't heard.
-- The command interface's network, SoftIEC and HTTP targets; disk images in Ultimate DOS.
+- The command interface's network, SoftIEC and HTTP targets.
 - True 1571 and 1581 drives (the true 1541 is `drives <drive> mode true`).
 - The cartridge slot's cartridge emulation.
