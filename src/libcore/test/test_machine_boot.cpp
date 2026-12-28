@@ -1441,6 +1441,55 @@ TEST_CASE(c64_kernal_load_from_drive8_folder) {
     ::rmdir(dir.c_str());
 }
 
+// The C64U's drives A and B (#425): both on the serial bus; B (off by
+// default) at unit 9 loads while A sits at 8; A powered off is not there
+TEST_CASE(c64u_drives_a_and_b) {
+    ensureRegistriesAndLoad();
+    const std::string dir = "/tmp/mmemu_test_c64u_drives_" + std::to_string((long)getpid());
+    ASSERT(::mkdir(dir.c_str(), 0700) == 0 || errno == EEXIST);
+    {
+        std::ofstream f(dir + "/hello.prg", std::ios::binary);
+        const uint8_t prg[] = {0x00, 0xC0, 0xDE, 0xAD, 0xBE, 0xEF};
+        f.write((const char*)prg, sizeof prg);
+    }
+    auto* desc = MachineRegistry::instance().createMachine("c64u");
+    ASSERT(desc != nullptr);
+    IOHandler* a = desc->ioRegistry->findHandler("DriveA");
+    IOHandler* b = desc->ioRegistry->findHandler("DriveB");
+    ASSERT(a != nullptr && b != nullptr);
+    EXPECT_EQ(a->defaultDiskUnit(), 8);
+    EXPECT_EQ(b->defaultDiskUnit(), -1);            // off, as the firmware starts it
+    std::string err;
+    ASSERT(b->setOption("power", "on", err));
+    ASSERT(desc->ioRegistry->mountDisk(9, dir) != nullptr);
+    desc->onReset(*desc);
+    IBus* bus = desc->buses[0].bus;
+    uint64_t cycles = 0;
+    while (cycles < 2500000) cycles += (uint64_t)desc->schedulerStep(*desc);
+    int ready = readyCount(bus);
+    typeKeys(desc, bus, "LOAD\"HELLO\",9,1\r", cycles);
+    while (readyCount(bus) <= ready && cycles < 20000000) cycles += (uint64_t)desc->schedulerStep(*desc);
+    EXPECT_EQ(bus->peek8(0xC000), 0xDE);
+    EXPECT_EQ(bus->peek8(0xC003), 0xEF);
+    // Drive A off: nobody answers for unit 8. Drive B acknowledges the ATN
+    // bytes, so the LISTEN goes through, but the first byte of the name finds
+    // DATA released: ST has $80 (device not present) and nothing is loaded
+    // (the KERNAL then waits in the TALK turnaround for a talker)
+    bus->write8(0xC000, 0x00);
+    ASSERT(desc->ioRegistry->mountDisk(8, dir) != nullptr);
+    ASSERT(a->setOption("power", "off", err));
+    ready = readyCount(bus);
+    typeKeys(desc, bus, "NEW\r", cycles);                // the load,1 left BASIC's pointers at $C004
+    while (readyCount(bus) <= ready && cycles < 40000000) cycles += (uint64_t)desc->schedulerStep(*desc);
+    typeKeys(desc, bus, "LOAD\"HELLO\",8,1\r", cycles);
+    for (uint64_t n = 0; n < 3000000;) n += (uint64_t)desc->schedulerStep(*desc);
+    EXPECT_EQ(bus->peek8(0xC000), 0x00);
+    EXPECT_TRUE(bus->peek8(0x90) & 0x80);
+    delete desc;
+    std::remove((dir + "/hello.prg").c_str());
+    ::rmdir(dir.c_str());
+}
+
 // A true 1541 (#341): the C64's KERNAL LOADs a file over the serial bus from
 // the drive's own DOS ROM, reading GCR sectors off a D64 built here
 TEST_CASE(c64_true_drive_kernal_load) {

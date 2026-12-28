@@ -1485,6 +1485,25 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
             if (h->deviceCommand("sids", args, out)) { done = true; break; }
         }
         m_output(done ? out : "No configurable SIDs in this machine (C64 Ultimate: c64u).\n");
+    } else if (cmd == "drives") {
+        // The drives' power, unit and type (the C64 Ultimate's drives A and B)
+        if (!m_ctx.machine) { m_output("No machine created.\n"); return; }
+        std::vector<std::string> args;
+        for (std::string a; ss >> a;) args.push_back(a);
+        std::vector<IOHandler*> handlers;
+        if (m_ctx.machine->ioRegistry) m_ctx.machine->ioRegistry->enumerate(handlers);
+        std::string out;
+        bool done = false;
+        for (auto* h : handlers) {
+            std::string one;
+            if (h->deviceCommand("drives", args, one)) {
+                out += one;
+                done = true;
+                if (!args.empty()) break;               // a setting goes to the drive it names
+            }
+        }
+        m_output(done ? out : args.empty() ? "No configurable drives in this machine.\n"
+                                           : "No drive '" + args[0] + "' (drives lists them).\n");
     } else if (cmd == "uci") {
         // The C64 Ultimate's command interface: on/off, the DOS's host directory
         if (!m_ctx.machine) { m_output("No machine created.\n"); return; }
@@ -3726,6 +3745,8 @@ void CliInterpreter::printHelpCategory(const std::string& category) {
                  "                        socketsplit, ultisidsplit, mirroring on|off; no arguments: the map\n"
                  "  turbo [...]         - The C64 Ultimate's turbo: turbo control off|manual|registers|enable-bit\n"
                  "                        | speed 1-64 (MHz) | badlines on|off; no arguments: its state\n"
+                 "  drives [...]        - The serial drives: their power, unit and type; drives <drive>\n"
+                 "                        power on|off | unit 8-11 | type 1541|1571|1581 (c64u: a, b)\n"
                  "  uci [...]           - The C64 Ultimate's command interface ($DF1C-$DF1F): uci on|off\n"
                  "                        | root <host dir> (Ultimate DOS's /Usb0/) | volume <name> | home <path>\n"
                  "  sid load <path>     - Load a SID music file (C64)\n"

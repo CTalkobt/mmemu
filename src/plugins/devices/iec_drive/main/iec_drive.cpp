@@ -1,4 +1,6 @@
 #include "iec_drive.h"
+#include <cctype>
+#include <cstdlib>
 #include "libdevices/main/device_info.h"
 #include <sys/stat.h>
 #include <algorithm>
@@ -85,6 +87,12 @@ void IecDrive::atnEnd() {
 }
 
 void IecDrive::step() {
+    if (!m_powered) {                           // off: nothing pulled, nothing heard
+        m_dClk = m_dData = false;
+        m_prevAtn = m_cAtn;
+        m_prevClk = busClk();
+        return;
+    }
     if (m_cAtn != m_prevAtn) {
         m_prevAtn = m_cAtn;
         if (m_cAtn) atnStart(); else atnEnd();
@@ -375,7 +383,7 @@ void IecDrive::received(uint8_t b) {
 // Drive management
 // ---------------------------------------------------------------------------
 
-int IecDrive::defaultDiskUnit() const { return m_dos->unit(); }
+int IecDrive::defaultDiskUnit() const { return m_powered ? m_dos->unit() : -1; }
 
 bool IecDrive::mountDisk(int unit, const std::string& path) {
     if (unit != m_dos->unit()) return false;
@@ -389,6 +397,13 @@ bool IecDrive::mountDisk(int unit, const std::string& path) {
         if (!m_image.open(path)) return false;
         m_dos = &m_image;
         m_imageMounted = true;
+        // The C64 Ultimate's drives take the image's type (c1541.cc
+        // MENU_1541_MOUNT_D64); a D64 suits a 1571 too
+        std::string ext = path.size() > 4 ? path.substr(path.size() - 4) : "";
+        for (auto& ch : ext) ch = (char)tolower((unsigned char)ch);
+        if (ext == ".d71") m_type = 1571;
+        else if (ext == ".d81") m_type = 1581;
+        else if (ext == ".d64" && m_type == 1581) m_type = 1541;
     }
     m_listener = m_talker = false;
     m_hasPending = false;
@@ -414,6 +429,60 @@ std::string IecDrive::getMountedDiskPath(int unit) {
     return m_imageMounted ? m_image.path() : m_host.rootPath();
 }
 
+bool IecDrive::setOption(const std::string& key, const std::string& value, std::string& err) {
+    if (key == "unit" || key == "id") {
+        const int u = atoi(value.c_str());
+        if (u < 8 || u > 11) { err = "a drive's unit is 8-11"; return false; }
+        m_host.setUnit(u);
+        m_image.setUnit(u);
+        return true;
+    }
+    if (key == "power") {
+        bool on;
+        if (value == "on" || value == "1") on = true;
+        else if (value == "off" || value == "0") on = false;
+        else { err = "a drive's power is on or off"; return false; }
+        if (on && !m_powered) {
+            m_powered = true;
+            const bool atn = m_cAtn, clk = m_cClk, data = m_cData;
+            reset();
+            m_cAtn = atn; m_cClk = clk; m_cData = data;
+            m_prevAtn = m_cAtn;
+            m_prevClk = busClk();
+        }
+        m_powered = on;
+        if (!on) m_dClk = m_dData = false;
+        return true;
+    }
+    if (key == "type") {
+        const int t = atoi(value.c_str());
+        if (t != 1541 && t != 1571 && t != 1581) { err = "a drive's type is 1541, 1571 or 1581"; return false; }
+        m_type = t;
+        return true;
+    }
+    err = "a drive's options are unit (8-11), power (on, off) and type (1541, 1571, 1581)";
+    return false;
+}
+
+std::string IecDrive::statusLine() const {
+    return m_name + ": " + (m_powered ? "on" : "off") + ", unit " + std::to_string(m_dos->unit()) + ", " +
+           std::to_string(m_type) + ", " + (m_imageMounted ? "disk " + m_image.path() : "host folder " + m_host.rootPath()) + "\n";
+}
+
+bool IecDrive::deviceCommand(const std::string& verb, const std::vector<std::string>& args, std::string& out) {
+    if (verb != "drives") return false;
+    if (args.empty()) { out += statusLine(); return true; }
+    // "drives <name> <option> <value>": the name in full or without "Drive"
+    auto lower = [](std::string s) { for (auto& ch : s) ch = (char)tolower((unsigned char)ch); return s; };
+    const std::string n = lower(m_name), a = lower(args[0]);
+    if (a != n && !(n.rfind("drive", 0) == 0 && a == n.substr(5))) return false;
+    if (args.size() != 3) { out += "Usage: drives <drive> unit 8-11 | power on|off | type 1541|1571|1581\n"; return true; }
+    std::string key = lower(args[1]) == "id" ? "unit" : lower(args[1]), err;
+    if (setOption(key, args[2], err)) out += statusLine();
+    else out += "Error: " + err + "\n";
+    return true;
+}
+
 void IecDrive::getDeviceInfo(DeviceInfo& out) const {
     out.name = m_name;
     out.baseAddr = 0;
@@ -425,5 +494,7 @@ void IecDrive::getDeviceInfo(DeviceInfo& out) const {
     out.state.push_back({"Drive", "unit " + std::to_string(m_dos->unit()) +
                                   (m_imageMounted ? ": disk image " + m_image.path()
                                                   : ": host folder " + m_host.rootPath())});
+    out.state.push_back({"Power", m_powered ? "on" : "off"});
+    out.state.push_back({"Type", std::to_string(m_type)});
     out.state.push_back({"Drive role", m_talker ? "talker" : m_listener ? "listener" : "idle"});
 }

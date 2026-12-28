@@ -1288,7 +1288,7 @@ $(LIBDIR)/mmemu-plugin-u64-turbo.so: $(PLUGIN_U64_TURBO_OBJS) | $(LIBDIR)
 $(LIBDIR)/mmemu-plugin-u64-sids.so: $(PLUGIN_U64_SIDS_OBJS) $(LIBDIR)/mmemu-plugin-sid6581.so | $(LIBDIR)
 	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(PLUGIN_LIBS)
 
-$(LIBDIR)/mmemu-plugin-u64-cmdif.so: $(PLUGIN_U64_CMDIF_OBJS) $(LIBDIR)/mmemu-plugin-reu.so | $(LIBDIR)
+$(LIBDIR)/mmemu-plugin-u64-cmdif.so: $(PLUGIN_U64_CMDIF_OBJS) $(LIBDIR)/mmemu-plugin-reu.so $(LIBDIR)/mmemu-plugin-virtual-iec.so | $(LIBDIR)
 	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(PLUGIN_LIBS)
 
 $(LIBDIR)/mmemu-plugin-mouse1351.so: $(PLUGIN_MOUSE1351_OBJS) | $(LIBDIR)

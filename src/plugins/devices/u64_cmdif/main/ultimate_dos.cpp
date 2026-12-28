@@ -1,4 +1,5 @@
 #include "ultimate_dos.h"
+#include "plugins/devices/iec_drive/main/iec_drive.h"
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -463,11 +464,41 @@ void UltimateDos::command(const std::vector<uint8_t>& cmd, UciReply& r) {
             break;
         }
 
-        case DOS_CMD_MOUNT_DISK:
-        case DOS_CMD_UMOUNT_DISK:
-        case DOS_CMD_SWAP_DISK:
-            r.status = "90,DRIVE NOT PRESENT";
+        case DOS_CMD_MOUNT_DISK: {
+            IecDrive* drive = driveById(at(cmd, 2));
+            if (!drive) { r.status = "90,DRIVE NOT PRESENT"; break; }
+            Lookup l = lookup(str(cmd, 3));
+            std::error_code ec;
+            if (l.res != FR_OK || l.elems.size() < 2 || fs::is_directory(l.host, ec)) { r.status = "82,FILE NOT FOUND"; break; }
+            const std::string ext = lower(l.host.extension().string());
+            if (ext != ".d64" && ext != ".d71" && ext != ".d81" && ext != ".g64" && ext != ".g71") {
+                r.status = "89,NOT A DISK IMAGE";
+                break;
+            }
+            // GCR images need a drive that reads the disk's bits: mmsim's
+            // drives here are its DOS-level ones
+            if (ext == ".g64" || ext == ".g71") { r.status = "91,INCOMPATIBLE IMAGE"; break; }
+            // The firmware's status stays OK whether or not the mount worked
+            if (drive->mountDisk(drive->unit(), l.host.string())) m_host.lastMounted = drive == m_host.drives[0] ? 0 : 1;
+            r.status = "00,OK";
             break;
+        }
+
+        case DOS_CMD_UMOUNT_DISK: {
+            IecDrive* drive = driveById(at(cmd, 2));
+            if (!drive) { r.status = "90,DRIVE NOT PRESENT"; break; }
+            drive->ejectDisk(drive->unit());
+            r.status = "00,OK";
+            break;
+        }
+
+        case DOS_CMD_SWAP_DISK: {
+            IecDrive* drive = driveById(at(cmd, 2));
+            if (!drive) { r.status = "90,DRIVE NOT PRESENT"; break; }
+            swapDisk(drive);
+            r.status = "00,OK";
+            break;
+        }
 
         case DOS_CMD_GET_TIME: {
             const time_t t = m_host.now();
@@ -527,6 +558,52 @@ void UltimateDos::command(const std::vector<uint8_t>& cmd, UciReply& r) {
         default:
             r.status = "21,UNKNOWN COMMAND";
             break;
+    }
+}
+
+// Dos::getDriveByID: a powered drive with that ID; ID 0, the last one
+// mounted on (or drive A)
+IecDrive* UltimateDos::driveById(uint8_t id) const {
+    if (id) {
+        for (IecDrive* d : m_host.drives)
+            if (d && d->powered() && d->unit() == id) return d;
+        return nullptr;
+    }
+    if (m_host.lastMounted >= 0 && m_host.drives[m_host.lastMounted]) return m_host.drives[m_host.lastMounted];
+    return m_host.drives[0];
+}
+
+// C1541::swap_disk: the next image of a numbered or lettered set ("GAME1.D64"
+// -> "GAME2.D64"; after the last, round again from "1" or "B") in the same folder
+void UltimateDos::swapDisk(IecDrive* drive) {
+    if (!drive->imageMounted()) return;
+    const fs::path cur = drive->getMountedDiskPath(drive->unit());
+    std::string work = cur.filename().string();
+    if (work.size() < 5) return;
+    int index;
+    bool found = false;
+    for (index = (int)work.size() - 5; index >= 0; --index) {
+        const auto ch = [&](int i) { return (unsigned char)work[(size_t)i]; };
+        found = isdigit(ch(index)) && !isdigit(ch(index + 1));
+        if (index > 0) found |= isalpha(ch(index)) && !isalpha(ch(index - 1)) && !isalpha(ch(index + 1));
+        else found |= isalpha(ch(index)) && !isalpha(ch(index + 1));
+        if (found) break;
+    }
+    if (!found) return;
+    for (auto& ch : work) ch = (char)toupper((unsigned char)ch);
+    const char current = work[(size_t)index];
+    const char top = isalpha((unsigned char)current) ? 'A' : '0';
+    const char bottom = isalpha((unsigned char)current) ? 'Z' : '9';
+    for (char ch = (char)(current + 1); ch != current; ++ch) {
+        // As the firmware: past the last it goes to the first and steps on
+        // before trying, so "A" (or "0") itself is never tried
+        if (ch > bottom) { ch = top; continue; }
+        work[(size_t)index] = ch;
+        fs::path next;
+        if (findIn(cur.parent_path(), work, next)) {
+            drive->mountDisk(drive->unit(), next.string());
+            return;
+        }
     }
 }
 

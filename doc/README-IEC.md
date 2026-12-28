@@ -83,6 +83,19 @@ Add an `iecWiring` section to a machine descriptor to attach `VirtualIECBus` to 
 
 The loader casts the named device to `IPortDevice` and calls `setPortADevice()` (or `setPortBDevice()`) on the target CIA/VIA.
 
+Several drives share one bus with `"devices"` in place of `"device"` (the C64 Ultimate's drives A and B):
+
+```json
+"iecWiring": {
+  "devices": ["DriveA", "DriveB"],
+  "busPort": { "device": "CIA2", "port": "A" }
+}
+```
+
+The computer drives every one of them, and reads CLK and DATA as the wired AND of what each pulls (`CombinedPortDevice`).
+
+`IecDrive` (`iec_drive`, the C64's drive 8) takes the options `unit` (8-11), `power` (on/off: off, it never answers and pulls nothing; on again, it starts afresh) and `type` (1541/1571/1581: a label, since its DOS reads D64, D71 and D81 alike; mounting a D71 or D81 sets it, a D64 turns a 1581 back into a 1541). The CLI's `drives` lists the drives and sets them (`drives b power on`).
+
 ---
 
 ## 5. C++ API
@@ -142,6 +155,6 @@ The plugin is built as `lib/mmemu-plugin-virtual-iec.so` and loaded automaticall
 ## 8. Limitations
 
 - EOI (End-Or-Identify) signalling is currently simplified.
-- Only one virtual device (unit 8) per bus is supported by default.
+- `VirtualIECBus` is one device (unit 8); several `IecDrive`s share a bus through `"devices"` (section 4).
 - Fast-loaders that bit-bang the bus without using standard KERNAL timing may require further refinement.
 - **Note**: Recent updates have added support for bit-streaming from `.d64` disk images (Phase 15.3 partially integrated).

@@ -1038,12 +1038,27 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
     // -----------------------------------------------------------------------
     // Phase 15.2 — iecWiring: VirtualIEC <-> CIA2 Port A
     // -----------------------------------------------------------------------
+    //   "iecWiring": { "device": "Drive8" | "devices": ["DriveA", "DriveB"], "busPort": {...} }
+    // Several drives share the bus: the computer drives them all, and reads
+    // the lines as the wired AND of what each pulls (CombinedPortDevice)
     if (spec.contains("iecWiring") && !spec["iecWiring"].is_null()) {
         const auto& iw = spec["iecWiring"];
         std::string iecDevName = iw.value("device", "");
-        if (devPtrs.count(iecDevName)) {
+        IPortDevice* iec = nullptr;
+        if (iw.contains("devices") && iw["devices"].is_array()) {
+            auto* bus = new CombinedPortDevice();
+            desc->deleters.push_back([bus]() { delete bus; });
+            for (const auto& n : iw["devices"]) {
+                const std::string dn = n.get<std::string>();
+                if (devPtrs.count(dn)) bus->addDevice(dynamic_cast<IPortDevice*>(devPtrs[dn]));
+                if (iecDevName.empty()) iecDevName = dn;
+            }
+            iec = bus;
+        } else if (devPtrs.count(iecDevName)) {
             // Note: VirtualIECBus is an IOHandler that also implements IPortDevice
-            IPortDevice* iec = dynamic_cast<IPortDevice*>(devPtrs[iecDevName]);
+            iec = dynamic_cast<IPortDevice*>(devPtrs[iecDevName]);
+        }
+        {
             if (iec) {
                 if (iw.contains("busPort")) {
                     const auto& bp = iw["busPort"];
