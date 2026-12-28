@@ -355,6 +355,38 @@ TEST_CASE(c64u_sids_on_the_bus) {
     delete desc;
 }
 
+// The C64U's RAM Expansion Unit setting (#425): the REU and GeoRAM fitted
+// as the Ultimate's (registers at $DF00-$DF1F only; GeoRAM from 128K to 16M)
+TEST_CASE(c64u_ram_expansion) {
+    ensureRegistriesAndLoad();
+    auto* desc = MachineRegistry::instance().createMachine("c64u");
+    ASSERT(desc != nullptr);
+    auto* slot = desc->expansionSlot("port");
+    ASSERT(slot != nullptr);
+    std::string err;
+    ASSERT(slot->install("reu", "", err));
+    EXPECT_TRUE(slot->info().find("2 MB") != std::string::npos);
+    desc->onReset(*desc);
+    IBus* bus = desc->buses[0].bus;
+    bus->write8(0xDF02, 0x34);
+    bus->write8(0xDF22, 0x77);                      // a Commodore REU's mirror; not the Ultimate's
+    EXPECT_EQ(bus->read8(0xDF02), 0x34);
+    ASSERT(slot->install("georam", "16M", err));
+    EXPECT_TRUE(slot->info().find("16 MB") != std::string::npos);
+    ASSERT(slot->install("georam", "128K", err));
+    delete desc;
+    // The C64's own slot keeps the Commodore units
+    desc = MachineRegistry::instance().createMachine("c64");
+    ASSERT(desc != nullptr);
+    EXPECT_TRUE(!desc->expansionSlot("port")->install("georam", "128K", err));
+    ASSERT(desc->expansionSlot("port")->install("reu", "512K", err));
+    desc->onReset(*desc);
+    bus = desc->buses[0].bus;
+    bus->write8(0xDF22, 0x77);
+    EXPECT_EQ(bus->read8(0xDF02), 0x77);
+    delete desc;
+}
+
 // The C64 Ultimate's turbo (#425): the CPU runs N cycles per phi cycle, the
 // devices (and pacing) keep the phi clock; bad lines stall it only when on
 TEST_CASE(c64u_turbo_runs_the_cpu_faster) {

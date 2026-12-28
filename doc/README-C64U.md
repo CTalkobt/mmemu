@@ -15,9 +15,10 @@ It uses the C64's ROMs (`roms/c64/basic.bin`, `kernal.bin`, `char.bin`).
 
 - The Ultimate's documentation: `../refs/1541u-documentation` (github.com/GideonZ/1541u-documentation), in particular `config/turbo_mode.rst`.
 - The Ultimate's firmware: `../refs/1541ultimate` (github.com/GideonZ/1541ultimate), `software/u64/u64_config.cc` (the menu settings and what they write to the C64 core) and `software/system/u64.h` (the core's registers).
+- The cartridge slot's HDL, which the Ultimate's REU and GeoRAM come from: `fpga/cart_slot/vhdl_source/reu.vhd` and `all_carts_v5.vhd` in the firmware repository.
 - The C64 core's HDL isn't public. Where the documentation and firmware don't say, mmsim's behaviour is noted below as unverified, to be checked against a real C64U.
 
-The firmware's defaults make a C64U act as a stock C64: turbo off, every SID at `$D400`, no REU, the command interface off. mmsim's `c64u` starts the same way, so at 1 MHz its CPU runs cycle for cycle as the `c64` machine's does (its UltiSIDs default to the 8580 filter curve, as the firmware's do).
+The firmware's defaults make a C64U act as a stock C64: turbo off, every SID at `$D400`, no REU (the `port` slot starts empty), the command interface off. mmsim's `c64u` starts the same way, so at 1 MHz its CPU runs cycle for cycle as the `c64` machine's does (its UltiSIDs default to the 8580 filter curve, as the firmware's do).
 
 ---
 
@@ -97,6 +98,32 @@ sids mirroring off
 
 ---
 
+## REU and GeoRAM
+
+The menu's RAM Expansion Unit setting (Disabled, Enabled, GeoRAM Mode) is the machine's `port` expansion slot, and REU Size is the option. The REU Preload Image is an image file passed as the option:
+
+```
+expansion port reu 16M          REU Size 16 MB
+expansion port reu my.reu       a preloaded image (its size sets the REU Size)
+expansion port georam 2M        GeoRAM mode
+expansion port                  disabled
+```
+
+Both default to 2 MB, the menu's default size. They are the Ultimate's own (`"settings": {"model": "ultimate"}` in the machine's JSON), which differ from the `c64` machine's Commodore REU and classic GeoRAM:
+
+- **REU** (`reu.vhd`, `g_extended` false as in every released build):
+  - Its registers are at `$DF00`-`$DF1F` only, with no mirrors to `$DFFF`. `$DF0B`-`$DF17` read `$FF`; `$DF18`-`$DF1F` aren't driven.
+  - The REU address is masked to the size. Below 512K the bank wraps at the size, so a 256K unit mirrors its lower half (on a 1764 the upper half floats). Above 512K the bank's top five bits come from the bank register as written and the counter wraps within that 512K. The bank reads `11111` and the counter's bits 16-18.
+  - A command starts its DMA a cycle late (the start delay, 1 at reset).
+  - A verify mismatch stops on the byte that differs: the addresses and length stay on it, with no end of block, no autoload and the `$FF00` bit as written.
+  - The IRQ follows the mask, so clearing a mask bit drops it.
+  - The DMA moves one byte per phi2 cycle (a swap takes two) whatever the turbo speed.
+- **GeoRAM** (`all_carts_v5.vhd`, `c_georam`): sizes from 128K to 16M, the REU's. Writes are ANDed with the size's mask; `$DFFE` bits 0-5 are the page and bits 6-7 the bank's top two bits (used at 8M and 16M), `$DFFF` the 16 KB block.
+
+Unverified: how the DMA shares the bus with the VIC-II on the Ultimate (mmsim keeps the Commodore REU's BA timing, from VICE's and Denise's tests), and whether the C64U's core instantiates the REU with `g_extended` off as the other Ultimate boards do.
+
+---
+
 ## Debugging
 
 - `turbo` (CLI) shows the menu's settings and the speed and bad line setting in force.
@@ -108,7 +135,6 @@ sids mirroring off
 ## Still to do (#425)
 
 - Stereo: the front ends play one mono stream, so the mixer's panning isn't heard.
-- The REU and GeoRAM as the C64U's menu sets them (the `c64` machine's expansions are already there).
 - The Ultimate Command Interface (`$DF1C`-`$DF1F`): DOS and control targets, file access from the C64 side.
 - 1541/1571/1581 drives with images mounted from the host.
 - The cartridge slot's cartridge emulation.

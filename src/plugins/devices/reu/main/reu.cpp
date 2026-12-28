@@ -40,6 +40,13 @@ bool Reu::setSize(uint32_t bytes) {
         m_bankUnused = 0;
         m_dramWrap = bytes;
     }
+    if (m_ultimate) {
+        // reu.vhd: status bit 4 is mask(1); the bank keeps all 8 bits
+        m_statusPreset = bytes >= 256 * 1024 ? ST_256K : 0;
+        m_bankUnused = 0;
+        m_wrap = 0x1000000;
+        m_dramWrap = bytes;
+    }
     m_status = (uint8_t)((m_status & ~ST_256K) | m_statusPreset);
     return true;
 }
@@ -95,7 +102,17 @@ bool Reu::setOption(const std::string& key, const std::string& value, std::strin
         else { err = "the REU's glue is c64 (breadbin) or c64c"; return false; }
         return true;
     }
-    err = "the REU's options are a size (128K-16M), an image file, or glue (c64, c64c)";
+    if (key == "model") {
+        if (value == "ultimate") m_ultimate = true;
+        else if (value == "commodore" || value == "1750") m_ultimate = false;
+        else { err = "the REU's model is commodore or ultimate"; return false; }
+        const std::vector<uint8_t> keep = m_ram;
+        setSize(size());
+        m_ram = keep;
+        reset();
+        return true;
+    }
+    err = "the REU's options are a size (128K-16M), an image file, glue (c64, c64c) or a model (commodore, ultimate)";
     return false;
 }
 
@@ -143,7 +160,7 @@ uint8_t Reu::reg(int r) const {
         case REG_HOST_HI:  return (uint8_t)(m_host >> 8);
         case REG_REU_LO:   return (uint8_t)m_reuAddr;
         case REG_REU_HI:   return (uint8_t)(m_reuAddr >> 8);
-        case REG_BANK:     return (uint8_t)(m_bank | m_bankUnused);
+        case REG_BANK:     return m_ultimate ? (uint8_t)(0xF8 | (m_bank & 7)) : (uint8_t)(m_bank | m_bankUnused);
         case REG_LEN_LO:   return (uint8_t)m_len;
         case REG_LEN_HI:   return (uint8_t)(m_len >> 8);
         case REG_INT:      return m_intMask;
@@ -154,6 +171,7 @@ uint8_t Reu::reg(int r) const {
 
 bool Reu::ioPeek(IBus*, uint32_t addr, uint8_t* val) {
     if ((addr & 0xFF00) != 0xDF00) return false;
+    if (m_ultimate && (addr & 0xFF) >= 0x18) return false;
     *val = reg((int)(addr & 0x1F));
     return true;
 }
@@ -161,6 +179,7 @@ bool Reu::ioPeek(IBus*, uint32_t addr, uint8_t* val) {
 bool Reu::ioRead(IBus*, uint32_t addr, uint8_t* val) {
     if ((addr & 0xFF00) != 0xDF00) return false;
     if (m_active) return false;                     // the REC doesn't drive the bus during its DMA
+    if (m_ultimate && (addr & 0xFF) >= 0x18) return false;   // reu.vhd: $DF00-$DF17 driven
     const int r = (int)(addr & 0x1F);
     *val = reg(r);
     if (r == REG_STATUS) {
@@ -183,6 +202,7 @@ bool Reu::ioWrite(IBus*, uint32_t addr, uint8_t v) {
         return false;
     }
     if ((addr & 0xFF00) != 0xDF00) return false;
+    if (m_ultimate && (addr & 0xFF) >= 0x20) return false;   // reu.vhd: $DF00-$DF1F only
     if (m_active) return true;
     switch ((int)(addr & 0x1F)) {
         case REG_COMMAND:
@@ -201,6 +221,7 @@ bool Reu::ioWrite(IBus*, uint32_t addr, uint8_t v) {
         case REG_LEN_HI:  m_len = m_lenShadow = (uint16_t)((m_lenShadow & 0x00FF) | (v << 8)); break;
         case REG_INT:
             m_intMask = (uint8_t)(v | INT_UNUSED);
+            if (m_ultimate) { updateIrq(); break; }
             // An enabled condition already pending raises the IRQ now
             if (((m_intMask & (INT_ON | INT_EOB)) == (INT_ON | INT_EOB) && (m_status & ST_EOB)) ||
                 ((m_intMask & (INT_ON | INT_VERIFY)) == (INT_ON | INT_VERIFY) && (m_status & ST_VERIFY))) {
@@ -232,6 +253,34 @@ void Reu::start() {
     m_reuStep = (m_addrCtl & AC_FIX_REU) ? 0 : 1;
     m_swapRead = false;
     m_firstByte = true;
+    // reu.vhd: the command's execute bit clears as it starts, then the
+    // start delay (1 at reset) holds the DMA a cycle
+    if (m_ultimate) {
+        m_command &= (uint8_t)~CMD_EXEC;
+        m_startDelay = 1;
+    }
+}
+
+// reu.vhd irq_pend: on while the mask lets a pending condition through
+void Reu::updateIrq() {
+    const bool on = (m_intMask & INT_ON) &&
+                    (((m_intMask & INT_EOB) && (m_status & ST_EOB)) || ((m_intMask & INT_VERIFY) && (m_status & ST_VERIFY)));
+    m_status = (uint8_t)(on ? m_status | ST_IRQ : m_status & ~ST_IRQ);
+    setIrq(on);
+}
+
+// reu.vhd: a mismatch goes back to idle where it is: no next_address, no
+// transfer_end (autoload, the $FF00 bit), no end of block
+void Reu::verifyFail() {
+    m_status |= ST_VERIFY;
+    if (!(m_addrCtl & AC_FIX_C64)) m_host = m_dHost;
+    if (!(m_addrCtl & AC_FIX_REU)) {
+        m_reuAddr = (uint16_t)m_dReu;
+        m_bank = (uint8_t)(m_dReu >> 16);
+    }
+    m_len = (uint16_t)m_left;
+    m_active = false;
+    updateIrq();
 }
 
 uint8_t Reu::baHistory() const {
@@ -252,17 +301,26 @@ uint8_t Reu::hostRead(bool baLow) {
 // The REC's 19-bit counter wraps at 512 KB (128 KB on the 1700); the bank's
 // upper bits are outside it (VICE increment_reu_with_wrap_around)
 uint32_t Reu::step(uint32_t a) const {
+    if (m_ultimate) return (a + (uint32_t)m_reuStep) & 0xFFFFFF;   // reu.vhd's 24-bit counter
     uint32_t next = (a & 0x7FFFF) + (uint32_t)m_reuStep;
     if (next == m_wrap) next = 0;
     return (a & 0xF80000) | next;
 }
 
+// reu.vhd masked_reu_addr: bits 19-23 from the bank register, 16-18 from
+// the counter, both ANDed with the size's mask
+static uint32_t ultimateAddr(uint32_t a, uint8_t bankReg, uint32_t mask) {
+    return ((uint32_t)(bankReg & mask & 0xF8) << 16) | ((((a >> 16) & mask) & 7) << 16) | (a & 0xFFFF);
+}
+
 uint8_t Reu::ramRead(uint32_t a) const {
+    if (m_ultimate) return m_ram[ultimateAddr(a, m_bankShadow, ultimateMask())];
     a &= m_dramWrap - 1;
     return a < m_ram.size() ? m_ram[a] : m_floating;
 }
 
 void Reu::ramWrite(uint32_t a, uint8_t v) {
+    if (m_ultimate) { m_ram[ultimateAddr(a, m_bankShadow, ultimateMask())] = v; return; }
     a &= m_dramWrap - 1;
     if (a < m_ram.size()) m_ram[a] = v;
 }
@@ -270,6 +328,7 @@ void Reu::ramWrite(uint32_t a, uint8_t v) {
 int Reu::busMasterCycle() {
     if (!m_active) return 0;
     if (!m_bus) { m_active = false; return 0; }
+    if (m_startDelay > 0) { --m_startDelay; return 1; }
     auto advance = [&]() {
         m_dHost = (uint16_t)(m_dHost + m_hostStep);
         m_dReu = step(m_dReu);
@@ -343,6 +402,7 @@ int Reu::busMasterCycle() {
             const uint8_t r = ramRead(m_dReu);
             syncTo(0);
             const uint8_t c = m_bus->read8(m_dHost);
+            if (m_ultimate && r != c) { verifyFail(); return 1; }
             advance();
             if (r == c) {
                 if (!m_left) finish(m_dHost, m_dReu, 1, ST_EOB);
@@ -368,7 +428,7 @@ int Reu::busMasterCycle() {
 // VICE reu_dma_update_regs, then the command's execute bit off and the $FF00
 // trigger off
 void Reu::finish(uint16_t host, uint32_t reuAddr, int len, uint8_t st) {
-    reuAddr &= m_bankUnused ? 0x7FFFFu : m_dramWrap - 1;   // VICE wrap_around_mask_when_storing
+    if (!m_ultimate) reuAddr &= m_bankUnused ? 0x7FFFFu : m_dramWrap - 1;   // VICE wrap_around_mask_when_storing
     m_status |= st;
     if (!(m_command & CMD_AUTOLOAD)) {
         if (!(m_addrCtl & AC_FIX_C64)) m_host = host;
@@ -401,5 +461,6 @@ void Reu::getDeviceInfo(DeviceInfo& out) const {
     for (int r = 0; r < REG_FIRST_UNUSED; ++r)
         out.registers.push_back({NAMES[r], (uint32_t)r, reg(r), "", {}});
     out.state.push_back({"Size", sizeName(size())});
+    if (m_ultimate) out.state.push_back({"Model", "Ultimate"});
     out.state.push_back({"DMA", m_active ? "running" : m_armed ? "waiting for $FF00" : "idle"});
 }

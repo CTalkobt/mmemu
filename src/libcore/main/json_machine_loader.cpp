@@ -1277,6 +1277,8 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
     //                   "options": ["128K", ...], "default": "512K", "optionKey": "size",
     //                   "irq": "expansion_irq", "busMaster": true }] }]
     // An option naming an existing file is passed as "image" (e.g. a .reu).
+    // "settings": {"key": "value"} are set on the device before its option
+    // (the C64 Ultimate's REU: {"model": "ultimate"}).
     if (spec.contains("expansions")) {
         IBus* dmaBus = desc->buses.empty() ? nullptr : desc->buses[0].bus;
         for (const auto& ss : spec["expansions"]) {
@@ -1287,6 +1289,7 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
                 IOHandler* linkTo = nullptr;        // "linkTo": {"device", "as"}: e.g. a second SID mixed into the first
                 std::string linkAs;
                 int pointerJoystick = -1;           // "pointer": {"joystickPort"}: the host mouse moves it
+                std::vector<std::pair<std::string, std::string>> settings;
             };
             struct Fitted {
                 IOHandler* dev = nullptr;
@@ -1316,6 +1319,9 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
                     d.linkAs = ds["linkTo"].value("as", "");
                 }
                 if (ds.contains("pointer")) d.pointerJoystick = ds["pointer"].value("joystickPort", 0);
+                if (ds.contains("settings") && ds["settings"].is_object())
+                    for (const auto& kv : ds["settings"].items())
+                        d.settings.emplace_back(kv.key(), kv.value().is_string() ? kv.value().get<std::string>() : kv.value().dump());
                 std::vector<std::string> opts;
                 for (const auto& o : ds.value("options", nlohmann::json::array())) opts.push_back(o.get<std::string>());
                 slot.devices.push_back({d.id, ds.value("description", ""), opts, d.defaultOption});
@@ -1354,6 +1360,8 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
                 dev->setName(ds->name);
                 dev->setDmaBus(dmaBus);
                 if (desc->clockHz) dev->setClockHz((uint32_t)desc->clockHz);
+                for (const auto& kv : ds->settings)
+                    if (!dev->setOption(kv.first, kv.second, err)) { delete dev; return false; }
                 const std::string opt = option.empty() ? ds->defaultOption : option;
                 if (!opt.empty()) {
                     std::ifstream probe(opt, std::ios::binary);

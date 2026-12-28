@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### C64 Ultimate: its REU and GeoRAM (#425)
+
+- The `c64u` machine's `port` slot fits the Ultimate's REU and GeoRAM (`"settings": {"model": "ultimate"}`, from the firmware's `reu.vhd` and `all_carts_v5.vhd`), 128K-16M, default 2M. The REU decodes only `$DF00`-`$DF1F`, masks its address to the size, starts a cycle late, stops a verify on the differing byte and drops its IRQ with the mask. The GeoRAM takes the REU's sizes and uses `$DFFE` bits 6-7 above 4M.
+- Machine JSON: an expansion device's `"settings"` are set on it before its option.
+
 ### C64 Ultimate: its SIDs (#425)
 
 - The `c64u` machine's SIDs (`u64_sids` device): two sockets and two UltiSIDs at the firmware's addresses (`$D400`-`$D7E0`, `$DE00`-`$DFE0`, or unmapped), its range splits (up to 4 SIDs per UltiSID, 8 in all; a dual SID in a socket), auto address mirroring, the UltiSID filter curves and the mixer's volumes, as in the Ultimate firmware's `u64_config.cc`. Options in the machine's JSON and the CLI's `sids` command; the SID scope shows each playing SID.

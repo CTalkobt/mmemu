@@ -59,3 +59,35 @@ TEST_CASE(georam_options_and_images) {
     EXPECT_EQ(h.ram()[12345], 0x42);
     std::remove(path.c_str());
 }
+
+// The C64 Ultimate's GeoRAM mode (all_carts_v5.vhd c_georam, #425): the
+// REU's sizes, writes ANDed with the size, $DFFE bits 6-7 the top of the bank
+TEST_CASE(georam_ultimate_model) {
+    GeoRam g;
+    std::string err;
+    EXPECT_TRUE(!g.setOption("size", "128K", err)); // a classic GeoRAM: 512K-4M
+    EXPECT_TRUE(g.setOption("model", "ultimate", err));
+    EXPECT_TRUE(g.setOption("size", "128K", err));
+    auto w = [&](uint32_t a, uint8_t v) { return g.ioWrite(nullptr, a, v); };
+    w(0xDFFF, 9);                                   // 8 blocks: 9 is 1
+    EXPECT_EQ(g.block(), 1);
+    w(0xDFFE, 0xC5);                                // no top bits at 128K
+    EXPECT_EQ(g.page(), 5);
+    w(0xDE07, 0x99);
+    EXPECT_EQ(g.ram()[1 * 16384 + 5 * 256 + 7], 0x99);
+    EXPECT_TRUE(g.setOption("size", "16M", err));
+    w(0xDFFE, 0xC5); w(0xDFFF, 0xFF);
+    w(0xDE00, 0x42);
+    EXPECT_EQ(g.ram()[(size_t)0xFFC5 << 8], 0x42);
+    EXPECT_EQ(g.page(), 0xC5);
+    EXPECT_EQ(g.block(), 0xFF);
+    EXPECT_TRUE(g.setOption("size", "8M", err));    // bit 7 dropped, bit 6 kept
+    w(0xDFFE, 0xC0); w(0xDFFF, 0x00);
+    w(0xDE01, 0x24);
+    EXPECT_EQ(g.ram()[((size_t)0x4000 << 8) + 1], 0x24);
+    g.reset();
+    EXPECT_EQ(g.page(), 0);
+    EXPECT_TRUE(g.setOption("model", "classic", err));
+    EXPECT_EQ(g.size(), 512u * 1024);               // 8M is too big for a classic one
+    EXPECT_TRUE(!g.setOption("model", "neoram", err));
+}

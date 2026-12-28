@@ -207,15 +207,16 @@
       },
       "expansions": [
         { "name": "port",
-          "description": "The expansion port: a RAM expansion beside any cartridge (an REU at $DF00, or a GeoRAM paged through $DE00)",
+          "description": "The Ultimate's RAM Expansion Unit setting: an REU at $DF00, or GeoRAM mode paged through $DE00",
           "devices": [
             { "id": "reu", "type": "reu", "name": "REU",
-              "description": "Commodore REU: 128K (1700), 256K (1764), 512K (1750), or 1M-16M (1750 XL style); or a .reu image file",
-              "options": ["128K", "256K", "512K", "1M", "2M", "4M", "8M", "16M"], "default": "512K",
-              "optionKey": "size", "irq": "expansion_irq", "busMaster": true },
+              "description": "The Ultimate's REU: 128K-16M (its menu's REU Size), registers at $DF00-$DF1F; or a .reu image file (its REU Preload)",
+              "options": ["128K", "256K", "512K", "1M", "2M", "4M", "8M", "16M"], "default": "2M",
+              "optionKey": "size", "irq": "expansion_irq", "busMaster": true, "settings": { "model": "ultimate" } },
             { "id": "georam", "type": "georam", "name": "GeoRAM",
-              "description": "GeoRAM / NeoRAM: 512K-4M, a 256-byte page at $DE00 ($DFFE page, $DFFF block); or an image file",
-              "options": ["512K", "1M", "2M", "4M"], "default": "512K", "optionKey": "size" } ] },
+              "description": "The Ultimate's GeoRAM mode: 128K-16M (the REU Size), a 256-byte page at $DE00 ($DFFE page, $DFFF block); or an image file",
+              "options": ["128K", "256K", "512K", "1M", "2M", "4M", "8M", "16M"], "default": "2M", "optionKey": "size",
+              "settings": { "model": "ultimate" } } ] },
         { "name": "control1",
           "description": "Control port 1: a mouse (the host's mouse moves it)",
           "devices": [

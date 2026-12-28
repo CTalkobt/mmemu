@@ -329,3 +329,75 @@ TEST_CASE(reu_swap_badline_timing_and_c64c_glue) {
     for (int c; (c = t.reu.busMasterCycle()) > 0;) { cycles += c; ba.clock += c; }
     EXPECT_EQ(cycles, 3);                           // 12 skipped, read 13, last byte written 14
 }
+
+// The C64 Ultimate's REU (reu.vhd, g_extended false, #425): $DF00-$DF1F
+// only, the address masked to the size, a start delay, verify stopping on
+// the byte that differs, the IRQ following its mask
+TEST_CASE(reu_ultimate_model) {
+    std::string err;
+    Rig t(2u << 20);
+    EXPECT_TRUE(t.reu.setOption("model", "ultimate", err));
+    EXPECT_EQ(t.reu.size(), 2u << 20);
+    EXPECT_EQ(t.reu.reg(0), 0x10);
+    EXPECT_EQ(t.reu.reg(6), 0xF8);
+    EXPECT_EQ(t.r(0x0B), 0xFF);                     // $DF0B-$DF17: $FF
+    uint8_t v = 0;
+    EXPECT_TRUE(!t.reu.ioRead(&t.bus, 0xDF18, &v)); // $DF18-$DF1F: not driven
+    t.w(2, 0x34);
+    EXPECT_TRUE(!t.reu.ioWrite(&t.bus, 0xDF22, 0x77));   // no mirrors
+    EXPECT_EQ(t.r(2), 0x34);
+    EXPECT_TRUE(!t.reu.ioRead(&t.bus, 0xDF22, &v));
+    t.w(6, 0x0A);
+    EXPECT_EQ(t.r(6), 0xFA);                        // 11111 and the counter's bits 16-18
+    // Above 512K the bank register's top bits pick the 512K the counter wraps in
+    t.bus.write8(0x1000, 0x11); t.bus.write8(0x1001, 0x22);
+    t.setup(0x1000, 0x0FFFFF, 2);
+    EXPECT_EQ(t.go(0), 3);                          // the start delay, then a byte a cycle
+    EXPECT_EQ(t.reu.ram()[0x0FFFFF], 0x11);
+    EXPECT_EQ(t.reu.ram()[0x080000], 0x22);
+    EXPECT_EQ(t.reu.reg(6), 0xF8);                  // the counter is at $100001
+    EXPECT_EQ(t.reuAddr(), 1u);
+    EXPECT_EQ(t.r(0) & 0x40, 0x40);
+    // Bits past the size are dropped: bank $32 of 2M is bank $12
+    t.bus.write8(0x2000, 0x5A);
+    t.setup(0x2000, 0x320010, 1);
+    t.go(0);
+    EXPECT_EQ(t.reu.ram()[0x120010], 0x5A);
+
+    // 256K: the upper half mirrors the lower (a 1764 leaves it floating)
+    Rig s(256 * 1024);
+    EXPECT_TRUE(s.reu.setOption("model", "ultimate", err));
+    s.bus.write8(0x3000, 0xC3);
+    s.setup(0x3000, 0x060123, 1);
+    s.go(0);
+    EXPECT_EQ(s.reu.ram()[0x020123], 0xC3);
+    s.setup(0x3100, 0x020123, 1);
+    s.go(1);                                        // fetch it back
+    EXPECT_EQ(s.bus.read8(0x3100), 0xC3);
+    Rig k(128 * 1024);
+    EXPECT_TRUE(k.reu.setOption("model", "ultimate", err));
+    EXPECT_EQ(k.reu.reg(0), 0x00);                  // status bit 4: 256K and up
+
+    // Verify: a mismatch at the third byte stops there, without end of block
+    // or autoload; the IRQ follows its mask
+    Rig u(512 * 1024);
+    EXPECT_TRUE(u.reu.setOption("model", "ultimate", err));
+    for (int i = 0; i < 5; ++i) { u.bus.write8((uint16_t)(0x4000 + i), (uint8_t)i); u.reu.ram()[0x100 + i] = (uint8_t)i; }
+    u.reu.ram()[0x102] = 0xEE;
+    u.w(9, 0xA0);                                   // IRQ on verify error
+    u.setup(0x4000, 0x100, 5);
+    u.go(0x20 | 3);                                 // verify with autoload
+    EXPECT_EQ(u.reu.reg(0) & 0xE0, 0xA0);           // IRQ, verify error, no end of block
+    EXPECT_TRUE(u.irq.get());
+    EXPECT_EQ(u.host(), 0x4002);
+    EXPECT_EQ(u.reuAddr(), 0x102u);
+    EXPECT_EQ(u.reu.reg(7), 3);
+    EXPECT_EQ(u.reu.reg(1) & 0x10, 0x10);           // the $FF00 bit as written
+    u.w(9, 0x00);                                   // the mask off: the IRQ drops
+    EXPECT_TRUE(!u.irq.get());
+    EXPECT_EQ(u.reu.reg(0) & 0x80, 0);
+    EXPECT_EQ(u.r(0) & 0x20, 0x20);                 // read clears it
+    EXPECT_EQ(u.reu.reg(0) & 0x20, 0);
+    EXPECT_TRUE(u.reu.setOption("model", "commodore", err));
+    EXPECT_TRUE(!u.reu.setOption("model", "1764", err));
+}
