@@ -24,8 +24,9 @@
  *
  * Mount, unmount and swap act on drives A and B (UciHost::drives) as
  * c1541.cc does: by ID among the powered drives, or with ID 0 the last
- * mounted on. G64/G71 images answer "91,INCOMPATIBLE IMAGE" (mmsim's
- * drives here read sectors, not GCR).
+ * mounted on. An image the drive can't read answers "91,INCOMPATIBLE
+ * IMAGE": G64/G71 on mmsim's own drives (they read sectors, not GCR),
+ * D71/D81/G71 on a true 1541.
  *
  * Not here: entering disk images (.D64) as directories and the RAM disk
  * commands.

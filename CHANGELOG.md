@@ -12,6 +12,7 @@ The canonical version is defined in the `VERSION` file at the repository root.
 - The `c64u` machine has the Ultimate's two drives: A (on, unit 8) and B (off, unit 9), both on the serial bus. `IecDrive` gains the options `unit` (8-11), `power` and `type` (1541/1571/1581, set by the mounted image as the firmware does); the CLI's `drives` command lists and sets them.
 - Ultimate DOS's mount, unmount and swap disk commands act on them, as `c1541.cc` does.
 - Machine JSON: `iecWiring` takes `"devices"`, several drives on one bus (a wired AND).
+- Each drive can be a true 1541 (`drives a mode true`, option `mode`): `Drive1541`, with its 6502 and DOS ROM, answers in place of mmsim's own drive, so fast loaders, copy protection and G64 images work. Ultimate DOS mounts G64 on it. `Drive1541` refuses a folder instead of throwing.
 
 ### C64 Ultimate: its command interface (#425)
 

@@ -156,9 +156,9 @@
         { "type": "kbd_c64",          "name": "Keyboard", "baseAddr": null },
         { "type": "datasette",          "name": "Tape",     "baseAddr": null },
         { "type": "iec_drive",        "name": "DriveA",   "baseAddr": null,
-          "options": { "unit": "8", "power": "on", "type": "1541" } },
+          "options": { "unit": "8", "power": "on", "type": "1541", "mode": "dos" } },
         { "type": "iec_drive",        "name": "DriveB",   "baseAddr": null,
-          "options": { "unit": "9", "power": "off", "type": "1541" } },
+          "options": { "unit": "9", "power": "off", "type": "1541", "mode": "dos" } },
         { "type": "u64_cmdif",        "name": "UCI",      "baseAddr": null,
           "options": { "enabled": "off", "root": "", "volume": "Usb0", "home": "/Usb0/" },
           "linkedDevices": { "driveA": "DriveA", "driveB": "DriveB" } }

@@ -1492,10 +1492,9 @@ TEST_CASE(c64u_drives_a_and_b) {
 
 // A true 1541 (#341): the C64's KERNAL LOADs a file over the serial bus from
 // the drive's own DOS ROM, reading GCR sectors off a D64 built here
-TEST_CASE(c64_true_drive_kernal_load) {
-    ensureRegistriesAndLoad();
-    // A D64: BAM (18/0) with ID "AB", one directory entry (18/1) for
-    // "HELLO", PRG at 17/0: $C000 DE AD BE EF
+// A D64: BAM (18/0) with ID "AB", one directory entry (18/1) for "HELLO",
+// PRG at 17/0: $C000 DE AD BE EF
+static void writeHelloD64(const std::string& path) {
     std::vector<uint8_t> d64(174848, 0);
     auto sector = [&](int t, int s) -> uint8_t* {
         size_t at = 0;
@@ -1517,9 +1516,14 @@ TEST_CASE(c64_true_drive_kernal_load) {
     const uint8_t prg[] = {0x00, 0xC0, 0xDE, 0xAD, 0xBE, 0xEF};
     f[0] = 0; f[1] = (uint8_t)(1 + sizeof prg);              // the last byte's index
     std::memcpy(&f[2], prg, sizeof prg);
-    const std::string path = "/tmp/mmemu_test_truedrive_" + std::to_string((long)getpid()) + ".d64";
-    { std::ofstream o(path, std::ios::binary); o.write((const char*)d64.data(), (std::streamsize)d64.size()); }
+    std::ofstream o(path, std::ios::binary);
+    o.write((const char*)d64.data(), (std::streamsize)d64.size());
+}
 
+TEST_CASE(c64_true_drive_kernal_load) {
+    ensureRegistriesAndLoad();
+    const std::string path = "/tmp/mmemu_test_truedrive_" + std::to_string((long)getpid()) + ".d64";
+    writeHelloD64(path);
     auto* desc = MachineRegistry::instance().createMachine("c64");
     ASSERT(desc != nullptr);
     Drive1541 drive(8);
@@ -1545,6 +1549,64 @@ TEST_CASE(c64_true_drive_kernal_load) {
     desc->ioRegistry->unregisterHandler(&drive);
     delete desc;
     std::remove(path.c_str());
+}
+
+// The C64U's drive A as a true 1541 (#425, "mode true"): the KERNAL loads
+// from its D64 through the drive's own DOS ROM, while drive B (mmsim's own
+// drive, unit 9) shares the bus and loads from a folder
+TEST_CASE(c64u_true_drive_mode) {
+    ensureRegistriesAndLoad();
+    const std::string dir = "/tmp/mmemu_test_c64u_true_" + std::to_string((long)getpid());
+    ASSERT(::mkdir(dir.c_str(), 0700) == 0 || errno == EEXIST);
+    const std::string path = dir + "/disk.d64";
+    writeHelloD64(path);
+    {
+        std::ofstream f(dir + "/other.prg", std::ios::binary);
+        const uint8_t prg[] = {0x00, 0xC1, 0x12, 0x34};    // $C100: 12 34
+        f.write((const char*)prg, sizeof prg);
+    }
+    auto* desc = MachineRegistry::instance().createMachine("c64u");
+    ASSERT(desc != nullptr);
+    IOHandler* a = desc->ioRegistry->findHandler("DriveA");
+    IOHandler* b = desc->ioRegistry->findHandler("DriveB");
+    ASSERT(a != nullptr && b != nullptr);
+    std::string err;
+    if (!a->setOption("mode", "true", err)) {                // no DOS ROM here
+        printf("  (skipped: %s)\n", err.c_str());
+        delete desc;
+        return;
+    }
+    EXPECT_TRUE(!a->setOption("type", "1581", err));       // a true 1541 only
+    EXPECT_TRUE(!a->mountDisk(8, dir));                     // no host folders
+    ASSERT(a->mountDisk(8, path));
+    ASSERT(b->setOption("power", "on", err));
+    ASSERT(b->mountDisk(9, dir));
+    desc->onReset(*desc);
+    IBus* bus = desc->buses[0].bus;
+    uint64_t cycles = 0;
+    while (cycles < 2500000) cycles += (uint64_t)desc->schedulerStep(*desc);
+    int ready = readyCount(bus);
+    typeKeys(desc, bus, "LOAD\"HELLO\",8,1\r", cycles);
+    while (readyCount(bus) <= ready && cycles < 30000000) cycles += (uint64_t)desc->schedulerStep(*desc);
+    EXPECT_EQ(bus->peek8(0xC000), 0xDE);
+    EXPECT_EQ(bus->peek8(0xC003), 0xEF);
+    EXPECT_EQ(bus->peek8(0x90) & 0xBF, 0);
+    ready = readyCount(bus);
+    typeKeys(desc, bus, "NEW\r", cycles);
+    while (readyCount(bus) <= ready && cycles < 40000000) cycles += (uint64_t)desc->schedulerStep(*desc);
+    ready = readyCount(bus);
+    typeKeys(desc, bus, "LOAD\"OTHER\",9,1\r", cycles);
+    const uint64_t until = cycles + 20000000;
+    while (readyCount(bus) <= ready && cycles < until) cycles += (uint64_t)desc->schedulerStep(*desc);
+    EXPECT_EQ(bus->peek8(0xC100), 0x12);
+    EXPECT_EQ(bus->peek8(0xC101), 0x34);
+    // Back to mmsim's own drive: it takes the D64 over
+    ASSERT(a->setOption("mode", "dos", err));
+    EXPECT_TRUE(a->getMountedDiskPath(8) == path);
+    delete desc;
+    std::remove(path.c_str());
+    std::remove((dir + "/other.prg").c_str());
+    ::rmdir(dir.c_str());
 }
 
 // Programs mmsim won't change for: each with why it fails here (counted as

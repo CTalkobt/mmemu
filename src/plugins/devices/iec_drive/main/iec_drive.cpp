@@ -1,4 +1,5 @@
 #include "iec_drive.h"
+#include "plugins/devices/drive1541/main/drive1541.h"
 #include <cctype>
 #include <cstdlib>
 #include "libdevices/main/device_info.h"
@@ -43,9 +44,95 @@ void IecDrive::setComputerLines(bool atn, bool clk, bool data) {
     step();                                     // follow edges as they happen
 }
 
+IecDrive::~IecDrive() = default;
+
 void IecDrive::tick(uint64_t cycles) {
     m_now += cycles;
+    if (m_trueOn) {
+        if (m_powered) m_true->tick(cycles);
+        return;
+    }
     step();
+}
+
+void IecDrive::setClockHz(uint32_t hz) {
+    m_cyclesPerUs = hz / 1e6;
+    m_hostHz = hz ? hz : 985248;
+    if (m_true) m_true->setClockHz(m_hostHz);
+}
+
+// The computer's port: the true drive's when it answers (off, it pulls
+// nothing); both hear what the computer drives
+uint8_t IecDrive::readPort() {
+    if (!m_trueOn) return dosReadPort();
+    if (!m_powered) {
+        uint8_t v = 0x3F;
+        if (!m_cClk) v |= 0x40;
+        if (!m_cData) v |= 0x80;
+        return v;
+    }
+    return m_true->readPort();
+}
+
+uint8_t IecDrive::peekPort() {
+    if (m_trueOn && m_powered) return m_true->peekPort();
+    return readPort();
+}
+
+void IecDrive::writePort(uint8_t v) {
+    m_pra = v;
+    portLines();
+    if (m_true) m_true->writePort(v);
+}
+
+void IecDrive::setDdr(uint8_t d) {
+    m_ddr = d;
+    portLines();
+    if (m_true) m_true->setDdr(d);
+}
+
+bool IecDrive::imageMounted() const {
+    return m_trueOn ? !m_true->getMountedDiskPath(m_true->unit()).empty() : m_imageMounted;
+}
+
+// The DOS-level drive starts again as if just powered, keeping the lines
+// the computer drives
+void IecDrive::restartDos() {
+    const bool atn = m_cAtn, clk = m_cClk, data = m_cData;
+    reset();
+    m_cAtn = atn; m_cClk = clk; m_cData = data;
+    m_prevAtn = m_cAtn;
+    m_prevClk = busClk();
+}
+
+bool IecDrive::setMode(bool on, std::string& err) {
+    if (on == m_trueOn) return true;
+    if (on) {
+        if (!m_true) {
+            auto d = std::make_unique<Drive1541>(m_dos->unit());
+            if (!d->romLoaded()) { err = "the true 1541 needs its DOS ROM (roms/c64/dos1541.bin)"; return false; }
+            d->setName(m_name);
+            d->setClockHz(m_hostHz);
+            d->setDdr(m_ddr);
+            d->writePort(m_pra);
+            m_true = std::move(d);
+        }
+        m_true->setUnit(m_dos->unit());
+        m_true->reset();
+        // A D64 or G64 the DOS-level drive had goes in the true drive
+        const std::string img = m_imageMounted ? m_image.path() : "";
+        if (!img.empty()) m_true->mountDisk(m_true->unit(), img);
+        m_dClk = m_dData = false;
+        m_type = 1541;
+        m_trueOn = true;
+    } else {
+        const std::string img = m_true->getMountedDiskPath(m_true->unit());
+        m_true->ejectDisk(m_true->unit());     // writes a changed D64 back
+        m_trueOn = false;
+        restartDos();
+        if (!img.empty() && !mountDisk(m_dos->unit(), img)) ejectDisk(m_dos->unit());
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -387,6 +474,7 @@ int IecDrive::defaultDiskUnit() const { return m_powered ? m_dos->unit() : -1; }
 
 bool IecDrive::mountDisk(int unit, const std::string& path) {
     if (unit != m_dos->unit()) return false;
+    if (m_trueOn) return m_true->mountDisk(unit, path);    // D64, G64, P64
     struct stat st;
     if (stat(path.c_str(), &st) != 0) return false;
     if (S_ISDIR(st.st_mode)) {                  // a host folder
@@ -412,6 +500,7 @@ bool IecDrive::mountDisk(int unit, const std::string& path) {
 
 void IecDrive::ejectDisk(int unit) {
     if (unit != m_dos->unit()) return;
+    if (m_trueOn) { m_true->ejectDisk(unit); return; }
     m_dos = &m_host;                            // back to the folder mmemu runs in
     m_imageMounted = false;
     m_host.setRoot(".");
@@ -419,6 +508,7 @@ void IecDrive::ejectDisk(int unit) {
 
 bool IecDrive::getDiskStatus(int unit, int& track, int& sector, bool& led) {
     if (unit != m_dos->unit()) return false;
+    if (m_trueOn) return m_true->getDiskStatus(unit, track, sector, led);
     track = sector = 0;
     led = m_dos->active();
     return true;
@@ -426,6 +516,7 @@ bool IecDrive::getDiskStatus(int unit, int& track, int& sector, bool& led) {
 
 std::string IecDrive::getMountedDiskPath(int unit) {
     if (unit != m_dos->unit()) return std::string();
+    if (m_trueOn) return m_true->getMountedDiskPath(unit);
     return m_imageMounted ? m_image.path() : m_host.rootPath();
 }
 
@@ -435,6 +526,7 @@ bool IecDrive::setOption(const std::string& key, const std::string& value, std::
         if (u < 8 || u > 11) { err = "a drive's unit is 8-11"; return false; }
         m_host.setUnit(u);
         m_image.setUnit(u);
+        if (m_true) { m_true->setUnit(u); if (m_trueOn) m_true->reset(); }   // jumpers: read at reset
         return true;
     }
     if (key == "power") {
@@ -444,11 +536,8 @@ bool IecDrive::setOption(const std::string& key, const std::string& value, std::
         else { err = "a drive's power is on or off"; return false; }
         if (on && !m_powered) {
             m_powered = true;
-            const bool atn = m_cAtn, clk = m_cClk, data = m_cData;
-            reset();
-            m_cAtn = atn; m_cClk = clk; m_cData = data;
-            m_prevAtn = m_cAtn;
-            m_prevClk = busClk();
+            restartDos();
+            if (m_true) m_true->reset();
         }
         m_powered = on;
         if (!on) m_dClk = m_dData = false;
@@ -457,16 +546,30 @@ bool IecDrive::setOption(const std::string& key, const std::string& value, std::
     if (key == "type") {
         const int t = atoi(value.c_str());
         if (t != 1541 && t != 1571 && t != 1581) { err = "a drive's type is 1541, 1571 or 1581"; return false; }
+        if (m_trueOn && t != 1541) { err = "the true drive is a 1541"; return false; }
         m_type = t;
         return true;
     }
-    err = "a drive's options are unit (8-11), power (on, off) and type (1541, 1571, 1581)";
+    if (key == "mode") {
+        if (value == "true") return setMode(true, err);
+        if (value == "dos") return setMode(false, err);
+        err = "a drive's mode is dos (mmsim's own) or true (a true 1541)";
+        return false;
+    }
+    err = "a drive's options are unit (8-11), power (on, off), type (1541, 1571, 1581) and mode (dos, true)";
     return false;
 }
 
 std::string IecDrive::statusLine() const {
+    std::string what;
+    if (m_trueOn) {
+        const std::string img = m_true->getMountedDiskPath(m_true->unit());
+        what = "true drive, " + (img.empty() ? std::string("no disk") : "disk " + img);
+    } else {
+        what = m_imageMounted ? "disk " + m_image.path() : "host folder " + m_host.rootPath();
+    }
     return m_name + ": " + (m_powered ? "on" : "off") + ", unit " + std::to_string(m_dos->unit()) + ", " +
-           std::to_string(m_type) + ", " + (m_imageMounted ? "disk " + m_image.path() : "host folder " + m_host.rootPath()) + "\n";
+           std::to_string(m_type) + ", " + what + "\n";
 }
 
 bool IecDrive::deviceCommand(const std::string& verb, const std::vector<std::string>& args, std::string& out) {
@@ -476,7 +579,7 @@ bool IecDrive::deviceCommand(const std::string& verb, const std::vector<std::str
     auto lower = [](std::string s) { for (auto& ch : s) ch = (char)tolower((unsigned char)ch); return s; };
     const std::string n = lower(m_name), a = lower(args[0]);
     if (a != n && !(n.rfind("drive", 0) == 0 && a == n.substr(5))) return false;
-    if (args.size() != 3) { out += "Usage: drives <drive> unit 8-11 | power on|off | type 1541|1571|1581\n"; return true; }
+    if (args.size() != 3) { out += "Usage: drives <drive> unit 8-11 | power on|off | type 1541|1571|1581 | mode dos|true\n"; return true; }
     std::string key = lower(args[1]) == "id" ? "unit" : lower(args[1]), err;
     if (setOption(key, args[2], err)) out += statusLine();
     else out += "Error: " + err + "\n";
@@ -484,6 +587,12 @@ bool IecDrive::deviceCommand(const std::string& verb, const std::vector<std::str
 }
 
 void IecDrive::getDeviceInfo(DeviceInfo& out) const {
+    if (m_trueOn) {
+        m_true->getDeviceInfo(out);
+        out.name = m_name;
+        out.state.push_back({"Power", m_powered ? "on" : "off"});
+        return;
+    }
     out.name = m_name;
     out.baseAddr = 0;
     out.addrMask = 0;

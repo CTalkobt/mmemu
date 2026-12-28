@@ -1,4 +1,5 @@
 #include "drive1541.h"
+#include <sys/stat.h>
 #include "gcr.h"
 #include "p64.h"
 #include "plugins/6502/main/cpu6502.h"
@@ -368,6 +369,8 @@ void Drive1541::diskCycle() {
 
 bool Drive1541::mountDisk(int unit, const std::string& path) {
     if (unit != m_unit) return false;
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return false;   // images only, no folders
     std::vector<uint8_t> data;
     if (!diskfile::read(path, data)) return false;
     bool p64Protected = false;

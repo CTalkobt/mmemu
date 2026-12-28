@@ -6,6 +6,7 @@
 #include "plugins/devices/ieee488/main/cbm_image_dos.h"
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 
 /**
@@ -37,10 +38,12 @@
  * computer (read), or for each CLK toggle of the drive (write), the status
  * when the computer pulls CLK after a written sector.
  */
+class Drive1541;
+
 class IecDrive : public IOHandler, public IPortDevice {
 public:
     explicit IecDrive(int unit = 8);
-    ~IecDrive() override = default;
+    ~IecDrive() override;
 
     // IOHandler (no registers)
     const char* name() const override { return m_name.c_str(); }
@@ -57,7 +60,9 @@ public:
      * on/off (off: it never answers and leaves the lines alone; on again
      * resets it), "type" 1541/1571/1581 (a label: the DOS reads any of
      * D64, D71 and D81; mounting one sets the type as the C64 Ultimate's
-     * drives do, a D64 leaving a 1571 as it is).
+     * drives do, a D64 leaving a 1571 as it is), "mode" dos/true (true: a
+     * true 1541, Drive1541 with its CPU and DOS ROM, answers in its place:
+     * D64/G64/P64 images only, no host folders, type 1541).
      */
     bool setOption(const std::string& key, const std::string& value, std::string& err) override;
     /** CLI "drives": no arguments, a line about this drive; "<name> <option> <value>" sets one. */
@@ -65,7 +70,9 @@ public:
     int unit() const { return m_dos->unit(); }
     bool powered() const { return m_powered; }
     int driveType() const { return m_type; }
-    bool imageMounted() const { return m_imageMounted; }
+    bool imageMounted() const;
+    bool trueDrive() const { return m_trueOn; }
+    Drive1541* trueDriveDevice() const { return m_true.get(); }
     std::string statusLine() const;
 
     bool mountDisk(int unit, const std::string& path) override;
@@ -75,21 +82,23 @@ public:
     std::string getMountedDiskPath(int unit) override;
 
     /** The machine's clock, for the protocol's microsecond timings. */
-    void setClockHz(uint32_t hz) override { m_cyclesPerUs = hz / 1e6; }
+    void setClockHz(uint32_t hz) override;
 
     /**
      * IPortDevice: the computer's side of the bus on a CIA port (C64 and C128
      * CIA2 port A). Bits 3-5 drive ATN, CLK and DATA through 7406 inverters
      * (a 1 pulls the line low); bits 6 and 7 read CLK and DATA.
      */
-    uint8_t readPort() override {
+    uint8_t readPort() override;
+    uint8_t peekPort() override;
+    uint8_t dosReadPort() const {
         uint8_t v = 0x3F;
         if (clkLine())  v |= 0x40;
         if (dataLine()) v |= 0x80;
         return v;
     }
-    void writePort(uint8_t v) override { m_pra = v; portLines(); }
-    void setDdr(uint8_t d) override { m_ddr = d; portLines(); }
+    void writePort(uint8_t v) override;
+    void setDdr(uint8_t d) override;
     /** What the computer drives (true = asserted / pulled low). */
     void setComputerLines(bool atn, bool clk, bool data);
     /** The bus levels (true = high, released): what the computer reads. */
@@ -151,6 +160,11 @@ private:
 
     std::string m_name = "Drive8";
     bool m_powered = true;
+    bool m_trueOn = false;                 // "mode true": m_true answers
+    std::unique_ptr<Drive1541> m_true;
+    uint32_t m_hostHz = 985248;
+    bool setMode(bool trueDrive, std::string& err);
+    void restartDos();
     int m_type = 1541;
     double m_cyclesPerUs = 1.0;
     uint64_t m_now = 0, m_t0 = 0;
