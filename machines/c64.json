@@ -153,6 +153,8 @@
         { "type": "6526",             "name": "CIA2",     "baseAddr": "0xDD00",
           "clockHz": 985248, "options": { "decode": "0xFF" },
           "portAWriteCallback": "vic2_bank_select", "bankSelectTarget": "VIC-II" },
+        { "type": "u64_cmdif",        "name": "UCI",      "baseAddr": null,
+          "options": { "enabled": "off", "root": "", "volume": "Usb0", "home": "/Usb0/" } },
         { "type": "kbd_c64",          "name": "Keyboard", "baseAddr": null },
         { "type": "datasette",          "name": "Tape",     "baseAddr": null },
         { "type": "iec_drive",        "name": "Drive8",   "baseAddr": null }
@@ -175,7 +177,7 @@
       ],
       "symbolFiles": [ "roms/c64/kernal.sym", "roms/c64/basic.sym" ],
       "signals": [
-        { "name": "irq", "type": "shared", "sources": ["VIC-II", "CIA1"], "lines": ["expansion_irq"] },
+        { "name": "irq", "type": "shared", "sources": ["VIC-II", "CIA1", "UCI"], "lines": ["expansion_irq"] },
         { "name": "nmi", "type": "sharedNmi", "sources": ["CIA2"], "lines": ["restore", "expansion_nmi"] }
       ],
       "plaWiring": {
@@ -212,7 +214,8 @@
             { "id": "reu", "type": "reu", "name": "REU",
               "description": "The Ultimate's REU: 128K-16M (its menu's REU Size), registers at $DF00-$DF1F; or a .reu image file (its REU Preload)",
               "options": ["128K", "256K", "512K", "1M", "2M", "4M", "8M", "16M"], "default": "2M",
-              "optionKey": "size", "irq": "expansion_irq", "busMaster": true, "settings": { "model": "ultimate" } },
+              "optionKey": "size", "irq": "expansion_irq", "busMaster": true, "settings": { "model": "ultimate" },
+              "linkTo": { "device": "UCI", "as": "reu" } },
             { "id": "georam", "type": "georam", "name": "GeoRAM",
               "description": "The Ultimate's GeoRAM mode: 128K-16M (the REU Size), a 256-byte page at $DE00 ($DFFE page, $DFFF block); or an image file",
               "options": ["128K", "256K", "512K", "1M", "2M", "4M", "8M", "16M"], "default": "2M", "optionKey": "size",

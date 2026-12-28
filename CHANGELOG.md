@@ -7,6 +7,12 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### C64 Ultimate: its command interface (#425)
+
+- The `c64u` machine's Ultimate Command Interface (`u64_cmdif` device) at `$DF1B`-`$DF1F`, from the firmware's `command_protocol.vhd` and `command_intf.cc`: the registers, queues, states, error and IRQ. Off by default, as in the firmware; CLI `uci on`.
+- Ultimate DOS (targets 1 and 2, `dos.cc`) on a host directory seen as `/Usb0/` (CLI `uci root <dir>`): files, directories, load/save REU, the clock. The control target (4): identify and hardware info.
+- The Ultimate's REU leaves `$DF18`-`$DF1F` writes to the command interface.
+
 ### C64 Ultimate: its REU and GeoRAM (#425)
 
 - The `c64u` machine's `port` slot fits the Ultimate's REU and GeoRAM (`"settings": {"model": "ultimate"}`, from the firmware's `reu.vhd` and `all_carts_v5.vhd`), 128K-16M, default 2M. The REU decodes only `$DF00`-`$DF1F`, masks its address to the size, starts a cycle late, stops a verify on the differing byte and drops its IRQ with the mask. The GeoRAM takes the REU's sizes and uses `$DFFE` bits 6-7 above 4M.

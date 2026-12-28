@@ -28,6 +28,7 @@
 #include "plugins/devices/reu/main/reu.h"
 #include "plugins/devices/georam/main/georam.h"
 #include "plugins/devices/u64_turbo/main/u64_turbo.h"
+#include "plugins/devices/u64_cmdif/main/u64_cmdif.h"
 #include "plugins/devices/u64_sids/main/u64_sids.h"
 #include "plugins/devices/acia6551/main/acia6551.h"
 #include "plugins/devices/mouse1351/main/mouse1351.h"
@@ -124,6 +125,8 @@ static void ensureBootTestRegistriesReady() {
         []() -> IOHandler* { return new U64Turbo(); });
     DeviceRegistry::instance().registerDevice("u64_sids",
         []() -> IOHandler* { return new U64Sids(); });
+    DeviceRegistry::instance().registerDevice("u64_cmdif",
+        []() -> IOHandler* { return new U64CommandInterface(); });
     DeviceRegistry::instance().registerDevice("reu",
         []() -> IOHandler* { return new Reu(); });
     DeviceRegistry::instance().registerDevice("datasette",
@@ -384,6 +387,38 @@ TEST_CASE(c64u_ram_expansion) {
     bus = desc->buses[0].bus;
     bus->write8(0xDF22, 0x77);
     EXPECT_EQ(bus->read8(0xDF02), 0x77);
+    delete desc;
+}
+
+// The C64U's command interface (#425): off as the firmware starts it; on,
+// it answers on the CPU's bus beside a fitted REU, and the DOS reaches it
+TEST_CASE(c64u_command_interface) {
+    ensureRegistriesAndLoad();
+    auto* desc = MachineRegistry::instance().createMachine("c64u");
+    ASSERT(desc != nullptr);
+    U64CommandInterface* uci = nullptr;
+    std::vector<IOHandler*> hs;
+    desc->ioRegistry->enumerate(hs);
+    for (auto* h : hs) if ((uci = dynamic_cast<U64CommandInterface*>(h))) break;
+    ASSERT(uci != nullptr);
+    EXPECT_TRUE(!uci->enabled());
+    std::string err;
+    ASSERT(desc->expansionSlot("port")->install("reu", "1M", err));
+    desc->onReset(*desc);
+    IBus* bus = desc->buses[0].bus;
+    EXPECT_TRUE(uci->setOption("enabled", "on", err));
+    EXPECT_EQ(bus->read8(0xDF1D), 0xC9);
+    for (uint8_t b : {0x01, 0x01}) bus->write8(0xDF1D, b);     // DOS identify
+    bus->write8(0xDF1C, 0x01);
+    std::string reply;
+    while (bus->read8(0xDF1C) & 0x80) reply += (char)bus->read8(0xDF1E);
+    EXPECT_EQ(reply, std::string("ULTIMATE-II DOS V1.2"));
+    bus->write8(0xDF1C, 0x02);
+    EXPECT_EQ(bus->read8(0xDF1C), 0x00);
+    EXPECT_EQ(bus->read8(0xDF02), 0x00);                        // the REU still answers below
+    EXPECT_TRUE(uci->host().reuRam && uci->host().reuRam() && uci->host().reuRam()->size() == (1u << 20));
+    ASSERT(desc->expansionSlot("port")->install("", "", err));
+    EXPECT_TRUE(uci->host().reuRam() == nullptr);               // removed: unlinked
     delete desc;
 }
 

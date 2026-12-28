@@ -1,0 +1,277 @@
+#include "u64_cmdif.h"
+#include "ultimate_dos.h"
+#include "plugins/devices/reu/main/reu.h"
+#include <cstdio>
+#include <cstdlib>
+
+namespace {
+const char* const STATES[4] = {"idle", "busy", "data (last)", "data (more)"};
+
+void setText(UciReply& r, const std::string& s) { r.data.assign(s.begin(), s.end()); }
+
+// The control target (software/io/command_interface/control_target.cc):
+// identify and the hardware info; the rest acts on the Ultimate's own
+// hardware (freeze, reboot, drives, palettes ...) and isn't modelled
+class ControlTarget : public UciTarget {
+public:
+    void command(const std::vector<uint8_t>& cmd, UciReply& r) override {
+        r.data.clear();
+        r.last = true;
+        r.status = "21,UNKNOWN COMMAND";
+        const uint8_t op = cmd.size() > 1 ? cmd[1] : 0;
+        if (op == 0x01) {                               // CTRL_CMD_IDENTIFY
+            setText(r, "CONTROL TARGET V1.1");
+            r.status = "00,OK";
+        } else if (op == 0x28 && (cmd.size() < 3 || cmd[2] == 0)) {   // CTRL_CMD_GET_HWINFO, the product
+            setText(r, "Ultimate 64-II");               // product.cc product_name (the Elite-II board)
+            r.status = "00,OK";
+        }
+    }
+};
+}  // namespace
+
+// CommandTarget (command_target.h): the empty target
+void UciTarget::command(const std::vector<uint8_t>& cmd, UciReply& r) {
+    r.data.clear();
+    r.last = true;
+    if (cmd.size() > 1 && cmd[1] == 0x01) {
+        setText(r, "NO TARGET");
+        r.status = "00,OK";
+    } else {
+        r.status = "21,UNKNOWN COMMAND";
+    }
+}
+
+U64CommandInterface::U64CommandInterface() {
+    setTickNeeded(false);
+    for (auto& t : m_targets) t = std::make_unique<UciTarget>();
+    m_targets[1] = std::make_unique<UltimateDos>(m_host);
+    m_targets[2] = std::make_unique<UltimateDos>(m_host);
+    m_targets[4] = std::make_unique<ControlTarget>();
+    m_host.reuRam = [this]() -> std::vector<uint8_t>* {
+        auto* reu = dynamic_cast<Reu*>(m_reu);
+        return reu ? &reu->ram() : nullptr;
+    };
+}
+
+U64CommandInterface::~U64CommandInterface() = default;
+
+void U64CommandInterface::setLinkedDevice(const char* as, IOHandler* dev) {
+    if (std::string(as) == "reu") m_reu = dev;
+}
+
+// command_protocol.vhd's reset; the menu's setting stays (the firmware
+// writes it again), and each target forgets the program (c64_reset)
+void U64CommandInterface::reset() {
+    m_cmdPtr = m_respPtr = m_statPtr = m_respLen = m_statLen = 0;
+    m_state = 0;
+    m_error = m_hsNew = m_hsAcc = m_hsAbort = false;
+    m_irqEn = m_freeze = m_trigger = false;
+    m_target = -1;
+    for (auto& t : m_targets) t->c64Reset();
+    updateIrq();
+}
+
+uint8_t U64CommandInterface::statusRegister() const {
+    return (uint8_t)((responseValid() ? 0x80 : 0) | (statusValid() ? 0x40 : 0) | (m_state << 4) | (m_error ? 0x08 : 0) |
+                     (m_hsAbort ? 0x04 : 0) | (m_hsAcc ? 0x02 : 0) | (m_hsNew ? 0x01 : 0));
+}
+
+bool U64CommandInterface::ioPeek(IBus*, uint32_t addr, uint8_t* val) {
+    if (!m_enabled || (addr & 0xFFF8) != 0xDF18) return false;
+    switch (addr & 7) {
+        case 3: *val = 0x00; break;                                         // SoftIEC bus ID (off)
+        case 4: *val = statusRegister(); break;
+        case 5: *val = irqActive() ? 0x49 : 0xC9; break;
+        case 6: *val = responseValid() ? m_resp[(size_t)m_respPtr] : 0x00; break;
+        case 7: *val = statusValid() ? m_stat[(size_t)m_statPtr] : 0x00; break;
+        default: *val = 0xFF; break;
+    }
+    return true;
+}
+
+bool U64CommandInterface::ioRead(IBus* bus, uint32_t addr, uint8_t* val) {
+    if (!ioPeek(bus, addr, val)) return false;
+    // A read of a queue moves it on (to its last byte) and ends the IRQ
+    if ((addr & 7) == 6) {
+        m_irqEn = false;
+        if (m_respPtr != RESP_SIZE - 1) ++m_respPtr;
+        updateIrq();
+    } else if ((addr & 7) == 7) {
+        m_irqEn = false;
+        if (m_statPtr != STAT_SIZE - 1) ++m_statPtr;
+        updateIrq();
+    }
+    return true;
+}
+
+bool U64CommandInterface::ioWrite(IBus*, uint32_t addr, uint8_t v) {
+    if (!m_enabled || (addr & 0xFFF8) != 0xDF18) return false;
+    switch (addr & 7) {
+        case 4:
+            control(v);
+            break;
+        case 5:                                 // the command queue: its last byte takes the rest
+            m_cmd[(size_t)m_cmdPtr] = v;
+            if (m_cmdPtr != CMD_SIZE - 1) ++m_cmdPtr;
+            break;
+        default:
+            break;
+    }
+    return true;
+}
+
+// command_protocol.vhd's control register write, then the firmware
+void U64CommandInterface::control(uint8_t v) {
+    if (v & 0x08) m_error = false;                          // CLR_ERR
+    if (v & 0x01) {                                         // PUSH_CMD
+        m_freeze = (v & 0x80) != 0;
+        m_trigger = (v & 0x40) != 0;
+        if (m_state == 0) {
+            m_state = 1;
+            m_hsNew = true;
+        } else {
+            m_error = true;
+        }
+        m_irqEn = (v & 0x20) != 0;
+    }
+    if ((v & 0x02) && dataState()) {                        // DATA_ACC
+        m_hsAcc = (m_state & 1) != 0;                       // only after "more" does the firmware hear
+        m_state &= 1;
+        m_irqEn = false;
+    }
+    if (v & 0x04) m_hsAbort = true;                         // ABORT
+    service();
+    updateIrq();
+}
+
+void U64CommandInterface::handshakeReset() {
+    m_hsNew = m_hsAcc = m_hsAbort = false;
+    m_cmdPtr = 0;
+    m_freeze = m_trigger = false;
+    m_respPtr = m_statPtr = 0;
+    m_state = 0;
+}
+
+// The reply into the queues (copy_result), then HANDSHAKE_VALIDATE_LAST
+// or _MORE: the state goes to 10 or 11
+void U64CommandInterface::copyResult(const UciReply& r) {
+    m_respLen = (int)std::min(r.data.size(), (size_t)RESP_SIZE);
+    std::copy(r.data.begin(), r.data.begin() + m_respLen, m_resp.begin());
+    m_statLen = (int)std::min(r.status.size(), (size_t)STAT_SIZE - 1);
+    std::copy(r.status.begin(), r.status.begin() + m_statLen, m_stat.begin());
+    m_freeze = m_trigger = false;
+    m_state = r.last ? 2 : 3;
+    m_respPtr = m_statPtr = 0;
+}
+
+// CommandInterface::handle_event: an abort, then data accepted, then a new command
+void U64CommandInterface::service() {
+    if (m_hsAbort) {
+        handshakeReset();
+        if (m_target >= 0) m_targets[(size_t)m_target]->abort();
+    }
+    if (m_hsAcc) {
+        if (m_target >= 0) {
+            UciReply r;
+            m_targets[(size_t)m_target]->more(r);
+            copyResult(r);
+        }
+        m_hsAcc = false;                                    // HANDSHAKE_ACCEPT_NEXTDATA
+    }
+    if (m_hsNew) {
+        const int length = m_cmdPtr;
+        if (length) {
+            std::vector<uint8_t> cmd(m_cmd.begin(), m_cmd.begin() + length);
+            m_target = cmd[0] & 0x0F;
+            const bool noReply = (cmd[0] & 0x80) != 0;
+            ++m_commands;
+            UciReply r;
+            m_targets[(size_t)m_target]->command(cmd, r);
+            m_hsNew = false;                                // HANDSHAKE_ACCEPT_COMMAND
+            m_cmdPtr = 0;
+            if (noReply) handshakeReset();
+            else copyResult(r);
+        } else {                                            // a null command: an empty reply
+            m_hsNew = false;
+            m_cmdPtr = 0;
+            copyResult(UciReply{});
+            m_statLen = 0;
+        }
+    }
+}
+
+void U64CommandInterface::updateIrq() {
+    if (m_irq) m_irq->set(irqActive());
+}
+
+bool U64CommandInterface::setOption(const std::string& key, const std::string& value, std::string& err) {
+    if (key == "enabled") {
+        if (value == "on" || value == "1" || value == "enabled") m_enabled = true;
+        else if (value == "off" || value == "0" || value == "disabled") m_enabled = false;
+        else { err = "the command interface is on or off"; return false; }
+        updateIrq();
+        return true;
+    }
+    if (key == "root") {
+        // "~/..." is the user's home (the CLI passes it unexpanded)
+        const char* home = getenv("HOME");
+        m_host.root = (value.rfind("~/", 0) == 0 && home) ? std::string(home) + value.substr(1) : value;
+        return true;
+    }
+    if (key == "volume") {
+        if (value.empty() || value.find('/') != std::string::npos) { err = "a volume name has no '/'"; return false; }
+        m_host.volume = value;
+        return true;
+    }
+    if (key == "home") { m_host.home = value; return true; }
+    err = "the command interface's options are enabled (on, off), root (a host directory), volume and home";
+    return false;
+}
+
+std::string U64CommandInterface::summary() const {
+    char buf[160];
+    std::string s = std::string("Command interface: ") + (m_enabled ? "on ($DF1C-$DF1F)" : "off") + "\n";
+    snprintf(buf, sizeof buf, "  State: %s, status $%02X, %llu commands\n", STATES[m_state & 3], statusRegister(),
+             (unsigned long long)m_commands);
+    s += buf;
+    s += "  DOS volume: /" + m_host.volume + "/ = " + (m_host.root.empty() ? "(no host directory: uci root <dir>)" : m_host.root) + "\n";
+    s += "  Home: " + m_host.home + "\n";
+    for (int t : {1, 2}) {
+        auto* d = dynamic_cast<UltimateDos*>(m_targets[(size_t)t].get());
+        if (d) s += "  DOS " + std::to_string(t) + " path: " + d->path() + "\n";
+    }
+    s += std::string("  REU: ") + (m_reu ? "fitted" : "none") + "\n";
+    return s;
+}
+
+bool U64CommandInterface::deviceCommand(const std::string& verb, const std::vector<std::string>& args, std::string& out) {
+    if (verb != "uci") return false;
+    std::string err;
+    if (args.empty()) {
+        out = summary();
+    } else if (args.size() == 1 && (args[0] == "on" || args[0] == "off")) {
+        setOption("enabled", args[0], err);
+        out = summary();
+    } else if (args.size() == 2 && (args[0] == "root" || args[0] == "volume" || args[0] == "home")) {
+        if (setOption(args[0], args[1], err)) out = summary();
+        else out = "Error: " + err + "\n";
+    } else {
+        out = "Usage: uci [on|off] | uci root <host directory> | uci volume <name> | uci home <path>\n";
+    }
+    return true;
+}
+
+void U64CommandInterface::getDeviceInfo(DeviceInfo& out) const {
+    out.name = name();
+    out.baseAddr = baseAddr();
+    out.addrMask = addrMask();
+    out.registers.push_back({"STATUS", 4, statusRegister(), "data, status, state (2), error, abort, accepted, new command", {}});
+    out.registers.push_back({"ID", 5, (uint8_t)(irqActive() ? 0x49 : 0xC9), "$C9 ($49 with the IRQ on)", {}});
+    out.state.push_back({"Enabled", m_enabled ? "yes" : "no"});
+    out.state.push_back({"State", STATES[m_state & 3]});
+    out.state.push_back({"Response", std::to_string(m_respPtr) + "/" + std::to_string(m_respLen)});
+    out.state.push_back({"Status", std::to_string(m_statPtr) + "/" + std::to_string(m_statLen)});
+    out.state.push_back({"Target", m_target < 0 ? "-" : std::to_string(m_target)});
+    out.state.push_back({"Volume", "/" + m_host.volume + "/ = " + (m_host.root.empty() ? "-" : m_host.root)});
+}
