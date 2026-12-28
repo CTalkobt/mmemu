@@ -148,31 +148,42 @@ void U64Sids::setLinkedDevice(const char* role, IOHandler* dev) {
         for (auto& s : dec) s.setPotSource(p);
 }
 
+// u64_config.cc: the pan law, 0 (one side only) to 256
+static const uint16_t kPanCtrl[11] = {0, 40, 79, 116, 150, 181, 207, 228, 243, 253, 256};
+static const char* const kPanNames[11] = {"left5", "left4", "left3", "left2", "left1", "center",
+                                          "right1", "right2", "right3", "right4", "right5"};
+
+// Stereo frames: each engine at its decode's volume and pan
 int U64Sids::pullSamples(float* buffer, int maxSamples) {
+    const int frames = maxSamples / 2;
     if (m_active.empty()) {
-        std::fill(buffer, buffer + maxSamples, 0.0f);
-        return maxSamples;
+        std::fill(buffer, buffer + frames * 2, 0.0f);
+        return frames * 2;
     }
     int done = 0;
     float tmp[512];
-    while (done < maxSamples) {
-        const int want = std::min(maxSamples - done, 512);
+    while (done < frames) {
+        const int want = std::min(frames - done, 512);
         // (the engines are ticked together, so they hold the same samples)
         const int n = want;
-        float* out = buffer + done;
-        std::fill(out, out + n, 0.0f);
+        float* out = buffer + done * 2;
+        std::fill(out, out + n * 2, 0.0f);
         int got = n;
         for (const auto& r : m_active) {
             const int k = m_sids[r.d][r.e].pullSamples(tmp, n);
             got = std::min(got, k);
-            const float g = m_gain[r.d] * 0.5f;
-            for (int i = 0; i < k; ++i) out[i] += tmp[i] * g;
+            const float g = m_gain[r.d] * 0.5f / (float)kPanCtrl[5];
+            const float gl = g * kPanCtrl[10 - m_pan[r.d]], gr = g * kPanCtrl[m_pan[r.d]];
+            for (int i = 0; i < k; ++i) {
+                out[2 * i] += tmp[i] * gl;
+                out[2 * i + 1] += tmp[i] * gr;
+            }
         }
-        for (int i = 0; i < got; ++i) out[i] = std::clamp(out[i], -1.0f, 1.0f);
+        for (int i = 0; i < got * 2; ++i) out[i] = std::clamp(out[i], -1.0f, 1.0f);
         done += got;
         if (got < want) break;
     }
-    return done;
+    return done * 2;
 }
 
 bool U64Sids::chipRef(int chip, Ref& r) const {
@@ -237,6 +248,14 @@ bool U64Sids::setOption(const std::string& keyIn, const std::string& valueIn, st
             applyMap();
             return true;
         }
+        if (key == k + "pan") {
+            // left5 .. left1, center, right1 .. right5, or -5 .. 5
+            for (int i = 0; i < 11; ++i)
+                if (value == kPanNames[i] || value == std::to_string(i - 5)) { m_pan[d] = i; return true; }
+            if (value == "centre") { m_pan[d] = 5; return true; }
+            err = key + ": left5 .. left1, center, right1 .. right5 (or -5 .. 5)";
+            return false;
+        }
         if (key == k + "vol") {
             if (value == "off") { m_gain[d] = 0.0f; m_vol[d] = "off"; return true; }
             char* end = nullptr;
@@ -282,16 +301,17 @@ bool U64Sids::setOption(const std::string& keyIn, const std::string& valueIn, st
         applyMap();
         return true;
     }
-    err = "no such option (socket1|2, socket1|2addr, ultisid1|2addr, *vol, ultisid1|2filter, socketsplit, ultisidsplit, mirroring)";
+    err = "no such option (socket1|2, socket1|2addr, ultisid1|2addr, *vol, *pan, ultisid1|2filter, socketsplit, ultisidsplit, mirroring)";
     return false;
 }
 
 std::string U64Sids::summary() const {
     std::string s;
     for (int d = 0; d < DECODES; ++d) {
-        char buf[96];
-        std::snprintf(buf, sizeof buf, "%-9s %-8s base $%02X mask $%02X split $%02X vol %s",
-                      kDecodeNames[d], addrName(m_addrIndex[d]).c_str(), m_base[d], m_mask[d], m_split[d], m_vol[d].c_str());
+        char buf[128];
+        std::snprintf(buf, sizeof buf, "%-9s %-8s base $%02X mask $%02X split $%02X vol %s pan %s",
+                      kDecodeNames[d], addrName(m_addrIndex[d]).c_str(), m_base[d], m_mask[d], m_split[d], m_vol[d].c_str(),
+                      kPanNames[m_pan[d]]);
         s += buf;
         if (d < 2) s += std::string("  ") + (m_socketChip[d] == 0 ? "off" : m_socketChip[d] == 1 ? "6581" : "8580");
         else s += std::string("  filter ") + kFilterNames[m_ultiFilter[d - 2]];

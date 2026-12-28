@@ -7,6 +7,12 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### Stereo audio (#425)
+
+- `IAudioOutput::channels()`: a device says whether its samples are mono or stereo frames (L, R). The GUI opens ALSA with that many channels, and the CLI's `recordaudio` and MCP's audio recording write that many. Before, they guessed from the device's name or assumed mono.
+- Fixed: the MEGA65's SIDs (`SidPair`), already stereo frames, played in the GUI as a mono stream, an octave low with half the samples dropped, and `recordaudio` wrote them into a mono WAV.
+- The C64 Ultimate's SID mixer is stereo, with the firmware's pan law and pan settings (`sids ultisid1pan left5` ...; sockets default to left 3 / right 3, UltiSIDs to centre).
+
 ### C64 Ultimate: drives A and B (#425)
 
 - The `c64u` machine has the Ultimate's two drives: A (on, unit 8) and B (off, unit 9), both on the serial bus. `IecDrive` gains the options `unit` (8-11), `power` and `type` (1541/1571/1581, set by the mounted image as the firmware does); the CLI's `drives` command lists and sets them.

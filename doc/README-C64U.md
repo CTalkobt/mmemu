@@ -80,12 +80,14 @@ Two SID sockets and two UltiSIDs (the Ultimate's emulated SIDs), each at an addr
 | `mirroring` (Auto Address Mirroring) | `on`, `off` | `on` |
 | `ultisid1Filter`, `ultisid2Filter` | `8580lo`, `8580hi`, `6581`, `6581alt`, `u2low`, `u2mid`, `u2high` | `8580lo` |
 | `socket1Vol`, `socket2Vol`, `ultisid1Vol`, `ultisid2Vol` | `off`, `-42` to `6` (dB) | `0` |
+| `socket1Pan`, `socket2Pan`, `ultisid1Pan`, `ultisid2Pan` | `left5` ... `left1`, `center`, `right1` ... `right5` (or `-5` to `5`) | sockets `left3` / `right3`, UltiSIDs `center` |
 
 ```
 sids                          the map: each decode's address, base/mask/split, volume
 sids ultisid2addr $D420
 sids ultisidsplit a7a8        8 SIDs: $D400/$D480/$D500/$D580 and $D420/$D4A0/$D520/$D5A0
 sids mirroring off
+sids ultisid2pan right5       UltiSID 2 on the right only
 ```
 
 - **Decoding**: A11-A4 of an address in `$D400`-`$D7FF` or `$DE00`-`$DFFF` (`$D400` = `$40`) is compared with each decode's base under its mask (`$FE`: a SID is 32 bytes). A range split takes its address bits out of the mask and picks one of two or four SID engines with them: with `a7a8`, UltiSID 1 at `$D400` has A at `$D400`, B at `$D480`, C at `$D500`, D at `$D580`.
@@ -93,7 +95,7 @@ sids mirroring off
 - **Writes** reach every decode that matches; **reads** come from the first that matches, in the order socket 1, socket 2, UltiSID 1, UltiSID 2 (unverified: the core isn't public).
 - **Sockets** play only when given a chip; mmsim models the chip with its SID.
 - **UltiSID filter curves**: the two 6581 curves use mmsim's 6581 filter, the rest its 8580 filter (the U2 curves aren't modelled separately).
-- **Mixer**: each source's volume, summed to mono and halved, so the default (both UltiSIDs at `$D400`, playing the same) is as loud as one SID. Panning is left out: the front ends play mono.
+- **Mixer** (`U64Config::setMixer`): stereo. Each source plays at its volume and pan. The pan law is the firmware's `pan_ctrl`: left gets `pan_ctrl[10 - pan]` / 256, right `pan_ctrl[pan]` / 256, from 0 to 256, so `center` is 181 on each side (-3 dB). Each source is halved and scaled so that a centred one keeps its level: the default (both UltiSIDs centred at `$D400`, playing the same) is as loud as one SID on each side. The GUI plays it in stereo, and `recordaudio` writes a stereo WAV.
 - The SID scope and `sid voices` show each playing SID (`UltiSID 1A` ...).
 
 ---
@@ -206,7 +208,6 @@ disk mount 9 game.d64   an image (or a host folder) on unit 9
 
 ## Still to do (#425)
 
-- Stereo: the front ends play one mono stream, so the mixer's panning isn't heard.
 - The command interface's network, SoftIEC and HTTP targets.
 - True 1571 and 1581 drives (the true 1541 is `drives <drive> mode true`).
 - The cartridge slot's cartridge emulation.

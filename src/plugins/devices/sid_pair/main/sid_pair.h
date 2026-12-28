@@ -94,6 +94,7 @@ public:
 
     // IAudioOutput (stereo interleaved: L, R, L, R, ...)
     int nativeSampleRate() const override { return m_sids[0].nativeSampleRate(); }
+    int channels() const override { return 2; }
     int pullSamples(float* buffer, int maxSamples) override;
 
     // IAudioInspect (#30): chip n = SID n

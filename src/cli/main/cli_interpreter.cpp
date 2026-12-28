@@ -3299,9 +3299,7 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
                 auto* ao = dynamic_cast<IAudioOutput*>(h);
                 if (ao) {
                     audioDev = ao;
-                    std::string dn = h->name();
-                    if (dn.find("Pair") != std::string::npos || dn.find("Stereo") != std::string::npos)
-                        isStereo = true;
+                    isStereo = ao->channels() == 2;
                     break;
                 }
             }
@@ -3741,7 +3739,7 @@ void CliInterpreter::printHelpCategory(const std::string& category) {
                  "                        | forward [addr:]hostport guestport | tap tap0 | detach | capture f.pcap|off\n"
                  "                        | remote on|off (DIP 2) | link up|down | inject <hex frame>\n"
                  "  sids [<opt> <val>]  - The C64 Ultimate's SIDs: socket1|2 off|6581|8580, socket1|2addr,\n"
-                 "                        ultisid1|2addr unmapped|$D400..$DFE0, *vol off|-42..6, ultisid1|2filter,\n"
+                 "                        ultisid1|2addr unmapped|$D400..$DFE0, *vol off|-42..6, *pan left5..center..right5,\n                        ultisid1|2filter,\n"
                  "                        socketsplit, ultisidsplit, mirroring on|off; no arguments: the map\n"
                  "  turbo [...]         - The C64 Ultimate's turbo: turbo control off|manual|registers|enable-bit\n"
                  "                        | speed 1-64 (MHz) | badlines on|off; no arguments: its state\n"
