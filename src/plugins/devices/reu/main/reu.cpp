@@ -202,7 +202,9 @@ bool Reu::ioWrite(IBus*, uint32_t addr, uint8_t v) {
         return false;
     }
     if ((addr & 0xFF00) != 0xDF00) return false;
-    if (m_ultimate && (addr & 0xFF) >= 0x20) return false;   // reu.vhd: $DF00-$DF1F only
+    // reu.vhd decodes $DF00-$DF1F but has no registers past $DF0A: a write
+    // to $DF18-$DF1F goes on to the command interface there (#425)
+    if (m_ultimate && (addr & 0xFF) >= 0x18) return false;
     if (m_active) return true;
     switch ((int)(addr & 0x1F)) {
         case REG_COMMAND:

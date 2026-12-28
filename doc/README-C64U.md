@@ -18,7 +18,7 @@ It uses the C64's ROMs (`roms/c64/basic.bin`, `kernal.bin`, `char.bin`).
 - The cartridge slot's HDL, which the Ultimate's REU and GeoRAM come from: `fpga/cart_slot/vhdl_source/reu.vhd` and `all_carts_v5.vhd` in the firmware repository.
 - The C64 core's HDL isn't public. Where the documentation and firmware don't say, mmsim's behaviour is noted below as unverified, to be checked against a real C64U.
 
-The firmware's defaults make a C64U act as a stock C64: turbo off, every SID at `$D400`, no REU (the `port` slot starts empty), the command interface off. mmsim's `c64u` starts the same way, so at 1 MHz its CPU runs cycle for cycle as the `c64` machine's does (its UltiSIDs default to the 8580 filter curve, as the firmware's do).
+The firmware's defaults make a C64U act as a stock C64: turbo off, every SID at `$D400`, no REU (the `port` slot starts empty), the command interface off (`uci on` turns it on). mmsim's `c64u` starts the same way, so at 1 MHz its CPU runs cycle for cycle as the `c64` machine's does (its UltiSIDs default to the 8580 filter curve, as the firmware's do).
 
 ---
 
@@ -124,9 +124,52 @@ Unverified: how the DMA shares the bus with the VIC-II on the Ultimate (mmsim ke
 
 ---
 
+## Command interface
+
+The Ultimate Command Interface (UCI) lets a C64 program send commands to the Ultimate's firmware and read the replies. Programs use it for file access, the clock and loading REU images. Like the firmware, mmsim starts with it off, as the menu's Command Interface setting is:
+
+```
+uci on                  the menu's Command Interface: Enabled
+uci root ~/c64files     the host directory Ultimate DOS sees as /Usb0/
+uci volume Usb1         the volume's name (default Usb0)
+uci home /Usb0/games/   the home directory (DOS_CMD_COPY_HOME_PATH)
+uci                     the state, the DOS paths and the volume
+```
+
+The machine JSON sets the same options on the `UCI` device (`enabled`, `root`, `volume`, `home`).
+
+**Registers** (`command_protocol.vhd`):
+
+| Addr | Read | Write |
+|------|------|-------|
+| `$DF1B` | SoftIEC bus ID (`$00`: SoftIEC off) | - |
+| `$DF1C` | status: 7 data, 6 status, 5-4 state, 3 error, 2 abort, 1 accepted, 0 new command | control: 7 DMA, 6 trigger, 5 IRQ, 3 clear error, 2 abort, 1 data accepted, 0 push command |
+| `$DF1D` | `$C9` (`$49` with the IRQ on) | command byte |
+| `$DF1E` | response data (`$00` when empty) | - |
+| `$DF1F` | status data (`$00` when empty) | - |
+
+- `$DF18`-`$DF1A` read `$FF`. With the Ultimate's REU fitted, the REU keeps `$DF00`-`$DF17`.
+- The states are 00 idle, 01 busy, 10 data (last part) and 11 data (more to come). A push while not idle sets the error bit.
+- The queues hold 896 bytes of command (the last byte takes any extra), 896 of response and 256 of status.
+- The IRQ (control bit 5, given with the push) is on in the data states until a queue read or a data accept, and is shared with the C64's IRQ line.
+
+**Targets** (the command's first byte, its bit 7 meaning "no reply"):
+
+- **1 and 2: Ultimate DOS** (`dos.cc`). Each has its own path, open file and directory listing. The Ultimate's root `/` holds one volume, `/Usb0/`, which is the host directory. Names match case-blind, as on FAT. Every command is there: open, close, read (512-byte parts), write, seek, file info, stat, delete, rename, copy, change directory, get path, open and read directory, create directory, home path, load and save REU (into the fitted REU's RAM), get and set time, and echo. Status texts are the firmware's (`82,FILE NOT FOUND`) or its file system's (`FILE DOESN'T EXIST`, `FILE EXISTS`, `ACCESS DENIED`).
+  - Open flags follow the firmware's code (`FileManager::fopen_impl`): `$04` (create new) refuses an existing file even with `$08`, whatever the manual says about `$0E`.
+  - Set time moves the Ultimate's clock as an offset from the host's; the host's clock stays.
+  - Not modelled: disk images entered as directories (`.D64`); mount, unmount and swap disk answer `90,DRIVE NOT PRESENT`; the RAM disk commands answer `21,UNKNOWN COMMAND`.
+- **4: Control** (`control_target.cc`): identify (`CONTROL TARGET V1.1`) and the hardware info's product, `Ultimate 64-II` (the Elite-II board's name; unverified on a C64U). Its other commands act on the Ultimate's own hardware and answer `21,UNKNOWN COMMAND`.
+- **Others** (network, SoftIEC, HTTP) answer as an absent target does: identify gives `NO TARGET`.
+
+The firmware answers at once, so a command never reads busy, and the DMA and trigger bits (the Ultimate holding the C64 while it works) do nothing.
+
+---
+
 ## Debugging
 
 - `turbo` (CLI) shows the menu's settings and the speed and bad line setting in force.
+- `uci` (CLI) shows the command interface's state; the device view (`UCI`) has its registers.
 - `sids` (CLI) shows the SID map; the device view has the turbo's registers (`Turbo`) and the SID map (`SID`).
 - `deviceCycles()` (the GDB server's and the CLI's real-time pacing) counts phi cycles; the CPU's own cycle counter counts its cycles at the turbo speed.
 
@@ -135,6 +178,6 @@ Unverified: how the DMA shares the bus with the VIC-II on the Ultimate (mmsim ke
 ## Still to do (#425)
 
 - Stereo: the front ends play one mono stream, so the mixer's panning isn't heard.
-- The Ultimate Command Interface (`$DF1C`-`$DF1F`): DOS and control targets, file access from the C64 side.
+- The command interface's network, SoftIEC and HTTP targets; disk images in Ultimate DOS.
 - 1541/1571/1581 drives with images mounted from the host.
 - The cartridge slot's cartridge emulation.
