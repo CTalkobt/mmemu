@@ -22,9 +22,13 @@
  * file even with FA_CREATE_ALWAYS (FileManager::fopen_impl; the manual
  * says $0E overwrites).
  *
- * Not here: entering disk images (.D64) as directories, mounting disks
- * (DOS_CMD_MOUNT_DISK and the like answer "90,DRIVE NOT PRESENT") and the
- * RAM disk commands.
+ * Mount, unmount and swap act on drives A and B (UciHost::drives) as
+ * c1541.cc does: by ID among the powered drives, or with ID 0 the last
+ * mounted on. G64/G71 images answer "91,INCOMPATIBLE IMAGE" (mmsim's
+ * drives here read sectors, not GCR).
+ *
+ * Not here: entering disk images (.D64) as directories and the RAM disk
+ * commands.
  */
 class UltimateDos : public UciTarget {
 public:
@@ -61,6 +65,8 @@ private:
     void closeFile();
     void cd(const std::string& to, UciReply& r);
     static FResult fromErrno(int e);
+    IecDrive* driveById(uint8_t id) const;
+    void swapDisk(IecDrive* drive);
 
     UciHost& m_host;
     std::vector<std::string> m_elems;       // the path's elements, as typed

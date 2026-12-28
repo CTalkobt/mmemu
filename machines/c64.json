@@ -153,11 +153,15 @@
         { "type": "6526",             "name": "CIA2",     "baseAddr": "0xDD00",
           "clockHz": 985248, "options": { "decode": "0xFF" },
           "portAWriteCallback": "vic2_bank_select", "bankSelectTarget": "VIC-II" },
-        { "type": "u64_cmdif",        "name": "UCI",      "baseAddr": null,
-          "options": { "enabled": "off", "root": "", "volume": "Usb0", "home": "/Usb0/" } },
         { "type": "kbd_c64",          "name": "Keyboard", "baseAddr": null },
         { "type": "datasette",          "name": "Tape",     "baseAddr": null },
-        { "type": "iec_drive",        "name": "Drive8",   "baseAddr": null }
+        { "type": "iec_drive",        "name": "DriveA",   "baseAddr": null,
+          "options": { "unit": "8", "power": "on", "type": "1541" } },
+        { "type": "iec_drive",        "name": "DriveB",   "baseAddr": null,
+          "options": { "unit": "9", "power": "off", "type": "1541" } },
+        { "type": "u64_cmdif",        "name": "UCI",      "baseAddr": null,
+          "options": { "enabled": "off", "root": "", "volume": "Usb0", "home": "/Usb0/" },
+          "linkedDevices": { "driveA": "DriveA", "driveB": "DriveB" } }
       ],
       "roms": [
         { "label": "basic",  "path": "roms/c64/basic.bin",  "size": 8192,
@@ -204,7 +208,7 @@
         "restore": { "line": "restore" }
       },
       "iecWiring": {
-        "device": "Drive8",
+        "devices": ["DriveA", "DriveB"],
         "busPort": { "device": "CIA2", "port": "A" }
       },
       "expansions": [

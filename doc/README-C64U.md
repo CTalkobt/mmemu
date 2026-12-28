@@ -158,11 +158,31 @@ The machine JSON sets the same options on the `UCI` device (`enabled`, `root`, `
 - **1 and 2: Ultimate DOS** (`dos.cc`). Each has its own path, open file and directory listing. The Ultimate's root `/` holds one volume, `/Usb0/`, which is the host directory. Names match case-blind, as on FAT. Every command is there: open, close, read (512-byte parts), write, seek, file info, stat, delete, rename, copy, change directory, get path, open and read directory, create directory, home path, load and save REU (into the fitted REU's RAM), get and set time, and echo. Status texts are the firmware's (`82,FILE NOT FOUND`) or its file system's (`FILE DOESN'T EXIST`, `FILE EXISTS`, `ACCESS DENIED`).
   - Open flags follow the firmware's code (`FileManager::fopen_impl`): `$04` (create new) refuses an existing file even with `$08`, whatever the manual says about `$0E`.
   - Set time moves the Ultimate's clock as an offset from the host's; the host's clock stays.
-  - Not modelled: disk images entered as directories (`.D64`); mount, unmount and swap disk answer `90,DRIVE NOT PRESENT`; the RAM disk commands answer `21,UNKNOWN COMMAND`.
+  - Mount, unmount and swap disk act on drives A and B (see Drives).
+  - Not modelled: disk images entered as directories (`.D64`); the RAM disk commands answer `21,UNKNOWN COMMAND`.
 - **4: Control** (`control_target.cc`): identify (`CONTROL TARGET V1.1`) and the hardware info's product, `Ultimate 64-II` (the Elite-II board's name; unverified on a C64U). Its other commands act on the Ultimate's own hardware and answer `21,UNKNOWN COMMAND`.
 - **Others** (network, SoftIEC, HTTP) answer as an absent target does: identify gives `NO TARGET`.
 
 The firmware answers at once, so a command never reads busy, and the DMA and trigger bits (the Ultimate holding the C64 while it works) do nothing.
+
+---
+
+## Drives
+
+The Ultimate has two drives, A and B (`drive/c1541.cc`). Drive A starts on at unit 8 and drive B off at unit 9, each a 1541. Both sit on the C64's serial bus. mmsim's are `IecDrive`s (README-IEC), which answer the serial protocol themselves rather than running a drive ROM:
+
+```
+drives                  both drives: power, unit, type, what is mounted
+drives b power on       the menu's Drive: Enabled
+drives a unit 10        Drive Bus ID (8-11)
+drives a type 1571      Drive Type (1541, 1571, 1581)
+disk mount 9 game.d64   an image (or a host folder) on unit 9
+```
+
+- **Type**: mounting an image sets it as the firmware does (a D71 makes a 1571, a D81 a 1581, a D64 a 1541 unless the drive is a 1571). It is a label: mmsim's drive reads D64, D71 and D81 whatever its type.
+- **Power**: a drive that is off doesn't answer and pulls nothing. With both off, a LOAD gives `?DEVICE NOT PRESENT`. With one on, a LOAD from the other's unit sets ST to `$80` (the drive that is on answers the ATN bytes, so the LISTEN goes through) and the KERNAL then waits for a talker.
+- **Ultimate DOS** (the command interface) mounts on them: `DOS_CMD_MOUNT_DISK` by unit among the drives that are on, or with ID 0 on the drive last mounted on (or A); `DOS_CMD_UMOUNT_DISK`; `DOS_CMD_SWAP_DISK` takes the next image of a set (`GAME1.D64` to `GAME2.D64`; after the last it starts again from `1` or `B`, because the firmware never tries `0` or `A`). A file that isn't D64/D71/D81/G64/G71 answers `89,NOT A DISK IMAGE`, and the status stays `00,OK` if the mount fails, as in the firmware.
+- Not modelled: the drive ROMs and their CPUs (fast loaders and copy protection need the true 1541, `drive1541`, which the c64u doesn't fit yet); G64/G71 images (`91,INCOMPATIBLE IMAGE`); a drive with nothing mounted serves the folder mmsim runs in, as the `c64`'s drive 8 does; the 1571's fast serial (only the C128 uses it).
 
 ---
 
@@ -179,5 +199,5 @@ The firmware answers at once, so a command never reads busy, and the DMA and tri
 
 - Stereo: the front ends play one mono stream, so the mixer's panning isn't heard.
 - The command interface's network, SoftIEC and HTTP targets; disk images in Ultimate DOS.
-- 1541/1571/1581 drives with images mounted from the host.
+- True drives (each with its CPU and ROM), as the Ultimate has: fitting the existing true 1541 (`drive1541`), then a 1571 and a 1581.
 - The cartridge slot's cartridge emulation.

@@ -1,6 +1,7 @@
 #include "test_harness.h"
 #include "plugins/devices/u64_cmdif/main/u64_cmdif.h"
 #include "plugins/devices/reu/main/reu.h"
+#include "plugins/devices/iec_drive/main/iec_drive.h"
 #include "libdevices/main/simple_signal_line.h"
 #include <cstdio>
 #include <cstdlib>
@@ -261,5 +262,61 @@ TEST_CASE(u64_cmdif_dos_reu) {
     EXPECT_EQ(t.status, std::string("02,REQUEST TRUNCATED"));
     t.run(Rig::cmd({0x01, 0x03}));
     EXPECT_TRUE(fs::file_size(root + "/OUT.BIN") == 32);
+    fs::remove_all(root);
+}
+
+// Mount, unmount and swap (c1541.cc) on drives A and B: by ID among the
+// powered drives, ID 0 the last mounted on; the image's type is the drive's
+TEST_CASE(u64_cmdif_dos_drives) {
+    const std::string root = tempDir();
+    ASSERT(!root.empty());
+    auto blank = [&](const std::string& n, size_t size) {
+        std::ofstream f(root + "/" + n, std::ios::binary);
+        std::string z(size, '\0');
+        f.write(z.data(), (std::streamsize)z.size());
+    };
+    blank("GAME1.D64", 174848);
+    blank("GAME2.D64", 174848);
+    blank("DISKA.D64", 174848);
+    blank("DISKB.D64", 174848);
+    blank("BIG.D81", 819200);
+    blank("TAPE.G64", 1000);
+    blank("NOTES.TXT", 10);
+    Rig t;
+    IecDrive a(8), b(9);
+    std::string err;
+    ASSERT(b.setOption("power", "off", err));
+    t.uci.setOption("root", root, t.err);
+    t.uci.setLinkedDevice("driveA", &a);
+    t.uci.setLinkedDevice("driveB", &b);
+    t.run(Rig::cmd({0x01, 0x11}, "/Usb0"));
+    t.run(Rig::cmd({0x01, 0x23, 9}, "GAME1.D64"));       // B is off
+    EXPECT_EQ(t.status, std::string("90,DRIVE NOT PRESENT"));
+    t.run(Rig::cmd({0x01, 0x23, 8}, "GAME1.D64"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    EXPECT_TRUE(a.imageMounted());
+    EXPECT_TRUE(a.getMountedDiskPath(8).find("GAME1.D64") != std::string::npos);
+    t.run(Rig::cmd({0x01, 0x23, 8}, "NONE.D64"));
+    EXPECT_EQ(t.status, std::string("82,FILE NOT FOUND"));
+    t.run(Rig::cmd({0x01, 0x23, 8}, "NOTES.TXT"));
+    EXPECT_EQ(t.status, std::string("89,NOT A DISK IMAGE"));
+    t.run(Rig::cmd({0x01, 0x23, 8}, "TAPE.G64"));
+    EXPECT_EQ(t.status, std::string("91,INCOMPATIBLE IMAGE"));
+    // Swap: the next of the set, then round to 1 again
+    t.run(Rig::cmd({0x01, 0x25, 0}));
+    EXPECT_TRUE(a.getMountedDiskPath(8).find("GAME2.D64") != std::string::npos);
+    t.run(Rig::cmd({0x01, 0x25, 8}));
+    EXPECT_TRUE(a.getMountedDiskPath(8).find("GAME1.D64") != std::string::npos);
+    // The firmware's quirk: from B it never comes back to A
+    ASSERT(b.setOption("power", "on", err));
+    t.run(Rig::cmd({0x01, 0x23, 9}, "diskb.d64"));
+    t.run(Rig::cmd({0x01, 0x25, 0}));                     // ID 0: B, the last mounted on
+    EXPECT_TRUE(b.getMountedDiskPath(9).find("DISKB.D64") != std::string::npos);
+    // A D81 makes the drive a 1581; unmount
+    t.run(Rig::cmd({0x01, 0x23, 9}, "BIG.D81"));
+    EXPECT_EQ(b.driveType(), 1581);
+    t.run(Rig::cmd({0x01, 0x24, 9}));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    EXPECT_TRUE(!b.imageMounted());
     fs::remove_all(root);
 }

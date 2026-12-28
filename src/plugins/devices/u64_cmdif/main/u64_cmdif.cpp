@@ -1,6 +1,7 @@
 #include "u64_cmdif.h"
 #include "ultimate_dos.h"
 #include "plugins/devices/reu/main/reu.h"
+#include "plugins/devices/iec_drive/main/iec_drive.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -57,7 +58,10 @@ U64CommandInterface::U64CommandInterface() {
 U64CommandInterface::~U64CommandInterface() = default;
 
 void U64CommandInterface::setLinkedDevice(const char* as, IOHandler* dev) {
-    if (std::string(as) == "reu") m_reu = dev;
+    const std::string a(as);
+    if (a == "reu") m_reu = dev;
+    else if (a == "driveA") m_host.drives[0] = dynamic_cast<IecDrive*>(dev);
+    else if (a == "driveB") m_host.drives[1] = dynamic_cast<IecDrive*>(dev);
 }
 
 // command_protocol.vhd's reset; the menu's setting stays (the firmware
@@ -242,6 +246,8 @@ std::string U64CommandInterface::summary() const {
         if (d) s += "  DOS " + std::to_string(t) + " path: " + d->path() + "\n";
     }
     s += std::string("  REU: ") + (m_reu ? "fitted" : "none") + "\n";
+    for (int i = 0; i < 2; ++i)
+        if (m_host.drives[i]) s += "  " + m_host.drives[i]->statusLine();
     return s;
 }
 

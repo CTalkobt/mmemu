@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+class IecDrive;
+
 /**
  * A reply from a command target: data for the response queue, whether it
  * is the last part, and text for the status queue.
@@ -30,6 +32,8 @@ struct UciHost {
     std::string home = "/Usb0/";    // DOS_CMD_COPY_HOME_PATH
     int64_t rtcOffset = 0;          // seconds added to the host's clock (DOS_CMD_SET_TIME)
     std::function<std::vector<uint8_t>*()> reuRam;   // the fitted REU's RAM, or null
+    IecDrive* drives[2] = {nullptr, nullptr};        // drives A and B
+    int lastMounted = -1;                            // C1541::last_mounted_drive
     time_t now() const { return time(nullptr) + (time_t)rtcOffset; }
 };
 

@@ -52,6 +52,21 @@ public:
     void reset() override;
     void tick(uint64_t cycles) override;
     void getDeviceInfo(DeviceInfo& out) const override;
+    /**
+     * Options: "unit" 8-11 (the drive's device number jumpers), "power"
+     * on/off (off: it never answers and leaves the lines alone; on again
+     * resets it), "type" 1541/1571/1581 (a label: the DOS reads any of
+     * D64, D71 and D81; mounting one sets the type as the C64 Ultimate's
+     * drives do, a D64 leaving a 1571 as it is).
+     */
+    bool setOption(const std::string& key, const std::string& value, std::string& err) override;
+    /** CLI "drives": no arguments, a line about this drive; "<name> <option> <value>" sets one. */
+    bool deviceCommand(const std::string& verb, const std::vector<std::string>& args, std::string& out) override;
+    int unit() const { return m_dos->unit(); }
+    bool powered() const { return m_powered; }
+    int driveType() const { return m_type; }
+    bool imageMounted() const { return m_imageMounted; }
+    std::string statusLine() const;
 
     bool mountDisk(int unit, const std::string& path) override;
     int defaultDiskUnit() const override;
@@ -135,6 +150,8 @@ private:
     uint8_t m_pra = 0, m_ddr = 0;    // the CIA port, when wired as an IPortDevice
 
     std::string m_name = "Drive8";
+    bool m_powered = true;
+    int m_type = 1541;
     double m_cyclesPerUs = 1.0;
     uint64_t m_now = 0, m_t0 = 0;
     St m_st = St::Idle;

@@ -7,6 +7,12 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### C64 Ultimate: drives A and B (#425)
+
+- The `c64u` machine has the Ultimate's two drives: A (on, unit 8) and B (off, unit 9), both on the serial bus. `IecDrive` gains the options `unit` (8-11), `power` and `type` (1541/1571/1581, set by the mounted image as the firmware does); the CLI's `drives` command lists and sets them.
+- Ultimate DOS's mount, unmount and swap disk commands act on them, as `c1541.cc` does.
+- Machine JSON: `iecWiring` takes `"devices"`, several drives on one bus (a wired AND).
+
 ### C64 Ultimate: its command interface (#425)
 
 - The `c64u` machine's Ultimate Command Interface (`u64_cmdif` device) at `$DF1B`-`$DF1F`, from the firmware's `command_protocol.vhd` and `command_intf.cc`: the registers, queues, states, error and IRQ. Off by default, as in the firmware; CLI `uci on`.
