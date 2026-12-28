@@ -101,8 +101,7 @@ uint8_t VIC2::peekVideo(uint32_t addr) const {
 
 uint8_t VIC2::ultimaxPeek(uint32_t addr) const {
     if ((addr & 0x3000) == 0x3000) {                       // ROMH $1000-$1FFF
-        uint32_t off = addr & 0x1FFF;
-        return m_ultimaxRomh && off < m_ultimaxRomhSize ? m_ultimaxRomh[off] : 0xFF;
+        return m_ultimaxCart ? m_ultimaxCart->vicRead((uint16_t)(addr & 0x1FFF)) : 0xFF;
     }
     return m_dmaBus->peek8(addr);
 }

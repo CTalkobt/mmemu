@@ -1,10 +1,18 @@
 #pragma once
 
 #include "libcore/main/image_loader.h"
+#include "c64_cart.h"
+#include <memory>
 #include <string>
 #include <vector>
 #include <cstdint>
 
+/**
+ * A C64 .crt. On a machine with an expansion port (the C64's PLA) it plugs
+ * in a c64cart::Cartridge, whatever of the Ultimate's cartridge types it is;
+ * elsewhere a plain ROM one (type 0) is laid over the bus at its load
+ * addresses.
+ */
 class CbmCartridgeHandler : public ICartridgeHandler {
 public:
     CbmCartridgeHandler(const std::string& path);
@@ -15,28 +23,21 @@ public:
     CartridgeMetadata metadata() const override;
     /** The file parsed as a C64 .crt ("C64 CARTRIDGE" header). */
     bool valid() const { return m_valid; }
+    /** The plugged-in cartridge, or nullptr (not attached, or as overlays). */
+    c64cart::Cartridge* cartridge() const { return m_onPort ? m_cart.get() : nullptr; }
+    /** Why attach() failed, if it did. */
+    const std::string& error() const { return m_error; }
 
 private:
     std::string m_path;
     std::string m_displayName;
+    std::string m_error;
     bool m_valid = false;
-    uint16_t m_cartType = 0;
-    uint8_t m_exrom = 0;
-    uint8_t m_game = 0;
-
-    struct Bank {
-        uint16_t bankNum;
-        uint32_t loadAddr;
-        std::vector<uint8_t> data;
-    };
-    std::vector<Bank> m_banks;
+    c64cart::Header m_header;
+    std::vector<c64cart::Chip> m_chips;
 
     bool loadCrt();
-    bool layOut();
 
-    // On the expansion port (a machine with a PLA): ROML/ROMH and the lines
-    std::vector<uint8_t> m_roml, m_romh;
-    bool m_exromLow = false, m_gameLow = false;
+    std::unique_ptr<c64cart::Cartridge> m_cart;
     bool m_onPort = false;
-    MachineDescriptor* m_machine = nullptr;
 };

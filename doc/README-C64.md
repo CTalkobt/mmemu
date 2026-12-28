@@ -52,15 +52,30 @@ Power-on state: DDR=\$00 (all inputs), DATA=\$3F → effective port \$3F → LOR
 The cartridge's EXROM and GAME lines also take part; see [README-C64PLA.md](README-C64PLA.md) for the full map.
 
 ### 2.3.1 Cartridges
-`cart <file.crt>` (CLI), File > Attach Cartridge (GUI) or MCP `attach_cartridge` plugs a `.crt` with the `C64 CARTRIDGE` header into the expansion port and resets; `eject` takes it out. Only the generic hardware type (0, plain ROM) is supported. As in VICE (`c64-generic.c`), the CHIP packets decide the mode:
+`cart <file.crt>` (CLI), File > Attach Cartridge (GUI) or MCP `attach_cartridge` plugs a `.crt` with the `C64 CARTRIDGE` header into the expansion port and resets; `eject` takes it out. Attaching another cartridge ejects the first.
 
-| CHIP packets | Mode | Lines |
-|--------------|------|-------|
-| one at $8000, up to 8 KB | 8 KB game: ROML at $8000 | EXROM low |
-| one at $8000, up to 16 KB | 16 KB game: ROML at $8000, ROMH at $A000 | EXROM and GAME low |
-| one ending at $FFFF, optionally after one at $8000 | Ultimax: ROMH at $E000 (and ROML) | GAME low |
+The cartridges follow the 1541 Ultimate / Ultimate 64 firmware (#425): its cartridge logic (`fpga/cart_slot/vhdl_source/all_carts_v5.vhd`, the Epyx timer in `slot_slave.vhd`) and its CRT loader (`software/io/c64/c64_crt.cc`). The loader puts each CHIP packet at bank × 16 KB (+ 8 KB for $A000/$E000) and mirrors a short ROM up to 8 KB. Past the highest bank the image repeats, up to a power of two of 16 KB banks.
 
-The KERNAL starts an 8 or 16 KB game through the `CBM80` signature at $8004; an Ultimax cartridge starts from its own reset vector.
+| Type | Cartridge | Banking |
+|------|-----------|---------|
+| 0 | Normal | The header's lines: EXROM low = 8 KB, both low = 16 KB, GAME low = Ultimax. A `$DFFF` write of `$40-$7F` switches it off until reset (the Ultimate's addition) |
+| 4 | Simons' BASIC | 8 KB; a write to IO1 adds ROMH (16 KB), a read of IO1 takes it away |
+| 5 | Ocean type 1 | `$DE00` bits 0-5: an 8 KB bank at $8000. With chips at $A000, `$DE00` picks a 16 KB bank (16 KB mode) |
+| 8 | Super Games | `$DFxx` bits 0-1: a 16 KB bank, bit 2 off, bit 3 locks the register |
+| 10 | Epyx Fastload | 8 KB for 512 cycles after the last IO1 or ROML access; IO2 shows the ROM's last page |
+| 11 | Westermann | 16 KB; a read of IO2 takes ROMH away |
+| 15 | C64 Game System | An access to `$DE00+n` picks 8 KB bank n |
+| 18 | Zaxxon | 16 KB; a read of $8000-$8FFF picks ROMH bank 0, of $9000-$9FFF bank 1 |
+| 19 | Magic Desk, Domark, HES Australia | Ocean's 8 KB banks; bit 7 takes the cartridge away |
+| 21 | COMAL 80 | `$DE00`: a 16 KB bank; bit 6 off (not on the grey one, subtype 1) |
+| 32 | EasyFlash | `$DE00` bank (16 KB), `$DE02` mode (Ultimax at reset), 256 bytes of RAM at `$DF00` |
+| 53 | Pagefox | `$DE80-$DEFF`: bank, mode; mode 2 maps 2 × 16 KB of RAM at $8000-$BFFF |
+| 64, 65, 66, 71 | Blackbox V8, V3, V4, V9 | As the firmware |
+| 86, 88 | Protovision Megabyter, TwoMegabyter | `$DE00` bank, `$DE02` mode |
+
+A cartridge sees every CPU write to $8000-$BFFF, whatever the PLA maps there; the C64's RAM takes it too. Pagefox's RAM relies on this. The KERNAL starts an 8 or 16 KB game through the `CBM80` signature at $8004; an Ultimax cartridge starts from its own reset vector. Other types (the freezers, GMod2, Magic Desk Plus, Business Basic, EXOS) are refused.
+
+Limitations: EasyFlash's flash is read-only unless a program uses the Ultimate's `$DE09` write enable, so its original EAPI can't save. Zaxxon switches banks only on reads the PLA gives the cartridge. A cartridge's IO1/IO2 come before an REU's or the command interface's at the same address.
 
 ### 2.4 VIC-II Bank Selection
 CIA2 Port A bits 1–0 (inverted) select which 16 KB window the VIC-II DMA engine sees:
@@ -200,7 +215,7 @@ It is the `reu` device plugin (`src/plugins/devices/reu/`), after VICE's `src/c6
 - **IRQ:** the REU's IRQ goes to the expansion port's /IRQ, which is the `expansion_irq` line of the machine's shared IRQ.
 
 Not modelled:
-- The REU's pass-through doesn't arbitrate with a cartridge that also uses I/O2.
+- The REU's pass-through doesn't arbitrate with a cartridge that also uses I/O2: the cartridge answers first.
 
 ### 2.11 GeoRAM / NeoRAM
 The `port` slot also takes a GeoRAM (Berkeley Softworks' RAM expansion for GEOS), after VICE's `src/c64/cart/georam.c`:

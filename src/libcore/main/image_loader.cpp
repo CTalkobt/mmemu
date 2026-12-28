@@ -105,6 +105,11 @@ ICartridgeHandler* ImageLoaderRegistry::attachCartridge(const std::string& path,
         auto handler = factory(path);
         if (!handler) continue;
         if (supported) *supported = true;
+        // One cartridge at a time: out with the old one first
+        if (auto* old = getActiveCartridge(bus)) {
+            old->eject(bus);
+            setActiveCartridge(bus, nullptr);
+        }
         if (handler->attach(bus, machine)) {
             ICartridgeHandler* h = handler.get();
             setActiveCartridge(bus, std::move(handler));

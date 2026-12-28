@@ -369,6 +369,7 @@ PLUGIN_IEEE488_SRCS = src/plugins/devices/ieee488/main/ieee488_bus.cpp \
 PLUGIN_CBMLOADER_SRCS = src/plugins/cbm-loader/main/prg_loader.cpp \
 	src/plugins/cbm-loader/main/crt_parser.cpp \
 	src/plugins/cbm-loader/main/cbm_cart_handler.cpp \
+	src/plugins/cbm-loader/main/c64_cart.cpp \
 	src/plugins/cbm-loader/main/cbm_sector_disk.cpp \
 	src/plugins/cbm-loader/main/d64_parser.cpp \
 	src/plugins/cbm-loader/main/g64_parser.cpp \
@@ -681,6 +682,7 @@ TEST_SRCS = tests/src/test_main.cpp \
 	src/plugins/machines/c64/test/test_c64_integration.cpp \
 	src/plugins/machines/pet/test/test_pet_integration.cpp \
 	src/plugins/cbm-loader/test/test_cbm_loader.cpp \
+	src/plugins/cbm-loader/test/test_c64_cart.cpp \
 	src/plugins/cbm-loader/test/test_disk_formats.cpp \
 	src/plugins/devices/pet_video/test/test_pet_video.cpp \
 	src/plugins/devices/pia6520/test/test_pia6520.cpp \
@@ -956,6 +958,7 @@ ALL_PLUGIN_OBJS = src/plugins/6502/main/cpu6502.o \
 	src/plugins/cbm-loader/main/prg_loader.o \
 	src/plugins/cbm-loader/main/crt_parser.o \
 	src/plugins/cbm-loader/main/cbm_cart_handler.o \
+	src/plugins/cbm-loader/main/c64_cart.o \
 	src/plugins/cbm-loader/main/cbm_sector_disk.o \
 	src/plugins/cbm-loader/main/d64_parser.o \
 	src/plugins/cbm-loader/main/g64_parser.o \

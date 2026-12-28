@@ -33,7 +33,7 @@ Writes under a ROM go to the RAM behind it. Writes to $D000-$DFFF reach the I/O 
 
 ### 2.1.1 Cartridges
 
-`setCartridgePort(roml, romlSize, romh, romhSize, exrom, game)` (an `IOHandler` hook) plugs a cartridge in; all null/false takes it out. The `.crt` handler in `mmemu-plugin-cbm-loader.so` calls it on every device, so the VIC-II gets it too: in Ultimax mode the VIC-II sees ROMH's upper 4 KB at $3000-$3FFF of each bank and no character ROM.
+`setCartridge(IC64Cartridge*)` (an `IOHandler` hook; `src/libdevices/main/c64_cartridge.h`) plugs a cartridge in; `nullptr` takes it out. The `.crt` handler in `mmemu-plugin-cbm-loader.so` (`c64cart::Cartridge`) calls it on every device, so the VIC-II gets it too: in Ultimax mode the VIC-II sees ROMH's upper 4 KB at $3000-$3FFF of each bank and no character ROM. The PLA reads ROML and ROMH through the cartridge (`romlRead`/`romhRead`, with a peek flag for debuggers), so a bank switch or an access-driven change (Zaxxon, Epyx) takes effect at once. It passes every write to $8000-$BFFF to the cartridge (`romWrite`), and in Ultimax mode writes to $E000-$FFFF as well. The cartridge calls `setCartridge` again whenever its EXROM/GAME lines change.
 
 ### 2.2 Signal Sources
 
