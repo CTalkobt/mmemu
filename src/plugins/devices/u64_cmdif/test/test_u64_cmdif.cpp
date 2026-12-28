@@ -2,9 +2,12 @@
 #include "plugins/devices/u64_cmdif/main/u64_cmdif.h"
 #include "plugins/devices/reu/main/reu.h"
 #include "plugins/devices/iec_drive/main/iec_drive.h"
+#include "plugins/devices/u64_cmdif/main/cbm_image_dir.h"
+#include "plugins/cbm-loader/main/d64_parser.h"
 #include "libdevices/main/simple_signal_line.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -352,4 +355,165 @@ TEST_CASE(u64_cmdif_dos_true_drive) {
     EXPECT_TRUE(a.imageMounted());
     EXPECT_TRUE(a.getMountedDiskPath(8).find("COPY.G64") != std::string::npos);
     fs::remove_all(root);
+}
+
+namespace {
+// An empty, formatted D64: "TESTDISK", ID "AB", every sector free but the
+// BAM and the first directory block
+void blankD64(const std::string& path) {
+    std::vector<uint8_t> d(174848, 0);
+    auto spt = [](int t) { return t <= 17 ? 21 : t <= 24 ? 19 : t <= 30 ? 18 : 17; };
+    auto at = [&](int t, int s) { size_t o = 0; for (int k = 1; k < t; ++k) o += (size_t)spt(k) * 256; return o + (size_t)s * 256; };
+    uint8_t* bam = &d[at(18, 0)];
+    bam[0] = 18; bam[1] = 1; bam[2] = 'A';
+    for (int t = 1; t <= 35; ++t) {
+        uint8_t* e = &bam[4 * t];
+        uint32_t bits = (1u << spt(t)) - 1;
+        if (t == 18) bits &= ~3u;
+        e[0] = 0;
+        for (int s = 0; s < spt(t); ++s) e[0] += (bits >> s) & 1;
+        e[1] = (uint8_t)bits; e[2] = (uint8_t)(bits >> 8); e[3] = (uint8_t)(bits >> 16);
+    }
+    for (int i = 0x90; i < 0xAB; ++i) bam[i] = 0xA0;
+    memcpy(&bam[0x90], "TESTDISK", 8);
+    bam[0xA2] = 'A'; bam[0xA3] = 'B'; bam[0xA5] = '2'; bam[0xA6] = 'A';
+    d[at(18, 1) + 1] = 0xFF;
+    std::ofstream o(path, std::ios::binary);
+    o.write((const char*)d.data(), (std::streamsize)d.size());
+}
+}  // namespace
+
+// The firmware's name mapping (pattern.cc, cbmname.h)
+TEST_CASE(u64_cmdif_cbm_names) {
+    EXPECT_EQ(cbmdir::petsciiToFat("HELLO"), std::string("HELLO"));
+    EXPECT_EQ(cbmdir::petsciiToFat("A/B*C"), std::string("A{2F}B{2A}C"));
+    EXPECT_EQ(cbmdir::petsciiToFat(".X"), std::string("{2E}X"));
+    EXPECT_EQ(cbmdir::petsciiToFat("CON"), std::string("{}CON"));
+    EXPECT_EQ(cbmdir::petsciiToFat("GAME.PRG"), std::string("GAME.PRG{}"));
+    EXPECT_EQ(cbmdir::petsciiToFat(std::string("\xC1\xC2")), std::string("{C1C2}"));
+    EXPECT_EQ(cbmdir::fatToPetscii("hello.prg", true), std::string("HELLO"));
+    EXPECT_EQ(cbmdir::fatToPetscii("a{2F}b.seq", true), std::string("A/B"));
+    EXPECT_EQ(cbmdir::fatToPetscii("{C1C2}", false), std::string("\xC1\xC2"));
+    bool cut;
+    EXPECT_EQ(cbmdir::typeFromName("x.seq", cut), 1);
+    EXPECT_TRUE(cut);
+    EXPECT_EQ(cbmdir::typeFromName("x.txt", cut), 2);
+    EXPECT_TRUE(!cut);
+    EXPECT_TRUE(cbmdir::patternMatch("hel*", "HELLO.prg"));
+    EXPECT_TRUE(cbmdir::patternMatch("h?llo.prg", "HELLO.prg"));
+    EXPECT_TRUE(!cbmdir::patternMatch("hello", "HELLO.prg"));
+}
+
+// Disk images as directories (filesystem_d64.cc): into one, its listing
+// (the volume first), files written, read, stat'd, renamed, copied and
+// deleted, the image itself changed as CBM DOS would
+TEST_CASE(u64_cmdif_dos_disk_images) {
+    const std::string root = tempDir();
+    ASSERT(!root.empty());
+    blankD64(root + "/WORK.D64");
+    {
+        std::ofstream f(root + "/NOTE.SEQ", std::ios::binary);
+        f << "HI THERE";
+    }
+    Rig t;
+    t.uci.setOption("root", root, t.err);
+    t.run(Rig::cmd({0x01, 0x11}, "/Usb0/work.d64"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    t.run(Rig::cmd({0x01, 0x12}));
+    EXPECT_EQ(t.all, std::string("/Usb0/work.d64/"));
+    t.run(Rig::cmd({0x01, 0x13}));
+    t.run(Rig::cmd({0x01, 0x14}));
+    // The volume: AM_VOL and 24 bytes from the disk's name (padding, ID, DOS type)
+    std::string vol = "\x08" "TESTDISK";
+    vol += std::string(8, '\xA0') + "\xA0\xA0" "AB" "\xA0" "2A" "\xA0";        // $90-$A7
+    EXPECT_EQ(t.all, vol);
+    // A new PRG: its bytes go into the image on close
+    t.run(Rig::cmd({0x01, 0x02, 0x06}, "hello.prg"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    std::string payload = std::string("\x01\x08", 2);
+    for (int i = 0; i < 600; ++i) payload += (char)(i * 7);
+    t.run(Rig::cmd({0x01, 0x05, 0, 0}, payload));
+    t.run(Rig::cmd({0x01, 0x03}));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    {
+        D64Parser d;
+        ASSERT(d.open(root + "/WORK.D64"));
+        std::vector<uint8_t> got;
+        ASSERT(d.readFile("HELLO", got));
+        EXPECT_TRUE(std::string(got.begin(), got.end()) == payload);
+    }
+    // Listed with no extension, its size in blocks of 254
+    t.run(Rig::cmd({0x01, 0x13}));
+    t.run(Rig::cmd({0x01, 0x14}));
+    EXPECT_TRUE(t.all.size() > vol.size());
+    EXPECT_EQ(t.all.substr(vol.size()), std::string("\x00HELLO", 6));
+    t.run(Rig::cmd({0x01, 0x08}, "HELLO.PRG"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    EXPECT_EQ((uint8_t)t.all[0] | (uint8_t)t.all[1] << 8, 3 * 254);
+    EXPECT_EQ(t.all.substr(8, 3), std::string("PRG"));
+    EXPECT_EQ(t.all.substr(12), std::string("HELLO"));
+    t.run(Rig::cmd({0x01, 0x08}, "HELLO"));                  // the extension is part of the name
+    EXPECT_EQ(t.status, std::string("82,FILE NOT FOUND"));
+    // Read back, by a pattern, with a seek
+    t.run(Rig::cmd({0x01, 0x02, 0x01}, "hel*"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    t.run(Rig::cmd({0x01, 0x04, 0x00, 0x04}));
+    EXPECT_EQ(t.all, payload);
+    t.run(Rig::cmd({0x01, 0x06, 0x02, 0, 0, 0}));
+    t.run(Rig::cmd({0x01, 0x04, 0x03, 0x00}));
+    EXPECT_EQ(t.all, payload.substr(2, 3));
+    t.run(Rig::cmd({0x01, 0x07}));                          // file info: the entry
+    EXPECT_EQ(t.all.substr(12), std::string("HELLO"));
+    t.run(Rig::cmd({0x01, 0x03}));
+    t.run(Rig::cmd({0x01, 0x02, 0x06}, "HELLO.PRG"));        // create new: it exists
+    EXPECT_EQ(t.status, std::string("FILE EXISTS"));
+    t.run(Rig::cmd({0x01, 0x02, 0x06}, "DATA.REL"));         // REL files aren't created here
+    EXPECT_EQ(t.status, std::string("ACCESS DENIED"));
+    t.run(Rig::cmd({0x01, 0x16}, "SUB"));
+    EXPECT_EQ(t.status, std::string("ACCESS DENIED"));
+    // Copy out to the volume and in from it; rename and delete in the image
+    t.run(Rig::cmd({0x01, 0x0B}, std::string("HELLO.PRG") + '\0' + "/Usb0"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    EXPECT_TRUE(fs::file_size(root + "/HELLO.prg") == payload.size());   // generate_fat_name
+    t.run(Rig::cmd({0x01, 0x0B}, std::string("/Usb0/NOTE.SEQ") + '\0' + "/Usb0/WORK.D64"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    t.run(Rig::cmd({0x01, 0x02, 0x01}, "note.seq"));
+    t.run(Rig::cmd({0x01, 0x04, 0x20, 0x00}));
+    EXPECT_EQ(t.all, std::string("HI THERE"));
+    t.run(Rig::cmd({0x01, 0x03}));
+    t.run(Rig::cmd({0x01, 0x0A}, std::string("NOTE.SEQ") + '\0' + "MEMO.SEQ"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    t.run(Rig::cmd({0x01, 0x08}, "MEMO.SEQ"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    t.run(Rig::cmd({0x01, 0x09}, "HELLO.PRG"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    t.run(Rig::cmd({0x01, 0x13}));
+    t.run(Rig::cmd({0x01, 0x14}));
+    EXPECT_EQ(t.all.substr(vol.size()), std::string("\x00MEMO", 5));
+    // Out of the image again; a read-only image refuses writes
+    t.run(Rig::cmd({0x01, 0x11}, ".."));
+    t.run(Rig::cmd({0x01, 0x12}));
+    EXPECT_EQ(t.all, std::string("/Usb0/"));
+    fs::permissions(root + "/WORK.D64", fs::perms::owner_read, fs::perm_options::replace);
+    if (access((root + "/WORK.D64").c_str(), W_OK) != 0) {     // (root ignores it)
+        t.run(Rig::cmd({0x01, 0x02, 0x06}, "WORK.D64/NEW.PRG"));
+        EXPECT_EQ(t.status, std::string("WRITE PROTECTED"));
+    }
+    fs::permissions(root + "/WORK.D64", fs::perms::owner_all, fs::perm_options::replace);
+    fs::remove_all(root);
+}
+
+// A real disk (tests/resources/1541-demo.d64): the volume, then every file
+// reading as many bytes as its blocks hold; "COPY/ALL" as COPY{2F}ALL.prg
+TEST_CASE(u64_cmdif_dos_real_image) {
+    auto disk = cbmdir::open("tests/resources/1541-demo.d64");
+    ASSERT(disk != nullptr);
+    const auto l = cbmdir::list(*disk);
+    ASSERT(l.size() == 16);
+    EXPECT_EQ(l[0].attrib, 0x08);
+    EXPECT_EQ(cbmdir::fatName(l[6]), std::string("COPY{2F}ALL.prg"));
+    for (size_t i = 1; i < l.size(); ++i) {
+        const size_t n = cbmdir::read(*disk, l[i]).size(), blocks = l[i].size / 254;
+        EXPECT_TRUE(n > (blocks - 1) * 254 && n <= blocks * 254);
+    }
 }

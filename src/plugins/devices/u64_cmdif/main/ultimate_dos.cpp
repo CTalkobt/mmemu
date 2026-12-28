@@ -1,5 +1,6 @@
 #include "ultimate_dos.h"
 #include "plugins/devices/iec_drive/main/iec_drive.h"
+#include "plugins/cbm-loader/main/cbm_sector_disk.h"
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -23,7 +24,7 @@ enum : uint8_t {
 // fs_errors_flags.h
 enum : uint8_t { FA_READ = 0x01, FA_WRITE = 0x02, FA_CREATE_NEW = 0x04, FA_CREATE_ALWAYS = 0x08, FA_OPEN_ALWAYS = 0x10 };
 // FAT attributes
-enum : uint8_t { AM_RDO = 0x01, AM_HID = 0x02, AM_DIR = 0x10, AM_ARC = 0x20 };
+enum : uint8_t { AM_RDO = 0x01, AM_HID = 0x02, AM_VOL = 0x08, AM_DIR = 0x10, AM_ARC = 0x20 };
 
 const char* const WDNAMES[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
 
@@ -128,20 +129,32 @@ std::string UltimateDos::path() const {
     return p;
 }
 
-// The host directory of a path in the volume; false for the root (which
-// isn't one) and for anything missing
-bool UltimateDos::hostDir(const std::vector<std::string>& elems, fs::path& out) const {
-    if (elems.empty() || m_host.root.empty() || lower(elems[0]) != lower(m_host.volume)) return false;
+// A path in the volume as a directory: a host directory, or a disk image
+// (D64/D71/D81, the last element: the file manager enters it as one);
+// NO_DIR for the root (which isn't one) and for anything missing
+UltimateDos::DirKind UltimateDos::resolveDir(const std::vector<std::string>& elems, fs::path& out) const {
+    if (elems.empty() || m_host.root.empty() || lower(elems[0]) != lower(m_host.volume)) return NO_DIR;
     std::error_code ec;
     fs::path p = m_host.root;
-    if (!fs::is_directory(p, ec)) return false;
+    if (!fs::is_directory(p, ec)) return NO_DIR;
     for (size_t i = 1; i < elems.size(); ++i) {
         fs::path next;
-        if (!findIn(p, elems[i], next) || !fs::is_directory(next, ec)) return false;
+        if (!findIn(p, elems[i], next)) return NO_DIR;
+        if (!fs::is_directory(next, ec)) {
+            if (i + 1 == elems.size() && cbmdir::isImage(next.string()) && cbmdir::open(next.string())) {
+                out = next;
+                return IMAGE_DIR;
+            }
+            return NO_DIR;
+        }
         p = next;
     }
     out = p;
-    return true;
+    return HOST_DIR;
+}
+
+bool UltimateDos::hostDir(const std::vector<std::string>& elems, fs::path& out) const {
+    return resolveDir(elems, out) == HOST_DIR;
 }
 
 UltimateDos::Lookup UltimateDos::lookup(const std::string& name) const {
@@ -156,7 +169,25 @@ UltimateDos::Lookup UltimateDos::lookup(const std::string& name) const {
     }
     std::vector<std::string> parent(l.elems.begin(), l.elems.end() - 1);
     fs::path dir;
-    if (!hostDir(parent, dir)) { l.res = FR_NO_PATH; return l; }
+    const DirKind kind = resolveDir(parent, dir);
+    if (kind == NO_DIR) { l.res = FR_NO_PATH; return l; }
+    if (kind == IMAGE_DIR) {
+        // FileSystemCBM::find_file: the name as a pattern on the FAT forms
+        l.inImage = true;
+        l.image = dir;
+        l.res = FR_NO_FILE;
+        auto disk = cbmdir::open(dir.string());
+        if (!disk) { l.res = FR_NO_PATH; return l; }
+        for (const auto& e : cbmdir::list(*disk)) {
+            if (e.attrib & AM_VOL) continue;
+            if (cbmdir::patternMatch(l.elems.back(), cbmdir::fatName(e))) {
+                l.entry = e;
+                l.res = FR_OK;
+                break;
+            }
+        }
+        return l;
+    }
     fs::path found;
     if (findIn(dir, l.elems.back(), found)) {
         l.host = found;
@@ -176,7 +207,17 @@ bool UltimateDos::listDir(const std::vector<std::string>& elems, std::vector<Ent
         return true;
     }
     fs::path dir;
-    if (!hostDir(elems, dir)) return false;
+    const DirKind kind = resolveDir(elems, dir);
+    if (kind == NO_DIR) return false;
+    if (kind == IMAGE_DIR) {
+        // DirInCBM's order, the volume first; get_directory hides names
+        // starting with '.'
+        auto disk = cbmdir::open(dir.string());
+        if (!disk) return false;
+        for (const auto& e : cbmdir::list(*disk))
+            if (e.name.empty() || e.name[0] != '.') out.push_back({e.attrib, e.name});
+        return true;
+    }
     std::error_code ec;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string n = it->path().filename().string();
@@ -218,9 +259,160 @@ bool UltimateDos::fileInfo(const fs::path& p, const std::string& name, std::vect
     return true;
 }
 
-void UltimateDos::closeFile() {
+// t_dos_info for a file in an image (its directory entry)
+void UltimateDos::imageInfo(const cbmdir::Entry& e, std::vector<uint8_t>& out) const {
+    out.clear();
+    for (int i = 0; i < 4; ++i) out.push_back((uint8_t)(e.size >> (8 * i)));
+    out.push_back((uint8_t)e.date); out.push_back((uint8_t)(e.date >> 8));
+    out.push_back((uint8_t)e.time); out.push_back((uint8_t)(e.time >> 8));
+    for (int i = 0; i < 3; ++i) out.push_back(i < (int)e.ext.size() ? (uint8_t)e.ext[(size_t)i] : ' ');
+    out.push_back(e.attrib);
+    for (size_t i = 0; i < e.name.size() && i < 63; ++i) out.push_back((uint8_t)e.name[i]);
+}
+
+namespace {
+UltimateDos::FResult fromCbmDos(int code) {
+    switch (code) {
+        case 0:  return UltimateDos::FR_OK;
+        case 26: return UltimateDos::FR_WRITE_PROTECTED;
+        case 33: return UltimateDos::FR_INVALID_NAME;
+        case 62: return UltimateDos::FR_NO_FILE;
+        case 63: return UltimateDos::FR_EXIST;
+        case 72: return UltimateDos::FR_DISK_FULL;
+        default: return UltimateDos::FR_DISK_ERR;
+    }
+}
+
+bool readAll(FILE* f, std::vector<uint8_t>& out) {
+    out.clear();
+    if (fseek(f, 0, SEEK_SET) != 0) return false;
+    uint8_t buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) out.insert(out.end(), buf, buf + n);
+    return !ferror(f);
+}
+}  // namespace
+
+// FileSystemCBM::file_open: the file's bytes go into a temporary file
+UltimateDos::FResult UltimateDos::openInImage(const Lookup& l, uint8_t flags) {
+    const bool writes = flags & (FA_WRITE | FA_CREATE_NEW | FA_CREATE_ALWAYS | FA_OPEN_ALWAYS);
+    auto disk = cbmdir::open(l.image.string());
+    if (!disk) return FR_DISK_ERR;
+    if (writes && !disk->writable()) return FR_WRITE_PROTECTED;
+    bool create = false, clear = false;
+    if (l.res == FR_NO_FILE) {
+        create = (flags & (FA_CREATE_NEW | FA_CREATE_ALWAYS | FA_OPEN_ALWAYS)) != 0;
+        if (!create) return FR_NO_FILE;
+    } else if (l.res == FR_OK) {
+        if (flags & FA_CREATE_NEW) return FR_EXIST;
+        clear = (flags & FA_CREATE_ALWAYS) != 0;
+    } else {
+        return l.res;
+    }
+    cbmdir::Entry e = l.entry;
+    std::string pet;
+    uint8_t type;
+    std::vector<uint8_t> bytes;
+    if (create) {
+        // CbmFileName::init: the extension gives the type
+        bool cut;
+        type = cbmdir::typeFromName(l.elems.back(), cut);
+        pet = cbmdir::fatToPetscii(l.elems.back(), cut);
+        if (type == 4 || type == 7) return FR_DENIED;     // REL, CVT: not here
+        if (pet.empty()) return FR_INVALID_NAME;
+        e = cbmdir::Entry{};
+        e.name = pet;
+        e.type = (uint8_t)(0x80 | type);
+        e.ext = type == 1 ? "SEQ" : type == 3 ? "USR" : "PRG";
+    } else {
+        if (e.attrib & AM_DIR) return FR_DENIED;
+        pet = e.name;
+        type = e.type & 0x07;
+        // What goes back is a plain block chain: SEQ, PRG, USR
+        if (writes && (type < 1 || type > 3 || e.ext == "CVT")) return FR_DENIED;
+        if (clear) e.size = 0;
+        else bytes = cbmdir::read(*disk, e);
+    }
+    FILE* f = tmpfile();
+    if (!f) return FR_INT_ERR;
+    if (!bytes.empty() && fwrite(bytes.data(), 1, bytes.size(), f) != bytes.size()) {
+        fclose(f);
+        return FR_INT_ERR;
+    }
+    rewind(f);
+    m_file = f;
+    m_fileHost = l.image;
+    m_fileName = cbmdir::fatName(e);
+    m_inImage = true;
+    m_imageDirty = create || clear;
+    m_imageEntry = e;
+    m_imagePet = pet;
+    m_imageType = type;
+    m_canRead = (flags & FA_READ) != 0;
+    m_canWrite = (flags & FA_WRITE) != 0;
+    return FR_OK;
+}
+
+// A written or new file in an image goes back to it (replacing the old one)
+UltimateDos::FResult UltimateDos::closeFile() {
+    FResult res = FR_OK;
+    if (m_file && m_inImage && m_imageDirty) {
+        std::vector<uint8_t> data;
+        auto disk = cbmdir::open(m_fileHost.string());
+        if (!readAll(m_file, data)) res = FR_DISK_ERR;
+        else if (!disk) res = FR_DISK_ERR;
+        else res = fromCbmDos(disk->writeFile(m_imagePet, m_imageType, data, true));
+    }
     if (m_file) fclose(m_file);
     m_file = nullptr;
+    m_inImage = m_imageDirty = false;
+    return res;
+}
+
+// FileManager::fcopy: into the destination directory under the source's
+// name, from or to a disk image
+UltimateDos::FResult UltimateDos::copyFile(const Lookup& a, const Lookup& d) {
+    std::vector<uint8_t> bytes;
+    std::string name;
+    std::error_code ec;
+    if (a.inImage) {
+        auto src = cbmdir::open(a.image.string());
+        if (!src) return FR_DISK_ERR;
+        if (a.entry.attrib & AM_DIR) return FR_DENIED;
+        bytes = cbmdir::read(*src, a.entry);
+        name = cbmdir::fatName(a.entry);
+    } else {
+        if (fs::is_directory(a.host, ec)) return FR_DENIED;
+        FILE* f = fopen(a.host.c_str(), "rb");
+        if (!f) return fromErrno(errno);
+        const bool ok = readAll(f, bytes);
+        fclose(f);
+        if (!ok) return FR_DISK_ERR;
+        name = a.host.filename().string();
+    }
+    fs::path dir;
+    const DirKind kind = resolveDir(d.elems, dir);
+    if (kind == NO_DIR) return FR_NO_PATH;
+    if (kind == HOST_DIR) {
+        fs::path dest;
+        if (findIn(dir, name, dest)) return FR_EXIST;
+        FILE* f = fopen((dir / name).c_str(), "wb");
+        if (!f) return fromErrno(errno);
+        const bool ok = bytes.empty() || fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+        fclose(f);
+        return ok ? FR_OK : FR_DISK_ERR;
+    }
+    auto disk = cbmdir::open(dir.string());
+    if (!disk) return FR_DISK_ERR;
+    if (!disk->writable()) return FR_WRITE_PROTECTED;
+    for (const auto& e : cbmdir::list(*disk))
+        if (!(e.attrib & AM_VOL) && cbmdir::patternMatch(name, cbmdir::fatName(e))) return FR_EXIST;
+    bool cut;
+    const uint8_t type = cbmdir::typeFromName(name, cut);
+    if (type == 4 || type == 7) return FR_DENIED;
+    const std::string pet = cbmdir::fatToPetscii(name, cut);
+    if (pet.empty()) return FR_INVALID_NAME;
+    return fromCbmDos(disk->writeFile(pet, type, bytes, false));
 }
 
 void UltimateDos::c64Reset() {
@@ -258,6 +450,7 @@ void UltimateDos::command(const std::vector<uint8_t>& cmd, UciReply& r) {
             const uint8_t flags = at(cmd, 2);
             const std::string name = str(cmd, 3);
             Lookup l = lookup(name);
+            if (l.inImage) { fsStatus(openInImage(l, flags)); break; }
             FResult res = l.res;
             std::error_code ec;
             // FileManager::fopen_impl
@@ -283,8 +476,7 @@ void UltimateDos::command(const std::vector<uint8_t>& cmd, UciReply& r) {
 
         case DOS_CMD_CLOSE_FILE:
             if (m_file) {
-                closeFile();
-                r.status = "00,OK";
+                fsStatus(closeFile());
             } else {
                 r.status = "84,NO FILE TO CLOSE";
             }
@@ -303,13 +495,23 @@ void UltimateDos::command(const std::vector<uint8_t>& cmd, UciReply& r) {
         case DOS_CMD_FILE_INFO:
             if (!m_file) { r.status = "85,NO FILE OPEN"; break; }
             fflush(m_file);
-            if (!fileInfo(m_fileHost, m_fileName, r.data)) { r.status = "82,FILE NOT FOUND"; break; }
+            if (m_inImage) {
+                imageInfo(m_imageEntry, r.data);
+            } else if (!fileInfo(m_fileHost, m_fileName, r.data)) {
+                r.status = "82,FILE NOT FOUND";
+                break;
+            }
             r.status = "00,OK";
             break;
 
         case DOS_CMD_FILE_STAT: {
             Lookup l = lookup(str(cmd, 2));
-            if (l.res != FR_OK || !fileInfo(l.host, l.elems.back(), r.data)) {
+            if (l.inImage && l.res == FR_OK) {
+                imageInfo(l.entry, r.data);
+                r.status = "00,OK";
+                break;
+            }
+            if (l.res != FR_OK || l.inImage || !fileInfo(l.host, l.elems.back(), r.data)) {
                 r.data.clear();
                 r.status = "82,FILE NOT FOUND";
                 break;
@@ -323,6 +525,18 @@ void UltimateDos::command(const std::vector<uint8_t>& cmd, UciReply& r) {
         case DOS_CMD_DELETE_FILE: {
             Lookup l = lookup(str(cmd, 2));
             if (l.res != FR_OK) { fsStatus(l.res); break; }
+            if (l.inImage) {
+                auto disk = cbmdir::open(l.image.string());
+                int count = 0;
+                if (!disk) fsStatus(FR_DISK_ERR);
+                else if (!disk->writable()) fsStatus(FR_WRITE_PROTECTED);
+                else {
+                    // 01,FILES SCRATCHED; a locked file stays (CBM DOS)
+                    const int code = disk->scratch(l.entry.name, count);
+                    fsStatus(code == 1 ? (count ? FR_OK : FR_DENIED) : fromCbmDos(code));
+                }
+                break;
+            }
             if (l.elems.size() == 1) { fsStatus(FR_DENIED); break; }
             std::error_code ec;
             if (fs::is_directory(l.host, ec) && !fs::is_empty(l.host, ec)) { fsStatus(FR_DIR_NOT_EMPTY); break; }
@@ -338,6 +552,19 @@ void UltimateDos::command(const std::vector<uint8_t>& cmd, UciReply& r) {
             if (a.elems.size() == 1) { fsStatus(FR_DENIED); break; }
             if (b.res == FR_OK) { fsStatus(FR_EXIST); break; }
             if (b.res != FR_NO_FILE) { fsStatus(b.res); break; }
+            if (a.inImage || b.inImage) {
+                // Within one image only: the new name without its extension
+                if (!a.inImage || !b.inImage || a.image != b.image) { fsStatus(FR_DENIED); break; }
+                auto disk = cbmdir::open(a.image.string());
+                bool cut;
+                cbmdir::typeFromName(b.elems.back(), cut);
+                const std::string pet = cbmdir::fatToPetscii(b.elems.back(), cut);
+                if (!disk) fsStatus(FR_DISK_ERR);
+                else if (!disk->writable()) fsStatus(FR_WRITE_PROTECTED);
+                else if (pet.empty()) fsStatus(FR_INVALID_NAME);
+                else fsStatus(fromCbmDos(disk->rename(pet, a.entry.name)));
+                break;
+            }
             fsStatus(::rename(a.host.c_str(), b.host.c_str()) == 0 ? FR_OK : fromErrno(errno));
             break;
         }
@@ -349,6 +576,11 @@ void UltimateDos::command(const std::vector<uint8_t>& cmd, UciReply& r) {
             Lookup a = lookup(from), d = lookup(to);
             std::error_code ec;
             if (a.res != FR_OK) { fsStatus(a.res); break; }
+            fs::path dd;
+            if (a.inImage || (d.res == FR_OK && resolveDir(d.elems, dd) == IMAGE_DIR)) {
+                fsStatus(d.res != FR_OK || d.inImage ? FR_NO_PATH : copyFile(a, d));
+                break;
+            }
             if (d.res != FR_OK || !fs::is_directory(d.host, ec)) { fsStatus(FR_NO_PATH); break; }
             fs::path dest;
             const std::string n = a.host.filename().string();
@@ -381,6 +613,7 @@ void UltimateDos::command(const std::vector<uint8_t>& cmd, UciReply& r) {
         case DOS_CMD_CREATE_DIR: {
             Lookup l = lookup(str(cmd, 2));
             if (l.res == FR_OK) { fsStatus(FR_EXIST); break; }
+            if (l.inImage) { fsStatus(FR_DENIED); break; }     // no directories in an image here
             if (l.res != FR_NO_FILE || l.elems.size() == 1) { fsStatus(l.res == FR_NO_FILE ? FR_DENIED : l.res); break; }
             fsStatus(mkdir(l.host.c_str(), 0777) == 0 ? FR_OK : fromErrno(errno));
             break;
@@ -417,6 +650,7 @@ void UltimateDos::command(const std::vector<uint8_t>& cmd, UciReply& r) {
                 fsStatus(fromErrno(errno));
                 break;
             }
+            if (m_inImage) m_imageDirty = true;
             r.status = "00,OK";
             break;
 
@@ -456,6 +690,7 @@ void UltimateDos::command(const std::vector<uint8_t>& cmd, UciReply& r) {
                 }
             }
             if (!load) fflush(m_file);
+            if (!load && done && m_inImage) m_imageDirty = true;
             char text[64];
             snprintf(text, sizeof text, load ? "$%06X BYTES LOADED TO REU $%06X" : "$%06X BYTES SAVED FROM REU $%06X",
                      done, addr);
