@@ -1,5 +1,7 @@
 #pragma once
 
+#include "libdevices/main/c64_cartridge.h"
+
 #include "libdevices/main/io_handler.h"
 #include "libdevices/main/isignal_line.h"
 #include <string>
@@ -71,13 +73,11 @@ public:
      *  is mapped, and where it puts writes that must not reach the I/O chips. */
     void setRamData(const uint8_t* ram) override { m_ram = const_cast<uint8_t*>(ram); }
 
-    /** The expansion port (see IOHandler::setCartridgePort). */
-    bool setCartridgePort(const uint8_t* roml, uint32_t romlSize,
-                          const uint8_t* romh, uint32_t romhSize,
-                          bool exrom, bool game) override {
-        m_roml = roml; m_romlSize = romlSize;
-        m_romh = romh; m_romhSize = romhSize;
-        m_exrom = exrom; m_game = game;
+    /** The expansion port (see IOHandler::setCartridge): its lines now. */
+    bool setCartridge(IC64Cartridge* cart) override {
+        m_cart = cart;
+        m_exrom = cart && cart->exrom();
+        m_game = cart && cart->game();
         return true;
     }
 
@@ -94,7 +94,9 @@ public:
     uint32_t    baseAddr() const override { return 0x1000; }  // sort before $D000 devices
     uint32_t    addrMask() const override { return 0xFFFF; }  // range checked internally
 
-    bool ioRead (IBus* bus, uint32_t addr, uint8_t* val) override;
+    bool ioRead (IBus* bus, uint32_t addr, uint8_t* val) override { return read(addr, val, false); }
+    /** As ioRead, with no side effects in the cartridge. */
+    bool ioPeek (IBus* bus, uint32_t addr, uint8_t* val) override { return read(addr, val, true); }
     bool ioWrite(IBus* bus, uint32_t addr, uint8_t  val) override;
     void reset() override;
     void tick(uint64_t) override {}
@@ -107,11 +109,11 @@ private:
     const uint8_t* m_basicRom  = nullptr;  uint32_t m_basicSize  = 0;
     const uint8_t* m_kernalRom = nullptr;  uint32_t m_kernalSize = 0;
     const uint8_t* m_charRom   = nullptr;  uint32_t m_charSize   = 0;
-    const uint8_t* m_roml      = nullptr;  uint32_t m_romlSize   = 0;
-    const uint8_t* m_romh      = nullptr;  uint32_t m_romhSize   = 0;
+    IC64Cartridge* m_cart      = nullptr;
     uint8_t*       m_ram       = nullptr;
     bool m_exrom = false, m_game = false;
 
+    bool read(uint32_t addr, uint8_t* val, bool peek);
     bool hiram()  const { return m_hiram  ? m_hiram->get()  : true; }
     bool loram()  const { return m_loram  ? m_loram->get()  : true; }
     bool charen() const { return m_charen ? m_charen->get() : true; }

@@ -4,6 +4,17 @@
 #include <vector>
 
 namespace {
+// A plain ROM cartridge with the lines it is given
+struct TestCart : IC64Cartridge {
+    const std::vector<uint8_t>* roml = nullptr;
+    const std::vector<uint8_t>* romh = nullptr;
+    bool ex = false, ga = false;
+    bool exrom() const override { return ex; }
+    bool game() const override { return ga; }
+    uint8_t romlRead(uint16_t a, bool) override { return (*roml)[a & 0x1FFF]; }
+    uint8_t romhRead(uint16_t a, bool) override { return (*romh)[a & 0x1FFF]; }
+};
+
 // A PLA on 64 KB of RAM with marked ROMs; `port` sets LORAM/HIRAM/CHAREN
 // as the 6510's $01 bits 0-2 would
 struct Rig {
@@ -13,6 +24,7 @@ struct Rig {
                          chars = std::vector<uint8_t>(0x1000, 0xC4), roml = std::vector<uint8_t>(0x2000, 0x81),
                          romh = std::vector<uint8_t>(0x2000, 0xA1);
     C64PLA pla;
+    TestCart tc;
     Rig() {
         pla.setSignals(&loram, &hiram, &charen);
         pla.setBasicRom(basic.data(), 0x2000);
@@ -22,7 +34,10 @@ struct Rig {
         port(7);
     }
     void port(int bits) { loram.set(bits & 1); hiram.set(bits & 2); charen.set(bits & 4); }
-    void cart(bool exrom, bool game) { pla.setCartridgePort(roml.data(), 0x2000, romh.data(), 0x2000, exrom, game); }
+    void cart(bool exrom, bool game) {
+        tc.roml = &roml; tc.romh = &romh; tc.ex = exrom; tc.ga = game;
+        pla.setCartridge(&tc);
+    }
     /** What a read sees: the PLA's byte, -1 for the I/O chips, -2 for the bus (RAM below $1000). */
     int read(uint16_t a) {
         uint8_t v = 0;
@@ -118,7 +133,7 @@ TEST_CASE(c64_pla_ultimax) {
     ASSERT(!r.pla.ioWrite(nullptr, 0x0400, 0x99)); // $0000-$0FFF is RAM
     ASSERT(!r.pla.ioWrite(nullptr, 0xD020, 0x99)); // the VIC-II
     // Out again
-    r.pla.setCartridgePort(nullptr, 0, nullptr, 0, false, false);
+    r.pla.setCartridge(nullptr);
     r.port(7);
     EXPECT_EQ(r.read(0x1000), 0x11);
     EXPECT_EQ(r.read(0xA000), 0xBA);

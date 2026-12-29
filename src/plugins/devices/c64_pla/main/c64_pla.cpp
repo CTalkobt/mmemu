@@ -16,6 +16,8 @@ inline bool in(uint32_t set, int config) { return (set >> config) & 1; }
 inline uint8_t romByte(const uint8_t* rom, uint32_t size, uint32_t off) {
     return rom && off < size ? rom[off] : 0xFF;
 }
+inline uint8_t cartRoml(IC64Cartridge* c, uint32_t a, bool peek) { return c ? c->romlRead((uint16_t)a, peek) : 0xFF; }
+inline uint8_t cartRomh(IC64Cartridge* c, uint32_t a, bool peek) { return c ? c->romhRead((uint16_t)a, peek) : 0xFF; }
 }  // namespace
 
 void C64PLA::reset() {
@@ -23,7 +25,7 @@ void C64PLA::reset() {
     // 6510's pull-ups; the cartridge lines stay as the cartridge wires them.
 }
 
-bool C64PLA::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
+bool C64PLA::read(uint32_t addr, uint8_t* val, bool peek) {
     addr &= 0xFFFF;
     if (addr < 0x1000) return false;
     const int c = config();
@@ -34,22 +36,30 @@ bool C64PLA::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
         return true;
     };
 
+    // Open in Ultimax mode, unless the cartridge drives the bus there
+    auto open = [&]() -> bool {
+        uint8_t v = 0xFF;
+        if (m_cart) m_cart->ultimaxRead((uint16_t)addr, v);
+        *val = v;
+        return true;
+    };
+
     if (addr < 0x8000) {
-        if (ultimax) { *val = 0xFF; return true; }         // open
+        if (ultimax) return open();
         return ram();
     }
     if (addr < 0xA000) {
-        if (in(ROML, c)) { *val = romByte(m_roml, m_romlSize, addr - 0x8000); return true; }
+        if (in(ROML, c)) { *val = cartRoml(m_cart, addr, peek); return true; }
         return ram();
     }
     if (addr < 0xC000) {
         if (in(BASIC, c))  { *val = romByte(m_basicRom, m_basicSize, addr - 0xA000); return true; }
-        if (in(ROMH_A, c)) { *val = romByte(m_romh, m_romhSize, addr - 0xA000); return true; }
-        if (ultimax) { *val = 0xFF; return true; }
+        if (in(ROMH_A, c)) { *val = cartRomh(m_cart, addr, peek); return true; }
+        if (ultimax) return open();
         return ram();
     }
     if (addr < 0xD000) {
-        if (ultimax) { *val = 0xFF; return true; }
+        if (ultimax) return open();
         return ram();
     }
     if (addr < 0xE000) {
@@ -61,7 +71,7 @@ bool C64PLA::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
         return ram();
     }
     if (in(KERNAL, c)) { *val = romByte(m_kernalRom, m_kernalSize, addr - 0xE000); return true; }
-    if (ultimax) { *val = romByte(m_romh, m_romhSize, addr - 0xE000); return true; }
+    if (ultimax) { *val = cartRomh(m_cart, addr, peek); return true; }
     return ram();
 }
 
@@ -71,9 +81,15 @@ bool C64PLA::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
     const int c = config();
     if (in(ULTIMAX, c)) {
         // Only $0000-$0FFF and the I/O are there; ROML/ROMH writes go to the
-        // cartridge (nothing for a plain ROM one)
+        // cartridge
+        if (m_cart && ((addr >= 0x8000 && addr < 0xA000) || addr >= 0xE000))
+            m_cart->romWrite((uint16_t)addr, val);
         return !(addr >= 0xD000 && addr < 0xE000);
     }
+    // $8000-$BFFF: the cartridge sees the write whatever is mapped (it
+    // decodes the address itself), and the RAM takes it too
+    if (m_cart && addr >= 0x8000 && addr < 0xC000)
+        m_cart->romWrite((uint16_t)addr, val);
     if (addr >= 0xD000 && addr < 0xE000 && !in(IO, c) && m_ram) {
         m_ram[addr] = val;                                  // RAM under the character ROM
         return true;

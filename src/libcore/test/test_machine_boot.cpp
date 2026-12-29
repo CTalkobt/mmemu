@@ -5,6 +5,8 @@
 #include "libcore/main/machines/machine_registry.h"
 #include "libcore/main/core_registry.h"
 #include "libcore/main/json_machine_loader.h"
+#include "libcore/main/image_loader.h"
+#include "plugins/cbm-loader/main/cbm_cart_handler.h"
 #include "libdebug/main/gfx_view.h"
 #include "libdevices/main/device_registry.h"
 #include "libdevices/main/ivideo_output.h"
@@ -1733,3 +1735,69 @@ TEST_CASE(c64_vice_testprogs) {
     printf("  vice testprogs: %d passed, %d failed, %d won't do\n", passed, failed, wontDo);
     EXPECT_EQ(failed, 0);
 }
+
+// A banked cartridge through `cart` (#425): an Ocean CRT whose bank 0
+// autostarts (CBM80), switches to bank 1 with $DE00 and runs on there,
+// copying bank 1's mark to the screen
+static void oceanCartBoots(const std::string& id) {
+    ensureRegistriesAndLoad();
+    const std::string path = "/tmp/mmemu_test_ocean_" + id + "_" + std::to_string((long)getpid()) + ".crt";
+    {
+        std::vector<uint8_t> f(0x40, 0);
+        memcpy(f.data(), "C64 CARTRIDGE   ", 16);
+        f[0x13] = 0x40; f[0x14] = 1;                         // header length, version 1.0
+        f[0x17] = 5;                                         // Ocean type 1
+        f[0x18] = 0; f[0x19] = 1;                            // EXROM low
+        memcpy(&f[0x20], "OCEAN TEST", 10);
+        for (int bank = 0; bank < 2; bank++) {
+            std::vector<uint8_t> rom(0x2000, 0xEA);
+            if (bank == 0) {
+                const uint8_t boot[] = {0x09, 0x80, 0x09, 0x80, 0xC3, 0xC2, 0xCD, 0x38, 0x30,
+                                        0x78, 0xA9, 0x01, 0x8D, 0x00, 0xDE};   // SEI; LDA #1; STA $DE00
+                memcpy(rom.data(), boot, sizeof boot);
+            } else {
+                const uint8_t cont[] = {0xAD, 0xF0, 0x9F, 0x8D, 0x00, 0x04,    // LDA $9FF0; STA $0400
+                                        0x4C, 0x15, 0x80};                     // JMP $8015
+                memcpy(rom.data() + 0x0F, cont, sizeof cont);
+                rom[0x1FF0] = 0x42;
+            }
+            const uint8_t chipHdr[16] = {'C', 'H', 'I', 'P', 0, 0, 0x20, 0x10, 0, 0, 0, (uint8_t)bank, 0x80, 0, 0x20, 0};
+            f.insert(f.end(), chipHdr, chipHdr + 16);
+            f.insert(f.end(), rom.begin(), rom.end());
+        }
+        std::ofstream o(path, std::ios::binary);
+        o.write((const char*)f.data(), (std::streamsize)f.size());
+    }
+    static bool registered = false;                          // (the cbm-loader plugin's factory)
+    if (!registered) {
+        registered = true;
+        ImageLoaderRegistry::instance().registerCartridgeHandler("crt", [](const std::string& p) -> std::unique_ptr<ICartridgeHandler> {
+            auto h = std::make_unique<CbmCartridgeHandler>(p);
+            if (!h->valid()) return nullptr;
+            return h;
+        });
+    }
+    auto* desc = MachineRegistry::instance().createMachine(id);
+    ASSERT(desc != nullptr);
+    IBus* bus = desc->buses[0].bus;
+    bool supported = false;
+    ICartridgeHandler* h = ImageLoaderRegistry::instance().attachCartridge(path, bus, desc, &supported);
+    ASSERT(supported && h != nullptr);
+    EXPECT_EQ(h->metadata().type, std::string("C64 CRT Type 5, Ocean type 1"));
+    desc->onReset(*desc);
+    uint64_t cycles = 0;
+    while (cycles < 300000 && bus->peek8(0x0400) != 0x42) cycles += (uint64_t)desc->schedulerStep(*desc);
+    EXPECT_EQ(bus->peek8(0x0400), 0x42);
+    EXPECT_EQ(bus->peek8(0x8000), 0xEA);                     // bank 1 mapped
+    // Out again: the KERNAL's own reset
+    h->eject(bus);
+    ImageLoaderRegistry::instance().setActiveCartridge(bus, nullptr);
+    desc->onReset(*desc);
+    while (cycles < 3000000) cycles += (uint64_t)desc->schedulerStep(*desc);
+    EXPECT_TRUE(readyCount(bus) > 0);
+    delete desc;
+    std::remove(path.c_str());
+}
+
+TEST_CASE(c64_ocean_cartridge_boots) { oceanCartBoots("c64"); }
+TEST_CASE(c64u_ocean_cartridge_boots) { oceanCartBoots("c64u"); }

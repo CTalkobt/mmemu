@@ -1,5 +1,7 @@
 #pragma once
 
+#include "libdevices/main/c64_cartridge.h"
+
 #include <algorithm>
 #include <vector>
 
@@ -86,12 +88,9 @@ public:
     /** In Ultimax mode (GAME low, EXROM high) the VIC-II sees the cartridge's
      *  ROMH ($F000-$FFFF half) at $3000-$3FFF of each bank, and no character
      *  ROM (VICE c64mem.c). */
-    bool setCartridgePort(const uint8_t*, uint32_t, const uint8_t* romh, uint32_t romhSize,
-                          bool exrom, bool game) override {
-        const bool ultimax = game && !exrom;
-        m_ultimaxRomh = ultimax ? romh : nullptr;
-        m_ultimaxRomhSize = ultimax ? romhSize : 0;
-        m_ultimax = ultimax;
+    bool setCartridge(IC64Cartridge* cart) override {
+        m_ultimax = cart && cart->game() && !cart->exrom();
+        m_ultimaxCart = m_ultimax ? cart : nullptr;
         return true;
     }
 
@@ -434,10 +433,9 @@ protected:
     IBus*           m_dmaBus     = nullptr;
     uint32_t        m_bankBase   = 0x0000;
     const uint8_t*  m_charRom    = nullptr;
-    const uint8_t*  m_ultimaxRomh = nullptr;
+    IC64Cartridge*  m_ultimaxCart = nullptr;
     bool            m_vicIIe = false;
     uint8_t         m_keyLines = 0x07, m_d030 = 0;
-    uint32_t        m_ultimaxRomhSize = 0;
     bool            m_ultimax = false;
     uint32_t        m_charRomSize = 0;
     const uint8_t*  m_colorRam   = nullptr;  // direct 4-bit color RAM connection

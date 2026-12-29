@@ -7,6 +7,14 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### C64 cartridges (#425)
+
+- The C64 and C64 Ultimate take banked cartridges, following the Ultimate's cartridge logic (`all_carts_v5.vhd`) and CRT loader (`c64_crt.cc`): Normal (8 KB, 16 KB, Ultimax), Simons' BASIC, Ocean type 1, Super Games, Epyx Fastload, Westermann, C64 Game System, Zaxxon, Magic Desk/Domark/HES, COMAL 80, EasyFlash, Pagefox, Blackbox V3/V4/V8/V9 and Megabyter. Before, only plain ROM cartridges loaded.
+- `IOHandler::setCartridge(IC64Cartridge*)` replaces `setCartridgePort`. The PLA reads ROML/ROMH through the cartridge, so bank switches and access-driven changes take effect at once. The cartridge sees every write to $8000-$BFFF.
+- The CHIP layout follows the firmware: bank × 16 KB, with the mode from the header's lines (it used to be guessed from the chips, as VICE does).
+- Fixed: attaching a cartridge over another left the first one plugged in.
+- VICE's `supergames` and `pagefox` (godot, writeram) cartridge tests pass.
+
 ### Stereo audio (#425)
 
 - `IAudioOutput::channels()`: a device says whether its samples are mono or stereo frames (L, R). The GUI opens ALSA with that many channels, and the CLI's `recordaudio` and MCP's audio recording write that many. Before, they guessed from the device's name or assumed mono.
