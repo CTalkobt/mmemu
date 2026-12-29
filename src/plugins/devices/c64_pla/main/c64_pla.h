@@ -78,6 +78,7 @@ public:
         m_cart = cart;
         m_exrom = cart && cart->exrom();
         m_game = cart && cart->game();
+        m_dynUltimax = cart && cart->dynamicUltimax();
         return true;
     }
 
@@ -85,6 +86,12 @@ public:
     int config() const {
         return (loram() ? 1 : 0) | (hiram() ? 2 : 0) | (charen() ? 4 : 0) |
                (m_exrom ? 8 : 0) | (m_game ? 16 : 0);
+    }
+    /** The configuration a CPU access at `addr` sees: Ultimax where the
+     *  cartridge pulls GAME for that access only. */
+    int config(uint32_t addr) const {
+        if (m_dynUltimax && m_cart->ultimaxAt((uint16_t)addr)) return 16 | (config() & 7);
+        return config();
     }
 
     // -----------------------------------------------------------------------
@@ -112,6 +119,7 @@ private:
     IC64Cartridge* m_cart      = nullptr;
     uint8_t*       m_ram       = nullptr;
     bool m_exrom = false, m_game = false;
+    bool m_dynUltimax = false;
 
     bool read(uint32_t addr, uint8_t* val, bool peek);
     bool hiram()  const { return m_hiram  ? m_hiram->get()  : true; }
