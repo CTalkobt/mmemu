@@ -128,17 +128,18 @@ Unverified: how the DMA shares the bus with the VIC-II on the Ultimate (mmsim ke
 
 ## Command interface
 
-The Ultimate Command Interface (UCI) lets a C64 program send commands to the Ultimate's firmware and read the replies. Programs use it for file access, the clock and loading REU images. Like the firmware, mmsim starts with it off, as the menu's Command Interface setting is:
+The Ultimate Command Interface (UCI) lets a C64 program send commands to the Ultimate's firmware and read the replies. Programs use it for file access, the clock, loading REU images and the network. Like the firmware, mmsim starts with it off, as the menu's Command Interface setting is:
 
 ```
 uci on                  the menu's Command Interface: Enabled
 uci root ~/c64files     the host directory Ultimate DOS sees as /Usb0/
 uci volume Usb1         the volume's name (default Usb0)
 uci home /Usb0/games/   the home directory (DOS_CMD_COPY_HOME_PATH)
-uci                     the state, the DOS paths and the volume
+uci network on          the network target on the host's network (off by default)
+uci                     the state, the DOS paths, the volume and the network
 ```
 
-The machine JSON sets the same options on the `UCI` device (`enabled`, `root`, `volume`, `home`).
+The machine JSON sets the same options on the `UCI` device (`enabled`, `root`, `volume`, `home`, `network`).
 
 **Registers** (`command_protocol.vhd`):
 
@@ -167,9 +168,39 @@ The machine JSON sets the same options on the `UCI` device (`enabled`, `root`, `
     - A new or written file (SEQ, PRG or USR; the type comes from the extension, PRG if none) goes back into the image when it is closed. Delete and rename work inside an image. Copy works into and out of one, with the firmware's names. A read-only image answers `WRITE PROTECTED`.
   - Not modelled: creating REL or GEOS files in an image, and GEOS files as CVT (they read as their block chain); D81 partitions and subdirectories; directories created in an image (`ACCESS DENIED`); an image open in a drive and changed here at the same time; the RAM disk commands, which answer `21,UNKNOWN COMMAND`.
 - **4: Control** (`control_target.cc`): identify (`CONTROL TARGET V1.1`) and the hardware info's product, `Ultimate 64-II` (the Elite-II board's name; unverified on a C64U). Its other commands act on the Ultimate's own hardware and answer `21,UNKNOWN COMMAND`.
-- **Others** (network, SoftIEC, HTTP) answer as an absent target does: identify gives `NO TARGET`.
+- **3: Network** (`network_target.cc`): TCP and UDP sockets, on the host's own network stack. Off until `uci network on`, because a program then reaches the host's network. See Network below.
+- **Others** (SoftIEC, HTTP) answer as an absent target does: identify gives `NO TARGET`.
 
-The firmware answers at once, so a command never reads busy, and the DMA and trigger bits (the Ultimate holding the C64 while it works) do nothing.
+Network commands that use a socket run in order on a worker thread, as on the Ultimate, and the state reads busy until each finishes. The rest answer at once. The DMA and trigger bits (the Ultimate holding the C64 while it works) do nothing.
+
+### Network
+
+The network target's commands (the command's second byte):
+
+| Cmd | Name | Command | Reply |
+|-----|------|---------|-------|
+| `$01` | IDENTIFY | | `ULTIMATE-II NETWORK INTERFACE V1.0` |
+| `$02` | GET_INTERFACE_COUNT | | 1 (0 with the network off) |
+| `$04` | GET_NETADDR | interface | MAC (6 bytes) |
+| `$05` | GET_IPADDR | interface | address, netmask, gateway (12 bytes) |
+| `$06` | SET_IPADDR | interface, 12 bytes | |
+| `$07` | OPEN_TCP | port LE, host name or address | handle |
+| `$08` | OPEN_UDP | port LE, host | handle |
+| `$09` | CLOSE_SOCKET | handle | |
+| `$0A` | OPEN_UDP_LOCAL | remote port LE, local port LE (0: any), host | handle, bound port LE |
+| `$10` | READ_SOCKET | handle, length LE (at most 1472) | count LE (`$FFFF`: none), data |
+| `$11` | WRITE_SOCKET | handle, data | count LE |
+| `$17` | SEND_TO | handle, a.b.c.d, port LE, data | count LE |
+| `$18` | RECV_FROM | handle, length LE | count LE, a.b.c.d, port LE, data |
+| `$19` | SET_PEER | handle, a.b.c.d, port LE (0.0.0.0:0 = none) | handle, local port LE |
+
+- **The interface** is the host's first IPv4 interface that is up (not the loopback). GET_IPADDR gives its address, netmask and default gateway (the gateway on Linux only), and GET_NETADDR its MAC. SET_IPADDR changes only what GET_IPADDR reports.
+- **Reads never wait.** With nothing queued, READ answers `$FF $FF` and `02,NO DATA: 11`. A read longer than a reply block (895 bytes) comes in several parts (state 11, data more), with the count in the first and the status in the last. On TCP, `01,CONNECTION CLOSED BY HOST` means the peer closed, and the handle is gone. On UDP a datagram longer than the read loses the rest and says `04,DATAGRAM TRUNCATED: <its length>`.
+- **UDP.** A socket opened to an address takes datagrams only from it, until SET_PEER `0.0.0.0:0` lets any source in (WRITE then refuses: SEND_TO only). Opened to `0.0.0.0`, it only receives, from any address whose source port is the remote port given. OPEN_UDP_LOCAL refuses the firmware's own ports (64, 68, 53248) and ports in use with `89,PORT IN USE`.
+- **Statuses and error numbers** are the firmware's. A host error is shown as newlib's number for it, which is what the Ultimate prints: 11 no data, 9 a bad handle, 121 a send with no destination. A refused connect shows 104, as lwIP reports it.
+- **With the network off** there is no interface: a name doesn't resolve (`84,UNRESOLVED HOST`) and a connect to an address fails as with no route (`11,ERROR ON CONNECT: 118`).
+- **A C64 reset** closes every socket the program opened. An aborted command is cancelled; a socket it opened is closed.
+- Not modelled: the firmware's limit of 8 queued UDP datagrams over all sockets (the host's kernel keeps its own queue), its four job slots, and multicast.
 
 ---
 
@@ -215,7 +246,7 @@ The freezers (Action Replay, Atomic Power, Retro Replay, Final Cartridge I and I
 ## Debugging
 
 - `turbo` (CLI) shows the menu's settings and the speed and bad line setting in force.
-- `uci` (CLI) shows the command interface's state; the device view (`UCI`) has its registers.
+- `uci` (CLI) shows the command interface's state, including the network's address and open sockets; the device view (`UCI`) has its registers.
 - `sids` (CLI) shows the SID map; the device view has the turbo's registers (`Turbo`) and the SID map (`SID`).
 - `deviceCycles()` (the GDB server's and the CLI's real-time pacing) counts phi cycles; the CPU's own cycle counter counts its cycles at the turbo speed.
 
@@ -223,4 +254,4 @@ The freezers (Action Replay, Atomic Power, Retro Replay, Final Cartridge I and I
 
 ## Still to do (#425)
 
-- The command interface's network, SoftIEC and HTTP targets.
+- The command interface's SoftIEC and HTTP targets.

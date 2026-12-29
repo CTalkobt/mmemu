@@ -12,6 +12,7 @@
 #include <vector>
 
 class IecDrive;
+class NetworkTarget;
 
 /**
  * A reply from a command target: data for the response queue, whether it
@@ -21,6 +22,9 @@ struct UciReply {
     std::vector<uint8_t> data;
     bool last = true;
     std::string status;
+    /** Set by a target that answers later (command_defer): the interface
+     *  stays in Command Busy and asks the target's poll() until it is done. */
+    bool deferred = false;
 };
 
 /**
@@ -50,6 +54,8 @@ public:
     virtual void command(const std::vector<uint8_t>& cmd, UciReply& r);
     /** The next part after the C64 accepted one (get_more_data). */
     virtual void more(UciReply& r) { r.status = "00,OK"; }
+    /** A deferred command's reply (deferred_reply): false while it runs. */
+    virtual bool poll(UciReply&) { return false; }
     virtual void abort() {}
     /** The C64 was reset: the program talking to the target is gone. */
     virtual void c64Reset() {}
@@ -82,10 +88,13 @@ public:
  * response or status read or a data accept.
  *
  * Targets: 1 and 2 Ultimate DOS (each with its own path and file) on a
- * host directory ("root") seen as the volume "/Usb0/"; 4 the control
- * target (identify and hardware info). The others (network, SoftIEC,
- * HTTP) answer as absent ones do. The DMA and trigger bits (the Ultimate
- * holding the C64 during a command) do nothing: commands finish at once.
+ * host directory ("root") seen as the volume "/Usb0/"; 3 the network
+ * target (TCP and UDP sockets on the host's network, off until "uci
+ * network on"); 4 the control target (identify and hardware info). The
+ * others (SoftIEC, HTTP) answer as absent ones do. Network commands run
+ * on a worker thread, as on the Ultimate, and the state reads Command Busy
+ * until they finish; the rest finish at once. The DMA and trigger bits
+ * (the Ultimate holding the C64 during a command) do nothing.
  */
 class U64CommandInterface : public IOHandler {
 public:
@@ -103,7 +112,7 @@ public:
     bool ioPeek(IBus* bus, uint32_t addr, uint8_t* val) override;
     bool ioWrite(IBus* bus, uint32_t addr, uint8_t val) override;
     void reset() override;
-    void tick(uint64_t) override {}
+    void tick(uint64_t) override { finishDeferred(); }
     void setIrqLine(ISignalLine* l) override { m_irq = l; updateIrq(); }
     void setLinkedDevice(const char* as, IOHandler* dev) override;
     bool setOption(const std::string& key, const std::string& value, std::string& err) override;
@@ -121,12 +130,14 @@ public:
     bool setCartridge(IC64Cartridge* cart) override;
     uint8_t statusRegister() const;
     UciHost& host() { return m_host; }
+    NetworkTarget& network() { return *m_net; }
 
 private:
     void control(uint8_t v);
     void service();                          // the firmware's handle_event
     void copyResult(const UciReply& r);      // the reply into the queues, state 1x
     void handshakeReset();                   // HANDSHAKE_RESET
+    void finishDeferred();                   // a deferred reply, once its target has it
     void updateIrq();
     bool dataState() const { return (m_state & 2) != 0; }
     bool responseValid() const { return dataState() && !m_hsAbort && m_respPtr < m_respLen; }
@@ -153,6 +164,8 @@ private:
     // command_intf.cc
     UciHost m_host;
     std::array<std::unique_ptr<UciTarget>, 16> m_targets;
+    NetworkTarget* m_net = nullptr;                // target 3
     int m_target = -1;
     uint64_t m_commands = 0;
+    bool m_deferred = false, m_deferredNoReply = false;   // a command its target answers later
 };

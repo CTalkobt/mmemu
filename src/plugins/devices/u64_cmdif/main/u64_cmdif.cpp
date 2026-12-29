@@ -1,5 +1,6 @@
 #include "u64_cmdif.h"
 #include "ultimate_dos.h"
+#include "network_target.h"
 #include "plugins/devices/reu/main/reu.h"
 #include "plugins/devices/iec_drive/main/iec_drive.h"
 #include <cstdio>
@@ -48,6 +49,9 @@ U64CommandInterface::U64CommandInterface() {
     for (auto& t : m_targets) t = std::make_unique<UciTarget>();
     m_targets[1] = std::make_unique<UltimateDos>(m_host);
     m_targets[2] = std::make_unique<UltimateDos>(m_host);
+    auto net = std::make_unique<NetworkTarget>();
+    m_net = net.get();
+    m_targets[3] = std::move(net);
     m_targets[4] = std::make_unique<ControlTarget>();
     m_host.reuRam = [this]() -> std::vector<uint8_t>* {
         auto* reu = dynamic_cast<Reu*>(m_reu);
@@ -72,6 +76,8 @@ void U64CommandInterface::reset() {
     m_error = m_hsNew = m_hsAcc = m_hsAbort = false;
     m_irqEn = m_freeze = m_trigger = false;
     m_target = -1;
+    m_deferred = false;
+    setTickNeeded(false);
     for (auto& t : m_targets) t->c64Reset();
     updateIrq();
 }
@@ -95,6 +101,7 @@ bool U64CommandInterface::ioPeek(IBus*, uint32_t addr, uint8_t* val) {
 }
 
 bool U64CommandInterface::ioRead(IBus* bus, uint32_t addr, uint8_t* val) {
+    finishDeferred();
     if (!ioPeek(bus, addr, val)) return false;
     // A read of a queue moves it on (to its last byte) and ends the IRQ
     if ((addr & 7) == 6) {
@@ -173,6 +180,8 @@ void U64CommandInterface::copyResult(const UciReply& r) {
 void U64CommandInterface::service() {
     if (m_hsAbort) {
         handshakeReset();
+        m_deferred = false;
+        setTickNeeded(false);
         if (m_target >= 0) m_targets[(size_t)m_target]->abort();
     }
     if (m_hsAcc) {
@@ -194,8 +203,16 @@ void U64CommandInterface::service() {
             m_targets[(size_t)m_target]->command(cmd, r);
             m_hsNew = false;                                // HANDSHAKE_ACCEPT_COMMAND
             m_cmdPtr = 0;
-            if (noReply) handshakeReset();
-            else copyResult(r);
+            if (r.deferred) {                               // Command Busy until the target has it
+                m_deferred = true;
+                m_deferredNoReply = noReply;
+                setTickNeeded(true);
+                finishDeferred();
+            } else if (noReply) {
+                handshakeReset();
+            } else {
+                copyResult(r);
+            }
         } else {                                            // a null command: an empty reply
             m_hsNew = false;
             m_cmdPtr = 0;
@@ -203,6 +220,19 @@ void U64CommandInterface::service() {
             m_statLen = 0;
         }
     }
+}
+
+// The firmware's deferred_reply, as command_deferred_done wakes it: the
+// reply goes into the queues (or the handshake resets, for no reply)
+void U64CommandInterface::finishDeferred() {
+    if (!m_deferred || m_target < 0) return;
+    UciReply r;
+    if (!m_targets[(size_t)m_target]->poll(r)) return;
+    m_deferred = false;
+    setTickNeeded(false);
+    if (m_deferredNoReply) handshakeReset();
+    else copyResult(r);
+    updateIrq();
 }
 
 bool U64CommandInterface::setCartridge(IC64Cartridge* cart) {
@@ -241,7 +271,13 @@ bool U64CommandInterface::setOption(const std::string& key, const std::string& v
         return true;
     }
     if (key == "home") { m_host.home = value; return true; }
-    err = "the command interface's options are enabled (on, off), root (a host directory), volume and home";
+    if (key == "network") {
+        if (value == "on" || value == "1") m_net->setEnabled(true);
+        else if (value == "off" || value == "0") m_net->setEnabled(false);
+        else { err = "the network target is on or off"; return false; }
+        return true;
+    }
+    err = "the command interface's options are enabled (on, off), root (a host directory), volume, home and network (on, off)";
     return false;
 }
 
@@ -260,6 +296,7 @@ std::string U64CommandInterface::summary() const {
         auto* d = dynamic_cast<UltimateDos*>(m_targets[(size_t)t].get());
         if (d) s += "  DOS " + std::to_string(t) + " path: " + d->path() + "\n";
     }
+    s += "  Network: " + m_net->summary() + "\n";
     s += std::string("  REU: ") + (m_reu ? "fitted" : "none") + "\n";
     for (int i = 0; i < 2; ++i)
         if (m_host.drives[i]) s += "  " + m_host.drives[i]->statusLine();
@@ -274,11 +311,11 @@ bool U64CommandInterface::deviceCommand(const std::string& verb, const std::vect
     } else if (args.size() == 1 && (args[0] == "on" || args[0] == "off")) {
         setOption("enabled", args[0], err);
         out = summary();
-    } else if (args.size() == 2 && (args[0] == "root" || args[0] == "volume" || args[0] == "home")) {
+    } else if (args.size() == 2 && (args[0] == "root" || args[0] == "volume" || args[0] == "home" || args[0] == "network")) {
         if (setOption(args[0], args[1], err)) out = summary();
         else out = "Error: " + err + "\n";
     } else {
-        out = "Usage: uci [on|off] | uci root <host directory> | uci volume <name> | uci home <path>\n";
+        out = "Usage: uci [on|off] | uci root <host directory> | uci volume <name> | uci home <path> | uci network on|off\n";
     }
     return true;
 }
@@ -294,5 +331,6 @@ void U64CommandInterface::getDeviceInfo(DeviceInfo& out) const {
     out.state.push_back({"Response", std::to_string(m_respPtr) + "/" + std::to_string(m_respLen)});
     out.state.push_back({"Status", std::to_string(m_statPtr) + "/" + std::to_string(m_statLen)});
     out.state.push_back({"Target", m_target < 0 ? "-" : std::to_string(m_target)});
+    out.state.push_back({"Network", m_net->summary()});
     out.state.push_back({"Volume", "/" + m_host.volume + "/ = " + (m_host.root.empty() ? "-" : m_host.root)});
 }

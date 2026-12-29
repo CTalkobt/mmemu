@@ -12,6 +12,11 @@
 #include <fstream>
 #include <string>
 #include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <thread>
 #include <vector>
 
 // The C64 Ultimate's command interface (#425) against command_protocol.vhd,
@@ -47,8 +52,13 @@ struct Rig {
     // A whole command: every part, accepting each; the last status
     std::string all;
     int parts = 0;
+    // A deferred command (the network target): Command Busy until it is done
+    void waitIdle() {
+        for (int i = 0; i < 5000 && (r(0xDF1C) & 0x30) == 0x10; ++i) usleep(1000);
+    }
     void run(const std::vector<uint8_t>& cmd) {
         push(cmd);
+        waitIdle();
         all.clear();
         parts = 0;
         std::string st;
@@ -115,7 +125,7 @@ TEST_CASE(u64_cmdif_protocol) {
     EXPECT_EQ(t.all, std::string("CONTROL TARGET V1.1"));
     t.run(Rig::cmd({0x04, 0x28, 0x00}));
     EXPECT_EQ(t.all, std::string("Ultimate 64-II"));
-    t.run(Rig::cmd({0x03, 0x01}));
+    t.run(Rig::cmd({0x05, 0x01}));
     EXPECT_EQ(t.all, std::string("NO TARGET"));
     t.run(Rig::cmd({0x01, 0x77}));
     EXPECT_EQ(t.status, std::string("21,UNKNOWN COMMAND"));
@@ -520,4 +530,253 @@ TEST_CASE(u64_cmdif_dos_real_image) {
         const size_t n = cbmdir::read(*disk, l[i]).size(), blocks = l[i].size / 254;
         EXPECT_TRUE(n > (blocks - 1) * 254 && n <= blocks * 254);
     }
+}
+
+// The network target (target 3, network_target.cc) on the host's loopback
+namespace {
+std::vector<uint8_t> netCmd(uint8_t op, std::initializer_list<uint8_t> args, const std::string& tail = "") {
+    std::vector<uint8_t> v{0x03, op};
+    v.insert(v.end(), args);
+    v.insert(v.end(), tail.begin(), tail.end());
+    return v;
+}
+int boundSocket(int type, uint16_t* port) {
+    const int fd = socket(AF_INET, type, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    bind(fd, (sockaddr*)&a, sizeof a);
+    socklen_t len = sizeof a;
+    getsockname(fd, (sockaddr*)&a, &len);
+    *port = ntohs(a.sin_port);
+    return fd;
+}
+void sendUdp(int fd, uint16_t port, const std::string& s) {
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(port);
+    sendto(fd, s.data(), s.size(), 0, (sockaddr*)&a, sizeof a);
+}
+std::string recvAll(int fd, size_t n, uint16_t* fromPort = nullptr) {
+    std::string out;
+    while (out.size() < n) {
+        pollfd p{fd, POLLIN, 0};
+        if (poll(&p, 1, 2000) <= 0) break;
+        char buf[4096];
+        sockaddr_in a{};
+        socklen_t len = sizeof a;
+        const ssize_t k = recvfrom(fd, buf, sizeof buf, 0, (sockaddr*)&a, &len);
+        if (k <= 0) break;
+        if (fromPort) *fromPort = ntohs(a.sin_port);
+        out.append(buf, (size_t)k);
+    }
+    return out;
+}
+uint8_t lo(int v) { return (uint8_t)(v & 0xFF); }
+uint8_t hi(int v) { return (uint8_t)((v >> 8) & 0xFF); }
+// A read until data came (the loopback is quick, but not instant)
+void readUntil(Rig& t, uint8_t handle, int length) {
+    for (int i = 0; i < 200; ++i) {
+        t.run(netCmd(0x10, {handle, lo(length), hi(length)}));
+        if (t.status.rfind("02,", 0) != 0) return;
+        usleep(5000);
+    }
+}
+}  // namespace
+
+TEST_CASE(u64_cmdif_network_identity) {
+    Rig t;
+    t.run(netCmd(0x01, {}));
+    EXPECT_EQ(t.all, std::string("ULTIMATE-II NETWORK INTERFACE V1.0"));
+    // Off by default: no interface, no names, no route
+    t.run(netCmd(0x02, {}));
+    EXPECT_EQ(t.all, std::string("\x00", 1));
+    t.run(netCmd(0x05, {0}));
+    EXPECT_EQ(t.status, std::string("82,PARAMETER(S) OUT OF RANGE"));
+    t.run(netCmd(0x07, {80, 0}, "localhost"));
+    EXPECT_EQ(t.status, std::string("84,UNRESOLVED HOST"));
+    t.run(netCmd(0x07, {80, 0}, "127.0.0.1"));
+    EXPECT_EQ(t.status, std::string("11,ERROR ON CONNECT: 118"));
+    EXPECT_TRUE(t.uci.setOption("network", "on", t.err));
+    t.run(netCmd(0x02, {}));
+    EXPECT_EQ(t.all, std::string("\x01", 1));
+    t.run(netCmd(0x05, {}));
+    EXPECT_EQ(t.status, std::string("81,INVALID PARAMS"));
+    t.run(netCmd(0x05, {1}));
+    EXPECT_EQ(t.status, std::string("82,PARAMETER(S) OUT OF RANGE"));
+    t.run(netCmd(0x05, {0}));
+    if (t.status == "00,OK") {
+        EXPECT_EQ(t.all.size(), 12u);
+        t.run(netCmd(0x06, {0, 10, 0, 0, 64, 255, 255, 255, 0, 10, 0, 0, 1}));
+        EXPECT_EQ(t.status, std::string("00,OK"));
+        t.run(netCmd(0x05, {0}));
+        EXPECT_EQ(t.all, std::string("\x0A\x00\x00\x40\xFF\xFF\xFF\x00\x0A\x00\x00\x01", 12));
+        t.run(netCmd(0x04, {0}));
+        EXPECT_EQ(t.all.size(), 6u);
+    } else {
+        EXPECT_EQ(t.status, std::string("83,INTERFACE NOT AVAILABLE"));   // a host with no network
+    }
+    t.run(netCmd(0x55, {}));
+    EXPECT_EQ(t.status, std::string("21,UNKNOWN COMMAND"));
+    t.run(netCmd(0x09, {7}));
+    EXPECT_EQ(t.status, std::string("12,ERROR ON CLOSE: 9"));
+    // A refused connect is lwIP's ERR_RST
+    uint16_t free = 0;
+    close(boundSocket(SOCK_STREAM, &free));
+    t.run(netCmd(0x07, {lo(free), hi(free)}, "127.0.0.1"));
+    EXPECT_EQ(t.status, std::string("11,ERROR ON CONNECT: 104"));
+}
+
+TEST_CASE(u64_cmdif_network_tcp) {
+    Rig t;
+    t.uci.setOption("network", "on", t.err);
+    uint16_t port = 0;
+    const int server = boundSocket(SOCK_STREAM, &port);
+    listen(server, 4);
+    // OPEN: Command Busy, then the handle
+    t.push(netCmd(0x07, {lo(port), hi(port)}, "127.0.0.1"));
+    t.waitIdle();
+    t.readPart();
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    ASSERT(t.data.size() == 1);
+    const uint8_t h = (uint8_t)t.data[0];
+    t.w(0xDF1C, 0x02);
+    const int peer = accept(server, nullptr, nullptr);
+    // Nothing queued: FFFF and NO DATA, at once
+    t.run(netCmd(0x10, {h, 0x00, 0x02}));
+    EXPECT_EQ(t.all, std::string("\xFF\xFF", 2));
+    EXPECT_EQ(t.status, std::string("02,NO DATA: 11"));
+    // WRITE
+    t.run(netCmd(0x11, {h}, "HELLO"));
+    EXPECT_EQ(t.all, std::string("\x05\x00", 2));
+    EXPECT_EQ(recvAll(peer, 5), std::string("HELLO"));
+    // A read longer than a reply block: two blocks, the count first, the status last
+    std::string big(2000, 'x');
+    for (size_t i = 0; i < big.size(); ++i) big[i] = (char)('A' + i % 26);
+    send(peer, big.data(), big.size(), 0);
+    usleep(20000);
+    t.push(netCmd(0x10, {h, lo(1472), hi(1472)}));
+    t.waitIdle();
+    t.readPart();
+    EXPECT_EQ(t.data.size(), 895u);
+    EXPECT_EQ(t.status, std::string(""));
+    EXPECT_EQ(t.r(0xDF1C) & 0x30, 0x30);            // more
+    std::string all = t.data;
+    t.w(0xDF1C, 0x02);
+    t.readPart();
+    all += t.data;
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    EXPECT_EQ(t.r(0xDF1C) & 0x30, 0x20);
+    t.w(0xDF1C, 0x02);
+    EXPECT_EQ(all.size(), 2u + 1472);
+    EXPECT_EQ(all.substr(0, 2), std::string("\xC0\x05", 2));
+    for (size_t i = 2; i < all.size(); ++i) if (all[i] != big[i - 2]) { printf("diff at %zu: %02X vs %02X, len %zu\n", i, (uint8_t)all[i], (uint8_t)big[i-2], all.size()); break; }
+    EXPECT_EQ(all.substr(2), big.substr(0, 1472));
+    readUntil(t, h, 1472);
+    EXPECT_EQ(t.all.substr(2), big.substr(1472));
+    // The peer closes: CONNECTION CLOSED, and the handle is gone
+    close(peer);
+    readUntil(t, h, 100);
+    EXPECT_EQ(t.status, std::string("01,CONNECTION CLOSED BY HOST"));
+    t.run(netCmd(0x10, {h, 100, 0}));
+    EXPECT_EQ(t.status, std::string("02,NO DATA: 9"));
+    // A C64 reset closes the program's sockets
+    t.run(netCmd(0x07, {lo(port), hi(port)}, "127.0.0.1"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    const int peer3 = accept(server, nullptr, nullptr);
+    t.uci.reset();
+    EXPECT_EQ(recvAll(peer3, 1), std::string(""));  // EOF
+    close(peer3);
+    // The UDP commands refuse a TCP handle
+    t.run(netCmd(0x07, {lo(port), hi(port)}, "127.0.0.1"));
+    const uint8_t h2 = (uint8_t)t.all[0];
+    t.run(netCmd(0x18, {h2, 10, 0}));
+    EXPECT_EQ(t.status, std::string("81,INVALID PARAMS"));
+    t.run(netCmd(0x09, {h2}));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    close(server);
+}
+
+TEST_CASE(u64_cmdif_network_udp) {
+    Rig t;
+    t.uci.setOption("network", "on", t.err);
+    uint16_t p = 0, q = 0;
+    const int a = boundSocket(SOCK_DGRAM, &p), b = boundSocket(SOCK_DGRAM, &q);
+    // OPEN_UDP_LOCAL: the handle and the port bound
+    t.run(netCmd(0x0A, {lo(p), hi(p), 0, 0}, "127.0.0.1"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    ASSERT(t.all.size() == 3);
+    const uint8_t h = (uint8_t)t.all[0];
+    const uint16_t local = (uint16_t)((uint8_t)t.all[1] | ((uint8_t)t.all[2] << 8));
+    EXPECT_TRUE(local != 0);
+    t.run(netCmd(0x11, {h}, "PING"));
+    EXPECT_EQ(t.all, std::string("\x04\x00", 2));
+    uint16_t from = 0;
+    EXPECT_EQ(recvAll(a, 4, &from), std::string("PING"));
+    EXPECT_EQ(from, local);
+    sendUdp(a, local, "PONG");
+    readUntil(t, h, 100);
+    EXPECT_EQ(t.all, std::string("\x04\x00PONG", 6));
+    // A datagram longer than the read: the rest is gone, and the status says so
+    sendUdp(a, local, "0123456789");
+    readUntil(t, h, 4);
+    EXPECT_EQ(t.all, std::string("\x04\x00" "0123", 6));
+    EXPECT_EQ(t.status, std::string("04,DATAGRAM TRUNCATED: 10"));
+    // The connected socket takes only its peer's datagrams
+    sendUdp(b, local, "NOPE");
+    usleep(20000);
+    t.run(netCmd(0x10, {h, 100, 0}));
+    EXPECT_EQ(t.status, std::string("02,NO DATA: 11"));
+    // RECV_FROM: the count, the source, the data
+    sendUdp(a, local, "XY");
+    for (int i = 0; i < 200; ++i) {
+        t.run(netCmd(0x18, {h, 100, 0}));
+        if (t.status == "00,OK") break;
+        usleep(5000);
+    }
+    EXPECT_EQ(t.all, std::string("\x02\x00\x7F\x00\x00\x01", 6) + (char)lo(p) + (char)hi(p) + "XY");
+    // SEND_TO another address; the peer stays
+    t.run(netCmd(0x17, {h, 127, 0, 0, 1, lo(q), hi(q)}, "TO-B"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    EXPECT_EQ(recvAll(b, 4), std::string("TO-B"));
+    t.run(netCmd(0x17, {h, 0, 0, 0, 0, lo(q), hi(q)}, "X"));
+    EXPECT_EQ(t.status, std::string("82,PARAMETER(S) OUT OF RANGE"));
+    // SET_PEER none: any source, WRITE refused (EDESTADDRREQ = 121 in newlib)
+    t.run(netCmd(0x19, {h, 0, 0, 0, 0, 0, 0}));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    EXPECT_EQ(t.all, std::string(1, (char)h) + (char)lo(local) + (char)hi(local));
+    t.run(netCmd(0x11, {h}, "X"));
+    EXPECT_EQ(t.all, std::string("\xFF\xFF", 2));
+    EXPECT_EQ(t.status, std::string("12,SEND ERROR: 121"));
+    sendUdp(b, local, "ANY");
+    readUntil(t, h, 100);
+    EXPECT_EQ(t.all, std::string("\x03\x00" "ANY", 5));
+    t.run(netCmd(0x19, {h, 127, 0, 0, 1, 0, 0}));
+    EXPECT_EQ(t.status, std::string("82,PARAMETER(S) OUT OF RANGE"));
+    t.run(netCmd(0x09, {h}));
+    // OPEN_UDP_LOCAL's refusals
+    t.run(netCmd(0x0A, {0, 0, 0, 0}, "127.0.0.1"));
+    EXPECT_EQ(t.status, std::string("82,PARAMETER(S) OUT OF RANGE"));
+    t.run(netCmd(0x0A, {lo(p), hi(p), 64, 0}, "127.0.0.1"));
+    EXPECT_EQ(t.status, std::string("89,PORT IN USE"));
+    t.run(netCmd(0x0A, {lo(p), hi(p), lo(q), hi(q)}, "127.0.0.1"));
+    EXPECT_EQ(t.status, std::string("89,PORT IN USE"));
+    t.run(netCmd(0x0A, {lo(p), hi(p), 0, 0}));
+    EXPECT_EQ(t.status, std::string("81,INVALID PARAMS"));
+    // 0.0.0.0: receives from any address with the given source port, sends nothing
+    t.run(netCmd(0x0A, {lo(p), hi(p), 0, 0}, std::string("0.0.0.0\0", 8)));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    const uint8_t r0 = (uint8_t)t.all[0];
+    const uint16_t l0 = (uint16_t)((uint8_t)t.all[1] | ((uint8_t)t.all[2] << 8));
+    sendUdp(b, l0, "WRONG");
+    sendUdp(a, l0, "RIGHT");
+    readUntil(t, r0, 100);
+    EXPECT_EQ(t.all, std::string("\x05\x00RIGHT", 7));
+    t.run(netCmd(0x11, {r0}, "X"));
+    EXPECT_EQ(t.status, std::string("12,SEND ERROR: 121"));
+    t.run(netCmd(0x09, {r0}));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    close(a);
+    close(b);
 }
