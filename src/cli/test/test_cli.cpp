@@ -972,10 +972,37 @@ TEST_CASE(cli_run_until_ready) {
     EXPECT_TRUE(output.find("Back at READY after") != std::string::npos);
     EXPECT_EQ(bus->peek8(0xC000), 0x01);                // the program ran
     ASSERT(ctx.machine->atReadyPrompt());
-    // At READY with nothing typed: READY. never goes, so the limit stops it
+    // At READY with nothing typed: BASIC waits for a line, never back in its
+    // main loop, so the limit stops it
     output.clear();
     cli.processLine("run ready 200000");
     EXPECT_TRUE(output.find("Stopped after 200000 steps, not back at READY") != std::string::npos);
+    // (#531) by BASIC's main loop (IMAIN), not the screen: a program that prints
+    // READY. and goes on is run to its end; one that ends with the screen in
+    // bitmap mode (no READY. to see) stops when BASIC is back
+    EXPECT_EQ(ctx.machine->readyVector, 0x0302);
+    auto runProgram = [&](const std::vector<uint8_t>& prg) {
+        {
+            std::ofstream f(path, std::ios::binary);
+            f.write((const char*)prg.data(), (std::streamsize)prg.size());
+        }
+        cli.processLine("load " + path);
+        output.clear();
+        cli.processLine("type RUN\\n");
+        cli.processLine("run ready 40000000");
+    };
+    bus->write8(0xC000, 0x00);
+    // 10 PRINT"READY.":FORI=1TO500:NEXT:POKE49152,2
+    runProgram({0x01, 0x08, 0x23, 0x08, 0x0A, 0x00, 0x99, '"', 'R', 'E', 'A', 'D', 'Y', '.', '"', ':',
+                0x81, 'I', 0xB2, '1', 0xA4, '5', '0', '0', ':', 0x82, ':', 0x97, '4', '9', '1', '5', '2', ',', '2',
+                0x00, 0x00, 0x00});
+    EXPECT_TRUE(output.find("Back at READY after") != std::string::npos);
+    EXPECT_EQ(bus->peek8(0xC000), 0x02);                // to the end, past its own READY.
+    // 10 POKE53265,59:POKE49152,3   (bitmap mode: the screen shows no READY.)
+    runProgram({0x01, 0x08, 0x18, 0x08, 0x0A, 0x00, 0x97, '5', '3', '2', '6', '5', ',', '5', '9', ':',
+                0x97, '4', '9', '1', '5', '2', ',', '3', 0x00, 0x00, 0x00});
+    EXPECT_TRUE(output.find("Back at READY after") != std::string::npos);
+    EXPECT_EQ(bus->peek8(0xC000), 0x03);
     output.clear();
     cli.processLine("run ready x");
     EXPECT_TRUE(output.find("Usage: run ready") != std::string::npos);

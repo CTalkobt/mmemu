@@ -659,6 +659,14 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
         const uint64_t STATUS_INTERVAL = 100000; // Report status every 100k steps
         uint64_t nextStatusAt = STATUS_INTERVAL;
         bool leftReady = false, backAtReady = false;
+        // (#531) BASIC's main loop: run ready stops when the PC reaches the entry
+        // its IMAIN vector holds, after leaving it; the vector read again every
+        // 1024 steps (a program may move it); else the screen scan below
+        const int readyVector = untilReady ? m_ctx.machine->readyVector : -1;
+        auto mainEntry = [&]() -> uint32_t {
+            return m_ctx.bus->peek8((uint32_t)readyVector) | (uint32_t)m_ctx.bus->peek8((uint32_t)readyVector + 1) << 8;
+        };
+        uint32_t mainAt = readyVector >= 0 ? mainEntry() : 0;
         // Real time (#169): sleep whenever emulated time gets ahead of the wall
         // clock, unless the machine runs at max (`speed max`).
         machine_speed::RealTimePacer pacer;
@@ -679,9 +687,17 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
             ++steps;
             if (!breakpointOnly && m_ctx.cpu->isProgramEnd(m_ctx.bus)) break;
             if (maxSteps > 0 && steps >= maxSteps) break;
+            if (readyVector >= 0) {
+                if ((m_ctx.cpu->pc() & 0xFFFF) == mainAt) {
+                    if (leftReady) { backAtReady = true; break; }
+                } else {
+                    leftReady = true;
+                }
+                if ((steps & 1023) == 0) mainAt = mainEntry();
+            }
             // (the screen is scanned every 1024 steps: READY. stays up while the
             // typed RUN is taken, so first it has to go)
-            if (untilReady && (steps & 1023) == 0) {
+            else if (untilReady && (steps & 1023) == 0) {
                 const bool ready = m_ctx.machine->atReadyPrompt();
                 if (!ready) leftReady = true;
                 else if (leftReady) { backAtReady = true; break; }
@@ -697,6 +713,17 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
                                                   : toHex(pc >> 20, 2) + ":" + toHex(pc & 0xFFFFF, 5);
                 m_output("  " + std::to_string(steps) + " steps, PC=$" + at + "\n");
                 nextStatusAt += STATUS_INTERVAL;
+            }
+        }
+        // (#531) BASIC is back in its main loop: run on until its prompt shows (the
+        // cursor under READY., what `load` at READY wants), at most ~2M steps (a
+        // bitmap screen never shows it)
+        if (backAtReady && readyVector >= 0) {
+            for (uint64_t n = 0; n < 2000000 && !g_interrupted && !m_ctx.dbg->isPaused(); ++n) {
+                if ((n & 1023) == 0 && m_ctx.machine->atReadyPrompt()) break;
+                if (m_ctx.machine->schedulerStep) m_ctx.machine->schedulerStep(*m_ctx.machine);
+                else m_ctx.cpu->step();
+                ++steps;
             }
         }
         if (g_interrupted) {
@@ -3821,7 +3848,8 @@ void CliInterpreter::printHelpCategory(const std::string& category) {
                  "                        e.g., 'run 5000000' runs 5M steps, 'run 2048' runs from 2048\n"
                  "  run breakpoint      - Run until next breakpoint (ignores program end)\n"
                  "  run ready [n]       - Run until back at BASIC's READY. after the program left it\n"
-                 "                        (a program RUN from READY that returns; at most n steps)\n"
+                 "                        (a program RUN from READY that returns; at most n steps;\n"
+                 "                        BASIC's main loop reached, by its IMAIN vector, where there is one)\n"
                  "  step [n]            - Step CPU N times, or to next source line if no arg\n"
                  "                        step 5 executes 5 instructions (CPU-level)\n"
                  "                        step (no arg) steps to next source line, following calls\n"
