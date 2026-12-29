@@ -6,19 +6,24 @@
 #include "libmem/main/ibus.h"
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
 class MOS6502;
 class VIA6522;
+class CIA6526;
+class Wd17xx;
 class SharedIrqManager;
 
 /**
- * A true-drive Commodore 1541 (#341): its own 6502 at 1 MHz running the DOS
- * ROM, 2K of RAM, VIA1 at $1800 (the serial bus) and VIA2 at $1C00 (the disk
- * head), and a disk as GCR tracks under a rotating head.
+ * A true Commodore drive: a 1541 (#341), 1571 or 1581 (#425) with its own
+ * 6502 running the DOS ROM. The wiring follows the C64 Ultimate's
+ * cpu_part_1571.vhd and cpu_part_1581.vhd.
  *
+ * 1541: 2K of RAM, VIA1 at $1800 (the serial bus) and VIA2 at $1C00 (the
+ * disk head), a disk as GCR tracks under a rotating head, 1 MHz.
  *  - The serial bus: VIA1 PB1/PB3 pull DATA/CLK low through 7406s, PB0/PB2/
  *    PB7 read DATA, CLK and ATN (1 = low), PB5/PB6 the device number
  *    jumpers; ATN also goes to CA1. DATA is pulled low too while ATN and
@@ -29,22 +34,48 @@ class SharedIrqManager;
  *    motor, PB3 the LED, PB4 write protect (0 = protected), PB5/PB6 the
  *    speed zone, PB7 SYNC (0 = found); PA the byte under the head, CA2 the
  *    byte-ready enable to the CPU's SO pin, CB2 read (1) or write (0). The
- *    disk turns once every 200,000 cycles (300 rpm), and the head reads or
- *    writes the track's bit cells as they pass: ten 1 bits are a SYNC, and
- *    a byte is ready every 8 bits after one, setting V when SO is enabled.
- *    The head follows the stepper with inertia, and keeps its angle.
+ *    disk turns once every 200 ms (300 rpm), and the head reads or writes
+ *    the track's bit cells as they pass: ten 1 bits are a SYNC, and a byte
+ *    is ready every 8 bits after one, setting V when SO is enabled. The
+ *    head follows the stepper with inertia, and keeps its angle.
+ *
+ * 1571: the 1541's VIAs and head, the 32K ROM at $8000, a WD1770 at $2000
+ * (MFM disks: none are mounted) and a 6526 CIA at $4000 (fast serial: its
+ * SP and CNT; FLAG is ATN; its IRQ reaches the CPU, as on the real board and
+ * not the Ultimate's). VIA1 port A: PA0 track 0 sensor (0 = on track 1),
+ * PA1 the fast serial direction (1 = out), PA2 the side, PA5 2 MHz, PA7
+ * byte ready (0 = a byte, held until VIA2's port A is read or written; with
+ * SO enabled). Double-sided: the side picks the head. $0800-$17FF read $FF.
+ *
+ * 1581: 8K of RAM, a CIA at $4000 and a WD1772 at $6000 (MFM, D81), 2 MHz,
+ * $2000-$3FFF read $FF. CIA port A: PA0 side (0 = side 0: the D81's
+ * sectors 0-19, on the real drive's head 1), PA1 ready (0 =
+ * motor on and a disk in), PA2 motor (0 = on), PA3-4 the device number
+ * jumpers, PA5 power LED, PA6 activity LED, PA7 disk change (0 = the disk
+ * was changed; a step with a disk in clears it). Port B: PB0 DATA in, PB1
+ * DATA out, PB2 CLK in, PB3 CLK out, PB4 ATN acknowledge (DATA is pulled
+ * while it and ATN are both asserted), PB5 fast serial direction, PB6 write
+ * protect (0 = protected), PB7 ATN in; FLAG is ATN, and the CIA's IRQ the
+ * CPU's.
  *
  * Images: D64 (35-42 tracks, with or without error bytes) encoded with
- * VICE's layout and skew; G64 as stored. Writes go to the tracks in memory,
- * and from them back to a D64 file when the head leaves the track or on
- * eject.
+ * VICE's layout and skew; G64 as stored; P64 as bit cells. A 1571 also
+ * takes D71 (side 1's headers numbered 36-70) and G71; a 1581 D81. Writes
+ * go back to a D64/D71 when the head leaves the track or on eject, and to
+ * a D81 half a second after the controller last wrote, or on eject.
  *
- * Time: tick() is in the host's cycles (setClockHz); the drive runs its
- * instructions up to the same time, its VIAs and head a cycle at a time.
+ * Fast serial (the C128): bytes, not bits. setFastSerialOut() gets each
+ * byte the CIA shifts out while the direction is out; fastByteFromHost()
+ * shifts one into it while the direction is in.
+ *
+ * Time: tick() is in the host's cycles (setClockHz). The drive counts half
+ * microseconds: a CPU cycle is 2 of them at 1 MHz, 1 at 2 MHz. It runs its
+ * instructions up to the host's time, its chips and head a CPU cycle at a
+ * time.
  */
 class Drive1541 : public IOHandler, public IPortDevice {
 public:
-    explicit Drive1541(int unit = 8);
+    explicit Drive1541(int unit = 8, int model = 1541);
     ~Drive1541() override;
 
     const char* name() const override { return m_name.c_str(); }
@@ -67,9 +98,17 @@ public:
     bool getDiskStatus(int unit, int& track, int& sector, bool& led) override;
     std::string getMountedDiskPath(int unit) override { return unit == m_unit ? m_path : ""; }
 
-    /** The DOS ROM (16K, $C000-$FFFF); false if it can't be read. */
+    /** 1541, 1571 or 1581: loads that DOS ROM (romPath) and resets; the
+     *  disk is ejected. False (nothing changed) for another number or a
+     *  ROM that can't be read. */
+    bool setModel(int model);
+    int model() const { return m_model; }
+    /** Whether the model takes an image (by its extension, lower case, no dot). */
+    static bool takesImage(int model, const std::string& ext);
+    /** The DOS ROM (16K for the 1541, 32K for the others); false if it can't be read. */
     bool loadRom(const std::string& path);
     bool romLoaded() const { return m_romLoaded; }
+    static std::string romPath(int model);
 
     // IPortDevice: the computer's CIA port
     uint8_t readPort() override;
@@ -77,17 +116,30 @@ public:
     void setDdr(uint8_t d) override { m_hostDdr = d; hostLines(); }
     uint8_t peekPort() override { return hostView(); }
 
-    /** The drive's CPU, bus and VIAs (inspection, tests). */
+    /** Fast serial (1571, 1581): bytes the drive shifts out to the computer. */
+    void setFastSerialOut(std::function<void(uint8_t)> out) { m_fastOut = std::move(out); }
+    /** A byte the computer shifted out on fast serial. */
+    void fastByteFromHost(uint8_t b);
+
+    /** The drive's CPU, bus and chips (inspection, tests). */
     MOS6502* cpu() const { return m_cpu.get(); }
     IBus* bus() const;
+    Wd17xx* fdc() const { return m_wd.get(); }
     int halfTrack() const { return m_halfTrack; }
-    uint64_t driveCycles() const { return m_clock; }
+    int side() const { return m_side; }
+    /** 1 or 2 (MHz). */
+    int cpuMhz() const { return cpuUnits() == 1 ? 2 : 1; }
+    /** CPU cycles run. */
+    uint64_t driveCycles() const { return m_cycles; }
 
 private:
     class Bus;
     class Via1Port;
+    class Via1PortA;
     class Via2PortA;
     class Via2PortB;
+    class CiaPortA;
+    class CiaPortB;
     struct Line : public ISignalLine {
         bool level = true;
         bool get() const override { return level; }
@@ -98,44 +150,70 @@ private:
     void hostLines();
     void driveLines(bool clk, bool data, bool atna);
     void catchUp();
+    void stepCpu();
     uint8_t hostView() const;
+    bool ackPulls(bool atn, bool atna) const {
+        return m_model == 1581 ? (atn && atna) : (atn != atna);
+    }
     void runDevicesTo(uint64_t t);
-    void diskCycle();
+    void diskStep(uint32_t units);
     void stepper(uint8_t phase);
     void headMotion();
+    std::vector<uint8_t>& track(int halfTrack) { return m_tracks[(size_t)(m_side * 84 + halfTrack)]; }
+    const std::vector<uint8_t>& track(int halfTrack) const { return m_tracks[(size_t)(m_side * 84 + halfTrack)]; }
     size_t trackSize(int halfTrack) const;
     void loadTrack();
     void flushTrack();
+    void flushD81();
+    void setSide(int side);
     uint8_t via1Pins() const;
+    uint8_t ciaPbPins() const;
+    uint8_t ciaPaPins() const;
+    int cpuUnits() const;
+    bool fastDirOut() const;
+    bool mountGcr(const std::string& ext, std::vector<uint8_t>& data, bool& protect);
+    bool mountD81(std::vector<uint8_t>& data);
 
     std::string m_name = "Drive8";
     int m_unit = 8;
+    int m_model = 1541;
     uint32_t m_hostHz = 985248;
-    uint64_t m_frac = 0;           // host cycles * 1e6, mod m_hostHz
-    uint64_t m_target = 0;         // drive cycles the host has reached
-    uint64_t m_clock = 0;          // drive cycles run (instructions)
-    uint64_t m_devClock = 0;       // drive cycles the VIAs and head have run
+    // Time in half microseconds ("units"): the host's cycles in units (a
+    // remainder in host cycles * 2e6 mod hostHz), what the CPU has run, and
+    // what the chips and head have run
+    uint64_t m_frac = 0;
+    uint64_t m_target = 0;
+    uint64_t m_clock = 0;
+    uint64_t m_devClock = 0;
     uint64_t m_instrStart = 0;
+    uint32_t m_instrUnits = 2;     // units a CPU cycle takes in this instruction
+    uint64_t m_cycles = 0;         // CPU cycles run
     uint64_t m_hostCycles = 0;     // host cycles ticked
-    // Exact time for the serial bus: a host cycle is 1,000,000 units, a
-    // drive cycle m_hostHz; an access is stamped with its cycle's end
-    uint64_t hostNow() const { return m_hostCycles * 1000000ULL; }
+    // Exact time for the serial bus: a host cycle is 2,000,000 units, a
+    // drive unit m_hostHz; an access is stamped with its cycle's end
+    uint64_t hostNow() const { return m_hostCycles * 2000000ULL; }
     uint64_t driveAt(uint64_t devClock) const { return devClock * (uint64_t)m_hostHz; }
 
     std::unique_ptr<MOS6502> m_cpu;
     std::unique_ptr<Bus> m_bus;
     std::unique_ptr<VIA6522> m_via1, m_via2;
+    std::unique_ptr<CIA6526> m_cia;
+    std::unique_ptr<Wd17xx> m_wd;
     std::unique_ptr<SharedIrqManager> m_irq;
     std::unique_ptr<Via1Port> m_via1Port;
+    std::unique_ptr<Via1PortA> m_via1A;
     std::unique_ptr<Via2PortA> m_via2A;
     std::unique_ptr<Via2PortB> m_via2B;
+    std::unique_ptr<CiaPortA> m_ciaA;
+    std::unique_ptr<CiaPortB> m_ciaB;
     Line m_soe, m_mode;            // VIA2 CA2 (SO enable), CB2 (1 = read)
-    uint8_t m_ram[0x800] = {};
-    uint8_t m_rom[0x4000] = {};
+    uint8_t m_ram[0x2000] = {};
+    uint8_t m_rom[0x8000] = {};
     bool m_romLoaded = false;
+    std::function<void(uint8_t)> m_fastOut;
 
     // The serial bus (true = pulled low). Each side's changes are stamped
-    // with the time (in drive cycles) they happen and seen by the other side
+    // with the time (in drive units) they happen and seen by the other side
     // from that time: the drive runs a little behind and catches up when the
     // computer reads or writes the port, so the fast loaders' 2-bit
     // transfers, timed to the cycle, come out right.
@@ -148,25 +226,28 @@ private:
     DriveLines m_driveSeen;                    // ... as the computer sees them
     std::deque<std::pair<uint64_t, HostLines>> m_hostEvents;
     std::deque<std::pair<uint64_t, DriveLines>> m_driveEvents;
-    bool m_atnSeen = false;                    // ATN as VIA1 CA1 last got it
+    bool m_atnSeen = false;                    // ATN as VIA1 CA1 / CIA FLAG last got it
 
     // The disk
     std::string m_path;
-    bool m_isD64 = false, m_d64Errors = false;
-    int m_d64Tracks = 0;
-    std::vector<uint8_t> m_image;              // the D64's bytes
-    std::vector<std::vector<uint8_t>> m_tracks; // GCR by half-track (empty: none)
+    enum class Image { None, Gcr, D64, D71, D81 };
+    Image m_kind = Image::None;
+    bool m_d64Errors = false;
+    int m_d64Tracks = 0;                       // tracks a side of the D64/D71
+    std::vector<uint8_t> m_image;              // the D64's / D71's bytes
+    std::vector<std::vector<uint8_t>> m_tracks; // GCR by side * 84 + half-track
     std::vector<bool> m_dirty;
     bool m_writeProtect = false;
+    int m_side = 0;                            // 1571: the head (VIA1 PA2)
     int m_halfTrack = 34;                      // track 18
     uint8_t m_phase = 0;                       // the phase the head is at
     uint8_t m_coil = 0;                        // the stepper coil's phase (VIA2 PB0-1)
     uint64_t m_coilSince = 0;                  // when the coil last changed
-    static constexpr uint64_t STEP_CYCLES = 1000;
+    static constexpr uint64_t STEP_UNITS = 2000;          // 1 ms
     // The head: the bit cell under it, the rotation (a turn is
-    // ROTATION_CYCLES, the track's 8 * size cells pass in it), and the
+    // ROTATION_UNITS, the track's 8 * size cells pass in it), and the
     // read/write shift register
-    static constexpr uint32_t ROTATION_CYCLES = 200000;   // 300 rpm at 1 MHz
+    static constexpr uint32_t ROTATION_UNITS = 400000;    // 300 rpm
     size_t m_pos = 0;                          // bit cell under the head
     uint32_t m_rot = 0;                        // the rotation's remainder
     uint16_t m_readShift = 0;                  // the last 10 bits read
@@ -175,4 +256,8 @@ private:
     uint8_t m_noCell = 0;                      // no disk: no flux
     uint8_t m_readByte = 0;                    // VIA2 PA's input
     bool m_sync = false;
+    bool m_byteReady = false;                  // 1571: VIA1 PA7's latch (true = a byte)
+    // 1581
+    bool m_diskChanged = true;                 // CIA PA7 low
+    uint64_t m_d81FlushAt = 0;                 // drive units: write the D81 back
 };

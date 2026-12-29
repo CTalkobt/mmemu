@@ -1580,9 +1580,16 @@ TEST_CASE(c64u_true_drive_mode) {
         delete desc;
         return;
     }
-    EXPECT_TRUE(!a->setOption("type", "1581", err));       // a true 1541 only
+    // The type picks the true drive's model; a D64 makes a 1581 a 1541
+    std::string line;
+    ASSERT(a->setOption("type", "1581", err));
+    a->deviceCommand("drives", {}, line);
+    EXPECT_TRUE(line.find(", 1581,") != std::string::npos);
     EXPECT_TRUE(!a->mountDisk(8, dir));                     // no host folders
     ASSERT(a->mountDisk(8, path));
+    line.clear();
+    a->deviceCommand("drives", {}, line);
+    EXPECT_TRUE(line.find(", 1541,") != std::string::npos);
     ASSERT(b->setOption("power", "on", err));
     ASSERT(b->mountDisk(9, dir));
     desc->onReset(*desc);
@@ -1611,6 +1618,189 @@ TEST_CASE(c64u_true_drive_mode) {
     std::remove(path.c_str());
     std::remove((dir + "/other.prg").c_str());
     ::rmdir(dir.c_str());
+}
+
+// A D71 (#425): side 0 as writeHelloD64's but for the double-sided flag
+// (BAM byte 3) and HELLO's block on track 53 (side 1's track 18)
+static void writeHelloD71(const std::string& path) {
+    std::vector<uint8_t> d71(2 * 174848, 0);
+    auto sector = [&](int t, int s) -> uint8_t* {
+        size_t at = 0;
+        for (int k = 1; k < t; ++k) {
+            const int z = (k - 1) % 35 + 1;
+            at += (size_t)(z <= 17 ? 21 : z <= 24 ? 19 : z <= 30 ? 18 : 17) * 256;
+        }
+        return &d71[at + (size_t)s * 256];
+    };
+    uint8_t* bam = sector(18, 0);
+    bam[0] = 18; bam[1] = 1; bam[2] = 'A'; bam[3] = 0x80;    // double-sided
+    for (int i = 0; i < 16; ++i) bam[0x90 + i] = 0xA0;
+    std::memcpy(&bam[0x90], "TEST", 4);
+    bam[0xA2] = 'A'; bam[0xA3] = 'B'; bam[0xA4] = 0xA0; bam[0xA5] = '2'; bam[0xA6] = 'A';
+    uint8_t* dir = sector(18, 1);
+    dir[0] = 0; dir[1] = 0xFF;
+    dir[2] = 0x82; dir[3] = 53; dir[4] = 0;                 // PRG at 53/0
+    for (int i = 0; i < 16; ++i) dir[5 + i] = 0xA0;
+    std::memcpy(&dir[5], "HELLO", 5);
+    dir[30] = 1;
+    uint8_t* f = sector(53, 0);
+    const uint8_t prg[] = {0x00, 0xC0, 0xDE, 0xAD, 0xBE, 0xEF};
+    f[0] = 0; f[1] = (uint8_t)(1 + sizeof prg);
+    std::memcpy(&f[2], prg, sizeof prg);
+    std::ofstream o(path, std::ios::binary);
+    o.write((const char*)d71.data(), (std::streamsize)d71.size());
+}
+
+// A D81 (#425): header 40/0 ("TEST", ID "AB"), BAM 40/1-2 (all free but the
+// directory track's first four sectors and 39/0), directory 40/3 with
+// HELLO at 39/0: $C000 DE AD BE EF
+static void writeHelloD81(const std::string& path) {
+    std::vector<uint8_t> d81(819200, 0);
+    auto sector = [&](int t, int s) -> uint8_t* { return &d81[((size_t)(t - 1) * 40 + (size_t)s) * 256]; };
+    uint8_t* h = sector(40, 0);
+    h[0] = 40; h[1] = 3; h[2] = 'D';
+    for (int i = 4; i < 0x1D; ++i) h[i] = 0xA0;
+    std::memcpy(&h[4], "TEST", 4);
+    h[0x16] = 'A'; h[0x17] = 'B'; h[0x19] = '3'; h[0x1A] = 'D';
+    for (int part = 0; part < 2; ++part) {
+        uint8_t* b = sector(40, 1 + part);
+        b[0] = part ? 0 : 40; b[1] = part ? 0xFF : 2;
+        b[2] = 'D'; b[3] = 0xBB; b[4] = 'A'; b[5] = 'B'; b[6] = 0xC0;
+        for (int k = 0; k < 40; ++k) {
+            const int t = part * 40 + k + 1;
+            uint8_t* e = &b[0x10 + k * 6];
+            uint64_t bits = (1ull << 40) - 1;
+            if (t == 40) bits &= ~0xFull;
+            if (t == 39) bits &= ~1ull;
+            e[0] = (uint8_t)__builtin_popcountll(bits);
+            for (int i = 0; i < 5; ++i) e[1 + i] = (uint8_t)(bits >> (8 * i));
+        }
+    }
+    uint8_t* dir = sector(40, 3);
+    dir[0] = 0; dir[1] = 0xFF;
+    dir[2] = 0x82; dir[3] = 39; dir[4] = 0;
+    for (int i = 0; i < 16; ++i) dir[5 + i] = 0xA0;
+    std::memcpy(&dir[5], "HELLO", 5);
+    dir[30] = 1;
+    uint8_t* f = sector(39, 0);
+    const uint8_t prg[] = {0x00, 0xC0, 0xDE, 0xAD, 0xBE, 0xEF};
+    f[0] = 0; f[1] = (uint8_t)(1 + sizeof prg);
+    std::memcpy(&f[2], prg, sizeof prg);
+    std::ofstream o(path, std::ios::binary);
+    o.write((const char*)d81.data(), (std::streamsize)d81.size());
+}
+
+// A C64 with a true drive of `model` on CIA2 loading HELLO from `path`,
+// after typing `before` (a command, or empty), then typing `after`'s
+// commands; true if it loaded
+static bool trueDriveLoad(int model, const std::string& path, const std::string& before,
+                          const std::vector<std::string>& after = {}) {
+    auto* desc = MachineRegistry::instance().createMachine("c64");
+    if (!desc) return false;
+    Drive1541 drive(8, model);
+    if (!drive.romLoaded()) { printf("  (skipped: no %s)\n", Drive1541::romPath(model).c_str()); delete desc; return true; }
+    drive.setClockHz(985248);
+    IOHandler* cia2 = desc->ioRegistry->findHandler("CIA2");
+    cia2->setPortADevice(&drive);
+    desc->ioRegistry->registerHandler(&drive);
+    bool ok = drive.mountDisk(8, path);
+    desc->onReset(*desc);
+    IBus* bus = desc->buses[0].bus;
+    uint64_t cycles = 0;
+    while (cycles < 2500000) cycles += (uint64_t)desc->schedulerStep(*desc);
+    int ready = readyCount(bus);
+    if (!before.empty()) {
+        typeKeys(desc, bus, before + "\r", cycles);
+        const uint64_t until = cycles + 30000000;
+        while (readyCount(bus) <= ready && cycles < until) cycles += (uint64_t)desc->schedulerStep(*desc);
+        ready = readyCount(bus);
+    }
+    typeKeys(desc, bus, "LOAD\"HELLO\",8,1\r", cycles);
+    const uint64_t until = cycles + 40000000;
+    while (readyCount(bus) <= ready && cycles < until) cycles += (uint64_t)desc->schedulerStep(*desc);
+    ok = ok && bus->peek8(0xC000) == 0xDE && bus->peek8(0xC003) == 0xEF && (bus->peek8(0x90) & 0xBF) == 0;
+    for (const std::string& cmd : after) {
+        ready = readyCount(bus);
+        typeKeys(desc, bus, cmd + "\r", cycles);
+        const uint64_t end = cycles + 60000000;
+        while (readyCount(bus) <= ready && cycles < end) cycles += (uint64_t)desc->schedulerStep(*desc);
+    }
+    // A second more for the drive to finish (a D81 goes back half a second
+    // after the last write)
+    for (const uint64_t end = cycles + 1500000; cycles < end;) cycles += (uint64_t)desc->schedulerStep(*desc);
+    drive.ejectDisk(8);
+    desc->ioRegistry->unregisterHandler(&drive);
+    delete desc;
+    return ok;
+}
+
+static bool fileHas(const std::string& path, const std::string& what) {
+    std::ifstream f(path, std::ios::binary);
+    const std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return all.find(what) != std::string::npos;
+}
+
+// A true 1571 (#425): from a D64 in 1541 mode, as a C64 starts it; a D71's
+// side 1 once "U0>M1" puts it in 1571 mode (in 1541 mode track 53 is out of
+// range, so the load fails)
+TEST_CASE(c64_true_1571_kernal_load) {
+    ensureRegistriesAndLoad();
+    const std::string d64 = "/tmp/mmemu_test_true1571_" + std::to_string((long)getpid()) + ".d64";
+    const std::string d71 = "/tmp/mmemu_test_true1571_" + std::to_string((long)getpid()) + ".d71";
+    writeHelloD64(d64);
+    writeHelloD71(d71);
+    EXPECT_TRUE(trueDriveLoad(1571, d64, ""));
+    EXPECT_TRUE(!trueDriveLoad(1571, d71, ""));
+    EXPECT_TRUE(trueDriveLoad(1571, d71, "OPEN1,8,15,\"U0>M1\":CLOSE1", {"NEW", "SAVE\"NEWFILE\",8"}));
+    EXPECT_TRUE(fileHas(d71, "NEWFILE\xA0"));            // written back into the D71
+    std::remove(d64.c_str());
+    std::remove(d71.c_str());
+}
+
+// A true 1581 (#425): the KERNAL loads from a D81 through the 1581's DOS,
+// its CIA and WD1772
+TEST_CASE(c64_true_1581_kernal_load) {
+    ensureRegistriesAndLoad();
+    const std::string d81 = "/tmp/mmemu_test_true1581_" + std::to_string((long)getpid()) + ".d81";
+    writeHelloD81(d81);
+    EXPECT_TRUE(trueDriveLoad(1581, d81, "", {"NEW", "SAVE\"NEWFILE\",8"}));
+    EXPECT_TRUE(fileHas(d81, "NEWFILE\xA0"));            // the WD1772's writes reach the D81
+    std::remove(d81.c_str());
+}
+
+// The C64U's drive A in true mode (#425): a D81 makes it a true 1581, which
+// loads; a D71 a true 1571
+TEST_CASE(c64u_true_drive_models) {
+    ensureRegistriesAndLoad();
+    const std::string d81 = "/tmp/mmemu_test_c64u_1581_" + std::to_string((long)getpid()) + ".d81";
+    writeHelloD81(d81);
+    auto* desc = MachineRegistry::instance().createMachine("c64u");
+    ASSERT(desc != nullptr);
+    IOHandler* a = desc->ioRegistry->findHandler("DriveA");
+    ASSERT(a != nullptr);
+    std::string err, line;
+    if (!a->setOption("mode", "true", err)) { printf("  (skipped: %s)\n", err.c_str()); delete desc; return; }
+    ASSERT(a->mountDisk(8, d81));
+    a->deviceCommand("drives", {}, line);
+    EXPECT_TRUE(line.find(", 1581, true drive") != std::string::npos);
+    desc->onReset(*desc);
+    IBus* bus = desc->buses[0].bus;
+    uint64_t cycles = 0;
+    while (cycles < 2500000) cycles += (uint64_t)desc->schedulerStep(*desc);
+    const int ready = readyCount(bus);
+    typeKeys(desc, bus, "LOAD\"HELLO\",8,1\r", cycles);
+    while (readyCount(bus) <= ready && cycles < 40000000) cycles += (uint64_t)desc->schedulerStep(*desc);
+    EXPECT_EQ(bus->peek8(0xC000), 0xDE);
+    EXPECT_EQ(bus->peek8(0xC003), 0xEF);
+    EXPECT_EQ(bus->peek8(0x90) & 0xBF, 0);
+    // Back to mmsim's own drive: it takes the D81 over, still a 1581
+    ASSERT(a->setOption("mode", "dos", err));
+    EXPECT_TRUE(a->getMountedDiskPath(8) == d81);
+    line.clear();
+    a->deviceCommand("drives", {}, line);
+    EXPECT_TRUE(line.find(", 1581, disk") != std::string::npos);
+    delete desc;
+    std::remove(d81.c_str());
 }
 
 // Programs mmsim won't change for: each with why it fails here (counted as

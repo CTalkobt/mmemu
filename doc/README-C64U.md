@@ -178,22 +178,22 @@ The firmware answers at once, so a command never reads busy, and the DMA and tri
 The Ultimate has two drives, A and B (`drive/c1541.cc`). Drive A starts on at unit 8 and drive B off at unit 9, each a 1541. Both sit on the C64's serial bus. Each is an `IecDrive` (README-IEC) in one of two modes:
 
 - `dos` (the default): mmsim's own drive, which answers the serial protocol itself. It is fast, reads D64, D71 and D81, and can serve a host folder.
-- `true`: a true 1541 (`drive1541`, README-1541) with its 6502, VIAs and DOS ROM (`roms/c64/dos1541.bin`), reading GCR off the disk as it turns, as the Ultimate's drives do. Fast loaders and copy protection work; it takes D64, G64 and P64 images only.
+- `true`: a true drive of the drive's type (`drive1541`, README-1541) with its own 6502 and DOS ROM, as the Ultimate's FPGA drives are (`cpu_part_1571.vhd`, `cpu_part_1581.vhd`). A 1541 or 1571 reads GCR off the disk as it turns: D64, G64 and P64, and on a 1571 D71 and G71 too. A 1581 reads a D81 through its WD1772. Fast loaders and copy protection work. The ROMs are `roms/c64/dos1541.bin`, `dos1571.bin` (310654-05) and `dos1581.bin` (318045-02), the Ultimate's own.
 
 ```
 drives                  both drives: power, unit, type, what is mounted
 drives b power on       the menu's Drive: Enabled
 drives a unit 10        Drive Bus ID (8-11)
 drives a type 1571      Drive Type (1541, 1571, 1581)
-drives a mode true      a true 1541 (dos: mmsim's own drive)
+drives a mode true      a true drive of its type (dos: mmsim's own drive)
 disk mount 9 game.d64   an image (or a host folder) on unit 9
 ```
 
-- **Mode**: switching carries the mounted image over when the other mode can read it (a D64 both ways; a G64 is dropped on the way back to `dos`), and a changed D64 is written back first. The true drive is a 1541: its type can't be set to 1571 or 1581.
-- **Type**: mounting an image sets it as the firmware does (a D71 makes a 1571, a D81 a 1581, a D64 a 1541 unless the drive is a 1571). It is a label: mmsim's drive reads D64, D71 and D81 whatever its type.
+- **Mode**: switching carries the mounted image over when the other mode can read it (a D64, D71 or D81 both ways; a G64 or G71 is dropped on the way back to `dos`), and a changed image is written back first.
+- **Type**: mounting an image sets it as the firmware does (a D71 or G71 makes a 1571, a D81 a 1581, a D64 a 1541 unless the drive is a 1571). In `dos` mode it is a label: mmsim's drive reads D64, D71 and D81 whatever its type. In `true` mode it is the drive: setting it loads that model's ROM and resets the drive, keeping the image if the new model takes it.
 - **Power**: a drive that is off doesn't answer and pulls nothing. With both off, a LOAD gives `?DEVICE NOT PRESENT`. With one on, a LOAD from the other's unit sets ST to `$80` (the drive that is on answers the ATN bytes, so the LISTEN goes through) and the KERNAL then waits for a talker.
-- **Ultimate DOS** (the command interface) mounts on them: `DOS_CMD_MOUNT_DISK` by unit among the drives that are on, or with ID 0 on the drive last mounted on (or A); `DOS_CMD_UMOUNT_DISK`; `DOS_CMD_SWAP_DISK` takes the next image of a set (`GAME1.D64` to `GAME2.D64`; after the last it starts again from `1` or `B`, because the firmware never tries `0` or `A`). A file that isn't D64/D71/D81/G64/G71 answers `89,NOT A DISK IMAGE`; one the drive can't read answers `91,INCOMPATIBLE IMAGE` (G64/G71 in `dos` mode, D71/D81/G71 in `true` mode). The status stays `00,OK` if the mount fails, as in the firmware.
-- Not modelled: true 1571 and 1581 drives; in `dos` mode a drive with nothing mounted serves the folder mmsim runs in, as the `c64`'s drive 8 does; the 1571's fast serial (only the C128 uses it).
+- **Ultimate DOS** (the command interface) mounts on them: `DOS_CMD_MOUNT_DISK` by unit among the drives that are on, or with ID 0 on the drive last mounted on (or A); `DOS_CMD_UMOUNT_DISK`; `DOS_CMD_SWAP_DISK` takes the next image of a set (`GAME1.D64` to `GAME2.D64`; after the last it starts again from `1` or `B`, because the firmware never tries `0` or `A`). A file that isn't D64/D71/D81/G64/G71 answers `89,NOT A DISK IMAGE`; one the drive can't read answers `91,INCOMPATIBLE IMAGE` (G64/G71 in `dos` mode; a true drive takes all five, becoming the model the image needs). The status stays `00,OK` if the mount fails, as in the firmware.
+- Not modelled: in `dos` mode a drive with nothing mounted serves the folder mmsim runs in, as the `c64`'s drive 8 does; the 1571's MFM disks; the Ultimate's 1571 leaves its CIA's IRQ unconnected, where mmsim (as the real 1571) connects it.
 
 ---
 
@@ -224,4 +224,3 @@ The freezers (Action Replay, Atomic Power, Retro Replay, Final Cartridge I and I
 ## Still to do (#425)
 
 - The command interface's network, SoftIEC and HTTP targets.
-- True 1571 and 1581 drives (the true 1541 is `drives <drive> mode true`).

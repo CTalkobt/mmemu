@@ -58,11 +58,13 @@ public:
     /**
      * Options: "unit" 8-11 (the drive's device number jumpers), "power"
      * on/off (off: it never answers and leaves the lines alone; on again
-     * resets it), "type" 1541/1571/1581 (a label: the DOS reads any of
-     * D64, D71 and D81; mounting one sets the type as the C64 Ultimate's
-     * drives do, a D64 leaving a 1571 as it is), "mode" dos/true (true: a
-     * true 1541, Drive1541 with its CPU and DOS ROM, answers in its place:
-     * D64/G64/P64 images only, no host folders, type 1541).
+     * resets it), "type" 1541/1571/1581 (mounting an image sets it as the
+     * C64 Ultimate's drives do: a D71 a 1571, a D81 a 1581, a D64 a 1541
+     * unless the drive is a 1571), "mode" dos/true. In dos mode the type is
+     * a label: the DOS reads any of D64, D71 and D81 and serves host folders.
+     * In true mode Drive1541, with its CPU and the type's DOS ROM, answers in
+     * its place: a 1541 or 1571 reads D64/G64/P64 (a 1571 D71/G71 too), a
+     * 1581 D81; no host folders.
      */
     bool setOption(const std::string& key, const std::string& value, std::string& err) override;
     /** CLI "drives": no arguments, a line about this drive; "<name> <option> <value>" sets one. */
@@ -108,7 +110,7 @@ public:
 
     /** Make it a 1571 on fast serial: `toHost` shifts a byte into the
      *  computer's serial register. */
-    void setFastSerial(std::function<void(uint8_t)> toHost) { m_fastToHost = std::move(toHost); }
+    void setFastSerial(std::function<void(uint8_t)> toHost);
     /** A byte the computer shifted out on fast serial. */
     void fastByteFromHost(uint8_t b);
     /** The computer announced fast serial for the current ATN sequence. */
@@ -164,6 +166,7 @@ private:
     std::unique_ptr<Drive1541> m_true;
     uint32_t m_hostHz = 985248;
     bool setMode(bool trueDrive, std::string& err);
+    bool setTrueModel(int model, std::string& err);
     void restartDos();
     int m_type = 1541;
     double m_cyclesPerUs = 1.0;

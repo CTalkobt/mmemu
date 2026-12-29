@@ -11,6 +11,7 @@ __extension__ typedef unsigned __int128 u128;
 // Step rates in ms at a 1 MHz controller clock (r1 r0)
 const int STEP_179X[4] = {6, 12, 20, 30};
 const int STEP_1771[4] = {12, 12, 20, 40};
+const int STEP_1772[4] = {6, 12, 2, 3};
 
 std::string hex2(unsigned v) {
     char b[8];
@@ -39,6 +40,8 @@ const char* Wd17xx::variantName(Variant v) {
     case Variant::WD2795: return "WD2795";
     case Variant::WD2797: return "WD2797";
     case Variant::WD1773: return "WD1773";
+    case Variant::WD1770: return "WD1770";
+    case Variant::WD1772: return "WD1772";
     }
     return "WD17xx";
 }
@@ -50,7 +53,7 @@ bool Wd17xx::parseVariant(const std::string& name, Variant& out) {
         {"1771", Variant::FD1771}, {"1791", Variant::FD1791}, {"1793", Variant::FD1793},
         {"1795", Variant::FD1795}, {"1797", Variant::FD1797}, {"2791", Variant::WD2791},
         {"2793", Variant::WD2793}, {"2795", Variant::WD2795}, {"2797", Variant::WD2797},
-        {"1773", Variant::WD1773},
+        {"1773", Variant::WD1773}, {"1770", Variant::WD1770}, {"1772", Variant::WD1772},
     };
     for (auto& [k, v] : table)
         if (n == k) { out = v; return true; }
@@ -112,7 +115,7 @@ uint64_t Wd17xx::usToCycles(uint64_t us) const { return (uint64_t)((u128)us * m_
 
 uint64_t Wd17xx::fdcMs(int ms) const {
     uint64_t us = (uint64_t)ms * 1000;
-    if (m_variant != Variant::WD1773) us = us * 1000000 / m_fdcClock;   // the 1773 times from its own 8 MHz
+    if (m_variant != Variant::WD1773 && !is177x()) us = us * 1000000 / m_fdcClock;   // the 177x time from their own 8 MHz
     return usToCycles(us);
 }
 
@@ -165,7 +168,7 @@ bool Wd17xx::driveWriteProtected() const {
 bool Wd17xx::trackZero() const { return m_drive >= 0 && m_drives[m_drive].cyl == 0; }
 
 bool Wd17xx::ready() const {
-    if (m_readyMode == ReadyMode::Always) return true;
+    if (m_readyMode == ReadyMode::Always || is177x()) return true;
     if (m_drive < 0 || !m_drives[m_drive].disk) return false;
     return m_readyMode == ReadyMode::DiskPresent || m_motor;
 }
@@ -203,12 +206,13 @@ void Wd17xx::setDrq(bool on) {
 
 uint8_t Wd17xx::composeStatus() const {
     uint8_t s = m_status;
-    if (ready()) s &= ~ST_NOTREADY; else s |= ST_NOTREADY;
+    if (is177x()) s = (uint8_t)((s & ~ST_NOTREADY) | (m_mo ? 0x80 : 0));   // bit 7: motor on
+    else if (ready()) s &= ~ST_NOTREADY; else s |= ST_NOTREADY;
     if (m_type1Status) {
         s &= ~(ST_INDEX | ST_TRACK0 | ST_HEADLOADED | ST_WRITEPROTECT);
         if (indexPulse()) s |= ST_INDEX;
         if (trackZero()) s |= ST_TRACK0;
-        if (m_headLoaded) s |= ST_HEADLOADED;
+        if (is177x() ? (m_mo && m_now >= m_spunUp) : m_headLoaded) s |= ST_HEADLOADED;   // 177x: spin-up
         if (driveWriteProtected()) s |= ST_WRITEPROTECT;
     } else {
         s = (uint8_t)((s & ~ST_DRQ) | (m_drq ? ST_DRQ : 0));
@@ -378,6 +382,8 @@ void Wd17xx::reset() {
     m_type1Status = true;
     m_intImmediate = m_intIndex = m_intNotReadyToReady = m_intReadyToNotReady = false;
     m_sso = 0;
+    m_mo = false;
+    m_spunUp = 0;
     setDrq(false);
     setIntrq(false);
     m_lastReady = ready();
@@ -441,6 +447,13 @@ void Wd17xx::command(uint8_t cmd) {
     if (!m_intImmediate) setIntrq(false);
     m_lastActive = m_now;
     m_writing = false;
+    // WD1770/1772: MO on; with h clear and the motor off, 6 turns of spin-up first
+    uint64_t spin = 0;
+    if (is177x()) {
+        if (!m_mo) m_spunUp = (cmd & 0x08) ? m_now : m_now + 6 * m_rev;
+        m_mo = true;
+        spin = m_spunUp > m_now ? m_spunUp - m_now : 0;
+    }
 
     if (!(cmd & 0x80)) {                    // Type I
         m_type1Status = true;
@@ -451,7 +464,7 @@ void Wd17xx::command(uint8_t cmd) {
         if ((cmd & 0xE0) == 0x40) m_dir = 1;
         else if ((cmd & 0xE0) == 0x60) m_dir = -1;
         if ((cmd & 0xF0) == 0x00) { m_track = 0xFF; m_data = 0; }
-        schedule(State::StepLoop, m_now);
+        schedule(State::StepLoop, m_now + spin);
         run();
         return;
     }
@@ -467,7 +480,7 @@ void Wd17xx::command(uint8_t cmd) {
     }
     if (hasSso()) m_sso = (cmd >> 1) & 1;
     m_headLoaded = true;
-    uint64_t delay = (cmd & 0x04) ? fdcMs(is1771() ? 20 : 30) : 0;
+    uint64_t delay = spin + ((cmd & 0x04) ? fdcMs(is1771() ? 20 : 30) : 0);
     schedule(State::T2Start, m_now + delay);
     run();
 }
@@ -578,7 +591,7 @@ void Wd17xx::run() {
 
         // Type I ------------------------------------------------------------
         case State::StepLoop: {
-            int rate = (is1771() ? STEP_1771 : STEP_179X)[m_command & 3];
+            int rate = (is1771() ? STEP_1771 : m_variant == Variant::WD1772 ? STEP_1772 : STEP_179X)[m_command & 3];
             if (!m_isStep) {
                 if (m_track == m_data) { schedule(State::StepDone, m_now); break; }
                 m_dir = m_data > m_track ? 1 : -1;
@@ -811,6 +824,8 @@ void Wd17xx::tick(uint64_t cycles) {
         setIntrq(true);                     // I2: an interrupt every index pulse
     if (m_headLoaded && m_state == State::Idle && m_now - m_lastActive > 15 * m_rev)
         m_headLoaded = false;               // 15 idle turns unload the head
+    if (m_mo && m_state == State::Idle && m_now - m_lastActive > 9 * m_rev)
+        m_mo = false;                       // 177x: 9 idle turns turn the motor off
     if (m_flushAt && m_now >= m_flushAt && m_state == State::Idle) flush();
 }
 

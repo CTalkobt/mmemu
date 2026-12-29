@@ -341,6 +341,7 @@ const char* FloppyDisk::formatName(FloppyFormat fmt) {
     case FloppyFormat::DMK: return "DMK";
     case FloppyFormat::JV1: return "JV1";
     case FloppyFormat::JV3: return "JV3";
+    case FloppyFormat::D81: return "D81";
     default: return "auto";
     }
 }
@@ -352,6 +353,7 @@ FloppyFormat FloppyDisk::detect(const std::vector<uint8_t>& b, const std::string
     if (e == "jv1") return FloppyFormat::JV1;
     if (e == "jv3") return FloppyFormat::JV3;
     if (e == "jvc" || e == "os9") return FloppyFormat::JVC;
+    if (e == "d81") return FloppyFormat::D81;
     if (b.size() >= 12 && b[0] == 'd' && b[1] == 'k') return FloppyFormat::VDK;
     if (looksDmk(b)) return FloppyFormat::DMK;
     if (looksJv3(b)) return FloppyFormat::JV3;
@@ -610,6 +612,36 @@ struct FloppyCodec {
         return out;
     }
 
+    // D81: 80 cylinders, 2 sides, 10 x 512-byte MFM sectors, side 0 first
+    static constexpr size_t D81_SIZE = 80 * 2 * 10 * 512;
+    static constexpr int D81_TRACK_LEN = 6250;          // 250 kbit/s at 300 rpm
+    static std::unique_ptr<FloppyDisk> loadD81(const std::vector<uint8_t>& b, std::string* err) {
+        if (b.size() != D81_SIZE && b.size() != D81_SIZE + 3200) { setErr(err, "D81: not 819200 (or 822400) bytes"); return nullptr; }
+        auto d = std::make_unique<FloppyDisk>(80, 2, D81_TRACK_LEN);
+        d->m_format = FloppyFormat::D81;
+        d->m_sectorsPerTrack = 10; d->m_sizeCode = 2; d->m_firstSector = 1; d->m_dd = true;
+        for (int c = 0; c < 80; ++c)
+            for (int h = 0; h < 2; ++h) {
+                size_t off = (size_t)(c * 2 + h) * 5120;
+                layout(*d, c, h, 10, 1, 2, true, b.data() + off, 5120, 512);
+            }
+        if (b.size() > D81_SIZE) d->m_d81Errors.assign(b.begin() + D81_SIZE, b.end());
+        d->m_dirty = false;
+        return d;
+    }
+
+    static std::vector<uint8_t> saveD81(const FloppyDisk& d) {
+        std::vector<uint8_t> out;
+        out.reserve(D81_SIZE + d.m_d81Errors.size());
+        for (int c = 0; c < 80; ++c)
+            for (int h = 0; h < 2; ++h) {
+                auto secs = c < d.m_cyls ? d.scanTrack(c, h) : std::vector<FloppySector>{};
+                for (int s = 1; s <= 10; ++s) sectorOut(secs, s, 512, out);
+            }
+        out.insert(out.end(), d.m_d81Errors.begin(), d.m_d81Errors.end());
+        return out;
+    }
+
     static uint8_t jv3Dam(bool dd, int bits) {
         if (dd) return bits == 1 ? 0xF8 : 0xFB;
         static const uint8_t sd[4] = {0xFB, 0xFA, 0xF9, 0xF8};
@@ -707,6 +739,7 @@ std::unique_ptr<FloppyDisk> FloppyDisk::fromBytes(const std::vector<uint8_t>& by
     case FloppyFormat::DMK: return FloppyCodec::loadDmk(bytes, err);
     case FloppyFormat::JV1: return FloppyCodec::loadJv1(bytes, err);
     case FloppyFormat::JV3: return FloppyCodec::loadJv3(bytes, err);
+    case FloppyFormat::D81: return FloppyCodec::loadD81(bytes, err);
     default: setErr(err, "unknown disk image format"); return nullptr;
     }
 }
@@ -730,6 +763,7 @@ std::vector<uint8_t> FloppyDisk::toBytes(FloppyFormat fmt, std::string* err) con
     case FloppyFormat::DMK: return FloppyCodec::saveDmk(*this);
     case FloppyFormat::JV1: return FloppyCodec::saveJv1(*this);
     case FloppyFormat::JV3: return FloppyCodec::saveJv3(*this);
+    case FloppyFormat::D81: return FloppyCodec::saveD81(*this);
     default: setErr(err, "unknown disk image format"); return {};
     }
 }
@@ -755,7 +789,7 @@ bool FloppyDisk::saveAs(const std::string& path, FloppyFormat fmt, std::string* 
         std::string e = lowerExt(path);
         fmt = e == "dmk" ? FloppyFormat::DMK : e == "vdk" ? FloppyFormat::VDK
             : e == "jv1" ? FloppyFormat::JV1 : e == "jv3" ? FloppyFormat::JV3
-            : e == "jvc" || e == "os9" ? FloppyFormat::JVC : m_format;
+            : e == "jvc" || e == "os9" ? FloppyFormat::JVC : e == "d81" ? FloppyFormat::D81 : m_format;
     }
     std::string oldPath = m_path;
     FloppyFormat oldFmt = m_format;

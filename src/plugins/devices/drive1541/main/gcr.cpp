@@ -62,7 +62,8 @@ void putGcr(std::vector<uint8_t>& t, const uint8_t* raw, int n) {
 }  // namespace
 
 std::vector<uint8_t> encodeTrack(int track, const uint8_t* sectors, uint8_t id1, uint8_t id2,
-                                 const uint8_t* errors, size_t skew) {
+                                 const uint8_t* errors, size_t skew, int headerTrack) {
+    if (!headerTrack) headerTrack = track;
     const int n = sectorsOnTrack(track), size = trackBytes(track), gap = gapSize(track);
     // Each sector: 5 SYNC + 10 header + 9 gap + 5 SYNC + 325 data + the
     // zone's gap, as VICE's gcr_convert_sector_to_GCR; the rest of the track
@@ -75,7 +76,7 @@ std::vector<uint8_t> encodeTrack(int track, const uint8_t* sectors, uint8_t id1,
         const uint8_t sync = err == 3 ? 0x55 : 0xFF;           // 3: no SYNC on the track
         const uint8_t idm = err == 11 ? 0xFF : 0x00;           // 11: ID mismatch
         t.insert(t.end(), 5, sync);
-        uint8_t h[8] = {err == 2 ? (uint8_t)0xFF : (uint8_t)0x08, 0, (uint8_t)s, (uint8_t)track,
+        uint8_t h[8] = {err == 2 ? (uint8_t)0xFF : (uint8_t)0x08, 0, (uint8_t)s, (uint8_t)headerTrack,
                         id2, (uint8_t)(id1 ^ idm), 0x0F, 0x0F};   // 2: no header
         h[1] = (uint8_t)(h[2] ^ h[3] ^ h[4] ^ h[5]);
         if (err == 9) h[1] ^= 0xFF;                             // 9: header checksum
@@ -106,7 +107,9 @@ size_t trackSkew(int track, size_t prev) {
     return (prev + written - (size_t)gapSize(track) + size * 100 / 270) % size;
 }
 
-void decodeTrack(int track, const std::vector<uint8_t>& g, std::vector<uint8_t>& out, std::vector<bool>& found) {
+void decodeTrack(int track, const std::vector<uint8_t>& g, std::vector<uint8_t>& out, std::vector<bool>& found,
+                 int headerTrack) {
+    if (!headerTrack) headerTrack = track;
     const int n = sectorsOnTrack(track);
     out.assign((size_t)n * 256, 0);
     found.assign((size_t)n, false);
@@ -131,7 +134,7 @@ void decodeTrack(int track, const std::vector<uint8_t>& g, std::vector<uint8_t>&
         if (first[0] == 0x08) {
             uint8_t h[8];
             read(p, h, 8);
-            sector = h[3] == track && h[2] < n ? h[2] : -1;
+            sector = h[3] == headerTrack && h[2] < n ? h[2] : -1;
         } else if (first[0] == 0x07 && sector >= 0) {
             uint8_t b[260];
             read(p, b, 260);

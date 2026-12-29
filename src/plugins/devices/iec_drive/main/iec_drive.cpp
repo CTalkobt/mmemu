@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstdlib>
 #include "libdevices/main/device_info.h"
+#include "libdevices/main/disk_file.h"
 #include <sys/stat.h>
 #include <algorithm>
 #include <vector>
@@ -109,30 +110,52 @@ bool IecDrive::setMode(bool on, std::string& err) {
     if (on == m_trueOn) return true;
     if (on) {
         if (!m_true) {
-            auto d = std::make_unique<Drive1541>(m_dos->unit());
-            if (!d->romLoaded()) { err = "the true 1541 needs its DOS ROM (roms/c64/dos1541.bin)"; return false; }
+            auto d = std::make_unique<Drive1541>(m_dos->unit(), m_type);
+            if (!d->romLoaded()) { err = "the true " + std::to_string(m_type) + " needs its DOS ROM (" + Drive1541::romPath(m_type) + ")"; return false; }
             d->setName(m_name);
             d->setClockHz(m_hostHz);
             d->setDdr(m_ddr);
             d->writePort(m_pra);
+            d->setFastSerialOut(m_fastToHost);
             m_true = std::move(d);
+        } else if (!m_true->setModel(m_type)) {
+            err = "the true " + std::to_string(m_type) + " needs its DOS ROM (" + Drive1541::romPath(m_type) + ")";
+            return false;
         }
         m_true->setUnit(m_dos->unit());
         m_true->reset();
-        // A D64 or G64 the DOS-level drive had goes in the true drive
+        // An image the DOS-level drive had goes in the true drive if it takes it
         const std::string img = m_imageMounted ? m_image.path() : "";
         if (!img.empty()) m_true->mountDisk(m_true->unit(), img);
         m_dClk = m_dData = false;
-        m_type = 1541;
         m_trueOn = true;
     } else {
         const std::string img = m_true->getMountedDiskPath(m_true->unit());
-        m_true->ejectDisk(m_true->unit());     // writes a changed D64 back
+        m_true->ejectDisk(m_true->unit());     // writes a changed D64/D71/D81 back
         m_trueOn = false;
         restartDos();
         if (!img.empty() && !mountDisk(m_dos->unit(), img)) ejectDisk(m_dos->unit());
     }
     return true;
+}
+
+// The true drive becomes another model: the image goes with it if the new
+// model takes it
+bool IecDrive::setTrueModel(int model, std::string& err) {
+    if (model == m_true->model()) { m_type = model; return true; }
+    const std::string img = m_true->getMountedDiskPath(m_true->unit());
+    if (!m_true->setModel(model)) {
+        err = "the true " + std::to_string(model) + " needs its DOS ROM (" + Drive1541::romPath(model) + ")";
+        return false;
+    }
+    m_type = model;
+    if (!img.empty()) m_true->mountDisk(m_true->unit(), img);
+    return true;
+}
+
+void IecDrive::setFastSerial(std::function<void(uint8_t)> toHost) {
+    m_fastToHost = std::move(toHost);
+    if (m_true) m_true->setFastSerialOut(m_fastToHost);
 }
 
 // ---------------------------------------------------------------------------
@@ -367,6 +390,7 @@ void IecDrive::step() {
 
 void IecDrive::fastByteFromHost(uint8_t b) {
     if (!m_fastToHost) return;
+    if (m_trueOn) { if (m_powered) m_true->fastByteFromHost(b); return; }
     if (m_st == St::BurstIn) {                  // burst write data
         if (m_dos->burstWriteByte(b)) enter(St::BurstStatus);
         else m_dClk = !m_dClk;                  // ask for the next byte
@@ -474,7 +498,20 @@ int IecDrive::defaultDiskUnit() const { return m_powered ? m_dos->unit() : -1; }
 
 bool IecDrive::mountDisk(int unit, const std::string& path) {
     if (unit != m_dos->unit()) return false;
-    if (m_trueOn) return m_true->mountDisk(unit, path);    // D64, G64, P64
+    if (m_trueOn) {
+        // The image picks the model, as the Ultimate's drives do: a D81 makes
+        // a 1581, a D71 or G71 a 1571, a D64, G64 or P64 a 1541 unless the
+        // drive is a 1571
+        const std::string ext = diskfile::imageExt(path);
+        int model = m_true->model();
+        if (ext == "d81") model = 1581;
+        else if (ext == "d71" || ext == "g71") model = 1571;
+        else if ((ext == "d64" || ext == "g64" || ext == "p64") && model == 1581) model = 1541;
+        if (!Drive1541::takesImage(model, ext)) return false;
+        std::string err;
+        if (model != m_true->model() && !setTrueModel(model, err)) return false;
+        return m_true->mountDisk(unit, path);
+    }
     struct stat st;
     if (stat(path.c_str(), &st) != 0) return false;
     if (S_ISDIR(st.st_mode)) {                  // a host folder
@@ -546,14 +583,14 @@ bool IecDrive::setOption(const std::string& key, const std::string& value, std::
     if (key == "type") {
         const int t = atoi(value.c_str());
         if (t != 1541 && t != 1571 && t != 1581) { err = "a drive's type is 1541, 1571 or 1581"; return false; }
-        if (m_trueOn && t != 1541) { err = "the true drive is a 1541"; return false; }
+        if (m_trueOn) return setTrueModel(t, err);
         m_type = t;
         return true;
     }
     if (key == "mode") {
         if (value == "true") return setMode(true, err);
         if (value == "dos") return setMode(false, err);
-        err = "a drive's mode is dos (mmsim's own) or true (a true 1541)";
+        err = "a drive's mode is dos (mmsim's own) or true (a true 1541, 1571 or 1581)";
         return false;
     }
     err = "a drive's options are unit (8-11), power (on, off), type (1541, 1571, 1581) and mode (dos, true)";

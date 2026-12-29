@@ -1,16 +1,17 @@
 # mmemu Plugin: Western Digital WD17xx / WD279x Floppy Disk Controller
 
 **Plugin file:** `lib/mmemu-plugin-wd17xx.so`
-**Device IDs:** `"fd1771"`, `"fd1791"`, `"fd1793"`, `"fd1795"`, `"fd1797"`, `"wd2791"`, `"wd2793"`, `"wd2795"`, `"wd2797"`, `"wd1773"`
+**Device IDs:** `"fd1771"`, `"fd1791"`, `"fd1793"`, `"fd1795"`, `"fd1797"`, `"wd2791"`, `"wd2793"`, `"wd2795"`, `"wd2797"`, `"wd1773"`, `"wd1770"`, `"wd1772"`
 **Source:** `src/plugins/devices/wd17xx/`
 
 ## Overview
 
 The WD17xx family is the floppy controller of the TRS-80 Color Computer's
 FD-500/501 cartridge (WD1793 / WD2793, #331) and of the TRS-80 Model I
-Expansion Interface (FD1771) and Model III/4 (FD1793, #330). One class,
-`Wd17xx`, covers every variant; a track-level image layer, `FloppyDisk`,
-loads and saves JVC, VDK, DMK, JV1 and JV3 images.
+Expansion Interface (FD1771) and Model III/4 (FD1793, #330), and of the
+true Commodore 1571 (WD1770) and 1581 (WD1772, #425; README-1541). One
+class, `Wd17xx`, covers every variant; a track-level image layer,
+`FloppyDisk`, loads and saves JVC, VDK, DMK, JV1, JV3 and D81 images.
 
 The machine owns the controller: it maps the four registers, drives
 drive-select / side / motor / density from its own latch, and wires INTRQ
@@ -26,9 +27,19 @@ cartridge's job, not the controller's).
 | FD1793, WD2793, WD1773 | true | compare | FM / MFM | S / C |
 | FD1795, WD2795 | inverted | SSO output | FM / MFM | L (length table) / U (SSO) |
 | FD1797, WD2797 | true | SSO output | FM / MFM | L / U |
+| WD1770, WD1772 | true | — | FM / MFM | h (spin-up off) / P (precompensation off) |
 
 On the inverted-bus parts every register reads and writes complemented, as on
 the bus. On SSO parts the U bit picks the side; on the others `setSide()` does.
+
+**WD1770 and WD1772.** They have no READY input, so Type II and III commands
+never end "not ready". In its place a motor-on output (MO) shows in status bit
+7. Any command turns MO on. With h (bit 3) clear and MO off, the command first
+waits 6 turns of the disk (spin-up), and Type I status bit 5 then reads 1
+(spin-up complete). MO goes off after 9 idle turns. The disk turns only with
+the drive's motor on (`setMotor`), which the 1581 drives from its CIA, not
+from MO. They time steps from their own 8 MHz clock: 6/12/20/30 ms (1770) or
+6/12/2/3 ms (1772).
 
 ## Registers
 
@@ -54,8 +65,8 @@ the bus. On SSO parts the U bit picks the side; on the others `setSide()` does.
 | IV | Force Interrupt | `$Dx` | I0 not-ready→ready, I1 ready→not-ready, I2 each index, I3 immediate |
 
 Type I bits: h (3) load head, V (2) verify, r1 r0 step rate: 6/12/20/30 ms
-(179x, 1773) or 12/12/20/40 ms (1771) at a 1 MHz controller clock, half at
-2 MHz (`setFdcClockHz`). Verify and E wait 30 ms (1771: 20 ms) for the head
+(179x, 1773, 1770), 6/12/2/3 ms (1772) or 12/12/20/40 ms (1771) at a 1 MHz
+controller clock, half at 2 MHz (`setFdcClockHz`; not the 177x). Verify and E wait 30 ms (1771: 20 ms) for the head
 to settle. m (multiple) counts the sector register up until record not
 found; a data CRC error ends it.
 
@@ -114,6 +125,7 @@ need it) and read back out of the tracks when saved.
 | DMK (`.dmk`) | header sanity + size | flag `$10` one side, `$40` FM bytes stored once; byte 0 `$FF` = write protected |
 | JV1 (`.jv1`) | size a multiple of 2560 (not of 4608) | 10 x 256 FM sectors 0-9, one side; track 17 (directory) data mark `$FA` |
 | JV3 (`.jv3`) | valid header + data size | 2901 entries (track, sector, flags: `$80` MFM, `$60` data mark, `$10` side, `$08` CRC error, `$03` size), write-protect byte; a second block after a full first one |
+| D81 (`.d81`) | the extension | 80 cylinders x 2 sides of 10 x 512 MFM sectors (IDs: cylinder, side, 1-10), cylinder by cylinder, side 0 first, 6250-byte tracks; the 3200 error bytes of an 822400-byte image are kept. The 1581's layout as the C64 Ultimate's `mfmdisk.cc` has it |
 
 Writes mark the image dirty; the controller saves it to its file half a
 second (emulated) after the last write, on eject, `flush()` and destruction.
@@ -151,8 +163,8 @@ Options (`setOption`): `variant`, `base`, `rpm`, `fdcclock`, `ready`
 - Raw flux, weak bits, write precompensation, data separator behaviour; FM
   clock patterns (address marks are found from the IDAM table, data marks
   by value).
-- WD1770/1772 motor-on and spin-up; the 1773's 8 MHz quirks beyond fixed
-  step/settle times.
+- The 177x's 8 MHz quirks beyond fixed step/settle times; spin-up counts
+  time, not index pulses.
 - The datasheet's exact head-load timing (HLT) and the delay before a
   forced interrupt takes effect.
 - DMK's "ignore density" flag (`$80`) beyond loading the bytes as stored.

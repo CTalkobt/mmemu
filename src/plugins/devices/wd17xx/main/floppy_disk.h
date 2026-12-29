@@ -27,10 +27,11 @@
  * | DMK (`.dmk`, `.dsk`) | CoCo, TRS-80 | raw tracks with IDAM tables |
  * | JV1 (`.jv1`, `.dsk`) | TRS-80 Model I | 10 x 256 SD sectors numbered 0-9, one side; track 17 (the directory) has the $FA data mark |
  * | JV3 (`.jv3`, `.dsk`) | TRS-80 | 2901 sector headers (track, sector, flags: density, data mark, side, CRC error, size) per block |
+ * | D81 (`.d81`) | Commodore 1581 | 80 cylinders x 2 sides x 10 MFM sectors of 512 bytes (IDs: cylinder, side, 1-10), cylinder by cylinder, side 0 first, as the C64 Ultimate's 1581 (mfmdisk.cc); 3200 error bytes after them are kept |
  */
 
 /** Disk image file formats. */
-enum class FloppyFormat { Auto, JVC, VDK, DMK, JV1, JV3 };
+enum class FloppyFormat { Auto, JVC, VDK, DMK, JV1, JV3, D81 };
 
 /** One raw track. */
 struct FloppyTrack {
@@ -121,6 +122,8 @@ public:
     void setWriteProtected(bool wp) { m_writeProtect = wp; }
     bool dirty() const { return m_dirty; }
     void markDirty() { m_dirty = true; }
+    /** Its changes were written elsewhere (an owner that saves the image itself). */
+    void clearDirty() { m_dirty = false; }
     const std::string& path() const { return m_path; }
     FloppyFormat format() const { return m_format; }
     /** The file couldn't be opened for writing: changes stay in memory. */
@@ -156,4 +159,5 @@ private:
     bool m_jvcHeaderless = false;           // a headerless OS-9 image (geometry from LSN0)
     std::vector<uint8_t> m_vdkHeader;       // VDK header bytes as loaded
     bool m_dmkSingleDensity = false;        // DMK flag $40: FM bytes not doubled
+    std::vector<uint8_t> m_d81Errors;       // a D81's error bytes as loaded
 };

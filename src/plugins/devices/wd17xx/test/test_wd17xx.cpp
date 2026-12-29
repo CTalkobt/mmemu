@@ -755,3 +755,70 @@ TEST_CASE(wd17xx_variants_and_options) {
     f.getDeviceInfo(info);
     ASSERT_EQ(info.registers.size(), 4u);
 }
+
+// The WD1772 (the 1581's, #425): no READY input, a motor-on output in
+// status bit 7, 6 turns of spin-up with h clear (Type I bit 5 then), MO off
+// after 9 idle turns, and the 1772's 6/12/2/3 ms step rates
+TEST_CASE(wd1772_motor_on_and_spin_up) {
+    Rig r(Wd17xx::Variant::WD1772, makeDisk(40));
+    r.run(20 * REV);                        // the reset's Restore, and MO off again
+    ASSERT_EQ(r.status() & 0x81, 0);        // idle, motor off
+    r.f.setDriveCylinder(0, 10);
+    r.f.writeRegister(0, 0x02);             // Restore at rate 2 (2 ms), spin-up
+    EXPECT_TRUE(r.status() & 0x80);         // MO on at once
+    const uint64_t t = r.waitIntrq();
+    EXPECT_TRUE(t >= 6 * REV);              // 6 turns first
+    EXPECT_TRUE(t <= 6 * REV + 11 * 2000);  // then 10 steps of 2 ms, and one more period at track 0
+    uint8_t st = r.status();
+    EXPECT_TRUE(st & 0x80);
+    EXPECT_TRUE(st & 0x20);                 // spin-up complete
+    EXPECT_TRUE(st & 0x04);                 // track 0
+    // Motor already on: no spin-up for the next
+    r.f.writeRegister(1, 0);
+    r.f.writeRegister(3, 3);
+    r.f.writeRegister(0, 0x13);             // Seek to 3 at 3 ms
+    EXPECT_TRUE(r.waitIntrq() < 4 * 3000);
+    r.run(10 * REV);
+    EXPECT_EQ(r.status() & 0x80, 0);        // 9 idle turns: motor off
+    // h set: no spin-up even with the motor off; Type II never "not ready"
+    r.f.writeRegister(1, 3);
+    r.f.writeRegister(2, 4);
+    std::vector<uint8_t> got;
+    r.readCmd(0x88, got);
+    ASSERT_EQ(got.size(), 256u);
+    EXPECT_EQ(got[0], patternByte(3, 0, 4, 0));
+    EXPECT_EQ(r.status() & 0x7F, 0);
+}
+
+// A D81 (#425): 80 cylinders x 2 sides of 10 x 512-byte MFM sectors, cylinder
+// by cylinder, side 0 first, IDs (cylinder, side, 1-10); it saves back as it
+// came, error bytes included
+TEST_CASE(floppy_d81_round_trip) {
+    std::vector<uint8_t> img(819200 + 3200);
+    for (size_t i = 0; i < img.size(); ++i) img[i] = (uint8_t)(i * 7 + (i >> 9));
+    std::string err;
+    auto d = FloppyDisk::fromBytes(img, FloppyFormat::Auto, &err, "disk.d81");
+    ASSERT(d != nullptr);
+    EXPECT_EQ(d->format(), FloppyFormat::D81);
+    EXPECT_EQ(d->cylinders(), 80);
+    EXPECT_EQ(d->heads(), 2);
+    std::vector<uint8_t> sec;
+    ASSERT(d->readSector(39, 1, 3, sec));    // cylinder 39 side 1 sector 3
+    ASSERT_EQ(sec.size(), 512u);
+    const size_t off = (size_t)(39 * 2 + 1) * 5120 + 2 * 512;
+    for (int i = 0; i < 512; ++i) ASSERT_EQ(sec[i], img[off + i]);
+    auto ids = d->scanTrack(39, 1);
+    ASSERT_EQ(ids.size(), 10u);
+    EXPECT_EQ(ids[0].track, 39);
+    EXPECT_EQ(ids[0].side, 1);
+    EXPECT_EQ(ids[0].sizeCode, 2);
+    EXPECT_TRUE(d->toBytes(FloppyFormat::D81) == img);
+    // A sector written goes back to its place
+    std::vector<uint8_t> nw(512, 0xA5);
+    ASSERT(d->writeSector(0, 0, 1, nw));
+    auto back = d->toBytes(FloppyFormat::D81);
+    for (int i = 0; i < 512; ++i) ASSERT_EQ(back[i], 0xA5);
+    EXPECT_EQ(back[512], img[512]);
+    std::vector<uint8_t> shortImg(1000);
+    EXPECT_TRUE(FloppyDisk::fromBytes(shortImg, FloppyFormat::D81, &err) == nullptr);
+}

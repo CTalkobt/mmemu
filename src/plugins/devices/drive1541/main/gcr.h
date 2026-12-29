@@ -34,10 +34,12 @@ bool decode4(const uint8_t in[5], uint8_t out[4]);
  * sectors' 256 bytes each; `errors` (or null) the D64's error byte for each
  * (1 = OK; 2 header not found, 3 no SYNC, 4 data block not found,
  * 5 checksum error, 9 header checksum error, 11 ID mismatch as the 1541's
- * error codes 20, 21, 22, 23, 27, 29).
+ * error codes 20, 21, 22, 23, 27, 29). `headerTrack` (0: `track`) is the
+ * track number the headers carry: a D71's side 1 has tracks 1-35's zones
+ * and the numbers 36-70.
  */
 std::vector<uint8_t> encodeTrack(int track, const uint8_t* sectors, uint8_t id1, uint8_t id2,
-                                 const uint8_t* errors = nullptr, size_t skew = 0);
+                                 const uint8_t* errors = nullptr, size_t skew = 0, int headerTrack = 0);
 
 /**
  * Where VICE starts a D64's track (in bytes) given where the track before
@@ -52,6 +54,6 @@ size_t trackSkew(int track, size_t prev);
  * header (or data block) split over the track's end is read across it.
  */
 void decodeTrack(int track, const std::vector<uint8_t>& gcrTrack, std::vector<uint8_t>& out,
-                 std::vector<bool>& found);
+                 std::vector<bool>& found, int headerTrack = 0);
 
 }  // namespace gcr
