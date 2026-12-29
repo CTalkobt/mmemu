@@ -1063,6 +1063,7 @@ MachineDescriptor* create(bool ntsc, std::string* err) {
         ready.mode80Addr = 0xD7;
         ready.txtTab = 0x2D;                 // BASIC 7.0: TXTTAB, TEXT_TOP
         ready.varTab = 0x1210;
+        desc->readyVector = 0x0302;          // BASIC 7.0's IMAIN (#531)
         desc->atReadyPrompt = [ready, bus]() { return ready.atReady(bus); };
         desc->injectPrg = [ready, bus](const std::vector<uint8_t>& prg, bool* basic, std::string& e) {
             return ready.inject(bus, prg, basic, e);

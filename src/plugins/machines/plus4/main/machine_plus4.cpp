@@ -562,6 +562,7 @@ MachineDescriptor* create(Model model, bool ntsc, std::string* err) {
         ready.tedCursor = true;
         ready.txtTab = 0x2B;                 // BASIC 3.5: TXTTAB, VARTAB
         ready.varTab = 0x2D;
+        desc->readyVector = 0x0302;          // BASIC 3.5's IMAIN (#531)
         desc->atReadyPrompt = [ready, bus]() { return ready.atReady(bus); };
         desc->injectPrg = [ready, bus](const std::vector<uint8_t>& prg, bool* basic, std::string& e) {
             return ready.inject(bus, prg, basic, e);

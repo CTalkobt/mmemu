@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### `run ready` by BASIC's main loop (#531)
+
+- `run ready` now stops when the PC reaches the entry BASIC's main-loop vector (IMAIN, `$0302`) holds, after the program has left it, then runs on until the prompt shows. This works on the C64, VIC-20, C128, Plus/4 and MEGA65; a JSON machine names the vector with `readyPrompt.mainVector`. Before, it scanned the screen for `READY.`, which went wrong both ways: a program that printed `READY.` itself was stopped early, and one that ended on a bitmap screen ran to the step limit. The PET has no such vector and still scans the screen.
+
 ### Headless program runs (#522, #523)
 
 - `run ready [n]` runs until the machine is back at BASIC's READY. after the program has left it (a program RUN from READY that returns), as xemu's `-prgexit`; `n` caps the steps. Before, `run` stopped only at a step count, a breakpoint or the CPU's own program end (for the 45GS02 the halt line), so a script had to guess how long a program takes.
