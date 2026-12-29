@@ -361,9 +361,14 @@ TEST_CASE(mega65_nmi_waits_for_hypervisor_exit) {
     M65 m;
     MOS45GS02* cpu = m.cpu();
     IBus* phys = m.phys();
+    // a hypervisor image of the test's own: without HICKUP.M65 installed the
+    // machine has none, and hyperRam() is null (#533). (static: the CPU keeps
+    // the image to copy again on reset)
+    static uint8_t hyppo[16384];
+    hyppo[0] = 0xA9;                          // LDA #$00 at $8000 (not single-cycle:
+    hyppo[1] = 0x00;                          // an interrupt may follow it)
+    cpu->setHypervisorRom(hyppo, sizeof hyppo);
     cpu->enterHypervisor(0x8000);
-    cpu->hyperRam()[0] = 0xA9;                // LDA #$00 at $8000 (not single-cycle:
-    cpu->hyperRam()[1] = 0x00;                // an interrupt may follow it)
     cpu->setNmiLine(true);
     cpu->step();
     ASSERT(cpu->isHypervisor());
