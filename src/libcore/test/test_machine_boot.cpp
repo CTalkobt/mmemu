@@ -1739,6 +1739,18 @@ TEST_CASE(c64_vice_testprogs) {
 // A banked cartridge through `cart` (#425): an Ocean CRT whose bank 0
 // autostarts (CBM80), switches to bank 1 with $DE00 and runs on there,
 // copying bank 1's mark to the screen
+// The cbm-loader plugin's .crt factory (the test binary loads no plugins)
+static void registerCrtFactory() {
+    static bool registered = false;
+    if (registered) return;
+    registered = true;
+    ImageLoaderRegistry::instance().registerCartridgeHandler("crt", [](const std::string& p) -> std::unique_ptr<ICartridgeHandler> {
+        auto h = std::make_unique<CbmCartridgeHandler>(p);
+        if (!h->valid()) return nullptr;
+        return h;
+    });
+}
+
 static void oceanCartBoots(const std::string& id) {
     ensureRegistriesAndLoad();
     const std::string path = "/tmp/mmemu_test_ocean_" + id + "_" + std::to_string((long)getpid()) + ".crt";
@@ -1768,15 +1780,7 @@ static void oceanCartBoots(const std::string& id) {
         std::ofstream o(path, std::ios::binary);
         o.write((const char*)f.data(), (std::streamsize)f.size());
     }
-    static bool registered = false;                          // (the cbm-loader plugin's factory)
-    if (!registered) {
-        registered = true;
-        ImageLoaderRegistry::instance().registerCartridgeHandler("crt", [](const std::string& p) -> std::unique_ptr<ICartridgeHandler> {
-            auto h = std::make_unique<CbmCartridgeHandler>(p);
-            if (!h->valid()) return nullptr;
-            return h;
-        });
-    }
+    registerCrtFactory();
     auto* desc = MachineRegistry::instance().createMachine(id);
     ASSERT(desc != nullptr);
     IBus* bus = desc->buses[0].bus;
@@ -1801,3 +1805,72 @@ static void oceanCartBoots(const std::string& id) {
 
 TEST_CASE(c64_ocean_cartridge_boots) { oceanCartBoots("c64"); }
 TEST_CASE(c64u_ocean_cartridge_boots) { oceanCartBoots("c64u"); }
+
+// An Action Replay (one 8 KB bank) whose program counts at $0402; the freeze
+// button's NMI switches it in as Ultimax, so the vector at $FFFA comes from
+// its ROM ($1FFA); the handler marks $0401 and returns with $DE00 = $40
+// (unfreeze, 8 KB mode)
+static void actionReplayFreezes(const std::string& id) {
+    ensureRegistriesAndLoad();
+    const std::string path = "/tmp/mmemu_test_ar_" + id + "_" + std::to_string((long)getpid()) + ".crt";
+    {
+        std::vector<uint8_t> f(0x40, 0);
+        memcpy(f.data(), "C64 CARTRIDGE   ", 16);
+        f[0x13] = 0x40; f[0x14] = 1;
+        f[0x17] = 1;                                         // Action Replay
+        f[0x18] = 0; f[0x19] = 1;
+        memcpy(&f[0x20], "AR TEST", 7);
+        std::vector<uint8_t> rom(0x2000, 0xEA);
+        const uint8_t boot[] = {0x09, 0x80, 0x09, 0x80, 0xC3, 0xC2, 0xCD, 0x38, 0x30,
+                                0x78,                                    // SEI
+                                0xA9, 0x41, 0x8D, 0x00, 0x04,            // LDA #$41; STA $0400
+                                0xEE, 0x02, 0x04, 0x4C, 0x0F, 0x80};     // INC $0402; JMP $800F
+        memcpy(rom.data(), boot, sizeof boot);
+        const uint8_t nmi[] = {0xA9, 0x46, 0x8D, 0x01, 0x04,             // LDA #$46; STA $0401
+                               0xA9, 0x40, 0x8D, 0x00, 0xDE, 0x40};      // LDA #$40; STA $DE00; RTI
+        memcpy(rom.data() + 0x100, nmi, sizeof nmi);
+        rom[0x1FFA] = 0x00; rom[0x1FFB] = 0x81;              // NMI -> $8100
+        rom[0x1FFE] = 0x00; rom[0x1FFF] = 0x81;              // IRQ too
+        const uint8_t chipHdr[16] = {'C', 'H', 'I', 'P', 0, 0, 0x20, 0x10, 0, 0, 0, 0, 0x80, 0, 0x20, 0};
+        f.insert(f.end(), chipHdr, chipHdr + 16);
+        f.insert(f.end(), rom.begin(), rom.end());
+        std::ofstream o(path, std::ios::binary);
+        o.write((const char*)f.data(), (std::streamsize)f.size());
+    }
+    registerCrtFactory();
+    auto* desc = MachineRegistry::instance().createMachine(id);
+    ASSERT(desc != nullptr);
+    IBus* bus = desc->buses[0].bus;
+    bool supported = false;
+    ICartridgeHandler* h = ImageLoaderRegistry::instance().attachCartridge(path, bus, desc, &supported);
+    ASSERT(supported && h != nullptr);
+    desc->onReset(*desc);
+    uint64_t cycles = 0;
+    bus->write8(0x0401, 0);
+    while (cycles < 300000 && bus->peek8(0x0400) != 0x41) cycles += (uint64_t)desc->schedulerStep(*desc);
+    EXPECT_EQ(bus->peek8(0x0400), 0x41);
+    for (int i = 0; i < 100; i++) cycles += (uint64_t)desc->schedulerStep(*desc);
+    EXPECT_EQ(bus->peek8(0x0401), 0x00);
+    ASSERT(h->freeze());
+    for (int i = 0; i < 200 && bus->peek8(0x0401) != 0x46; i++) cycles += (uint64_t)desc->schedulerStep(*desc);
+    EXPECT_EQ(bus->peek8(0x0401), 0x46);
+    auto* cart = static_cast<CbmCartridgeHandler*>(h)->cartridge();
+    ASSERT(cart != nullptr);
+    for (int i = 0; i < 20; i++) cycles += (uint64_t)desc->schedulerStep(*desc);
+    EXPECT_TRUE(!cart->frozen());
+    const uint8_t before = bus->peek8(0x0402);
+    for (int i = 0; i < 200; i++) cycles += (uint64_t)desc->schedulerStep(*desc);
+    EXPECT_TRUE(bus->peek8(0x0402) != before);               // back in its loop
+    // Again: the NMI was released, so a second press interrupts once more
+    bus->write8(0x0401, 0);
+    ASSERT(h->freeze());
+    for (int i = 0; i < 200 && bus->peek8(0x0401) != 0x46; i++) cycles += (uint64_t)desc->schedulerStep(*desc);
+    EXPECT_EQ(bus->peek8(0x0401), 0x46);
+    h->eject(bus);
+    ImageLoaderRegistry::instance().setActiveCartridge(bus, nullptr);
+    delete desc;
+    std::remove(path.c_str());
+}
+
+TEST_CASE(c64_action_replay_freezes) { actionReplayFreezes("c64"); }
+TEST_CASE(c64u_action_replay_freezes) { actionReplayFreezes("c64u"); }

@@ -4,7 +4,9 @@
 // Gideon Zweijtzer).
 
 #include "c64_cart.h"
+#include "libcore/main/icore.h"
 #include "libdevices/main/io_registry.h"
+#include "libdevices/main/isignal_line.h"
 #include <algorithm>
 
 namespace c64cart {
@@ -12,11 +14,13 @@ namespace c64cart {
 namespace {
 
 // The firmware's c_recognized_c64_carts, less those it doesn't implement and
-// those this doesn't yet (the freezers, GMod2, Magic Desk Plus, Business
-// Basic, EXOS)
+// those this doesn't yet (GMod2, Magic Desk Plus, Business Basic, EXOS)
 struct Known { uint16_t type; const char* name; };
 const Known kKnown[] = {
-    { 0, "Normal cartridge" },   { 4, "Simons Basic" },      { 5, "Ocean type 1" },
+    { 0, "Normal cartridge" },   { 1, "Action Replay" },     { 2, "KCS Power Cartridge" },
+    { 3, "Final Cartridge III" }, { 4, "Simons Basic" },     { 5, "Ocean type 1" },
+    { 9, "Atomic Power" },       { 13, "Final Cartridge I" }, { 20, "Super Snapshot 5" },
+    { 36, "Retro Replay" },
     { 8, "Super Games" },        { 10, "Epyx Fastload" },    { 11, "Westermann" },
     { 15, "C64 Game System" },   { 18, "Zaxxon" },           { 19, "Magic Desk, Domark, HES Australia" },
     { 21, "COMAL 80" },          { 32, "EasyFlash" },        { 53, "Pagefox" },
@@ -86,7 +90,19 @@ Cartridge* Cartridge::fromCrt(const Header& hdr, const std::vector<Chip>& chips,
         if (a000) { logic = Logic::Ocean16K; variant = 3; }      // 16 banks of 16 KB
         else logic = Logic::Ocean8K;
         break;
+    case 1:  logic = Logic::ActionReplay; break;
+    case 2:  logic = Logic::Kcs; break;
+    case 3:  logic = Logic::FinalCartridge3; variant = total > 65536; break;   // FC3+: 256 KB
     case 8:  logic = Logic::SuperGames; break;
+    case 9:  logic = Logic::ActionReplay; variant = 2; break;             // Nordic Power
+    case 13: logic = Logic::FinalCartridge; break;
+    case 20: logic = Logic::SuperSnapshot5; variant = total > 65536; break;   // 128 KB
+    case 36:                                                  // Retro Replay
+        // Subtype 1 is the Nordic Replay: a Retro Replay with the Nordic
+        // Power's mode $22 (the Ultimate reads no subtype here)
+        logic = Logic::ActionReplay;
+        variant = hdr.subtype == 1 ? 3 : 1;
+        break;
     case 10: logic = Logic::Epyx; break;
     case 11: logic = Logic::Westermann; variant = 2; break;
     case 15: logic = Logic::System3; break;
@@ -117,8 +133,11 @@ Cartridge::Cartridge(Logic logic, int variant, std::string typeName, std::vector
     : m_logic(logic), m_variant(variant), m_typeName(std::move(typeName)), m_rom(std::move(rom)) {
     if (logic == Logic::EasyFlash) m_ram.assign(0x100, 0x00);
     if (logic == Logic::Pagefox) m_ram.assign(0x8000, 0x00);
+    if (logic == Logic::ActionReplay) m_ram.assign(0x8000, 0x00);     // 4 x 8 KB
+    if (logic == Logic::SuperSnapshot5 || logic == Logic::Kcs) m_ram.assign(0x2000, 0x00);
     switch (logic) {
-    case Logic::Ocean8K: case Logic::System3: m_romMode = 0; break;   // 8 KB banks
+    case Logic::Ocean8K: case Logic::System3: case Logic::ActionReplay:
+        m_romMode = 0; break;                                         // 8 KB banks
     case Logic::Megabyter: m_romMode = variant ? 1 : 0; break;
     default: m_romMode = 1; break;                                    // 16 KB banks
     }
@@ -140,14 +159,84 @@ bool Cartridge::plug(IORegistry* reg) {
 }
 
 void Cartridge::unplug() {
+    if (m_cpu) m_cpu->setVectorPullHook(nullptr);
+    m_cpu = nullptr;
+    if (m_irqLine && m_irqOut) m_irqLine->set(false);
+    if (m_nmiLine && m_nmiOut) m_nmiLine->set(false);
+    m_irqLine = m_nmiLine = nullptr;
+    m_irqOut = m_nmiOut = false;
     for (auto* p : m_ports) p->setCartridge(nullptr);
     m_ports.clear();
     if (m_reg) m_reg->unregisterHandler(this);
     m_reg = nullptr;
 }
 
+bool Cartridge::hasFreezer() const {
+    switch (m_logic) {
+    case Logic::FinalCartridge: case Logic::FinalCartridge3: case Logic::SuperSnapshot5:
+    case Logic::ActionReplay: case Logic::Kcs:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool Cartridge::connectFreezer(ICore* cpu, ISignalLine* irq, ISignalLine* nmi) {
+    if (!hasFreezer() || !cpu || !nmi) return false;
+    if (!cpu->setVectorPullHook([this]() { vectorPull(); })) return false;
+    m_cpu = cpu;
+    m_irqLine = irq;
+    m_nmiLine = nmi;
+    updateInterrupts();
+    return true;
+}
+
+bool Cartridge::pressFreeze() {
+    if (!m_cpu) return false;
+    if (m_freeze == Freeze::Idle) {
+        m_freeze = Freeze::Triggered;            // freeze_trig: NMI (and IRQ)
+        updateInterrupts();
+    }
+    return true;
+}
+
+void Cartridge::vectorPull() {
+    if (m_freeze != Freeze::Triggered) return;
+    m_freeze = Freeze::Active;
+    // The rising edge of freeze_act
+    m_bankBits = 0;
+    m_ramBank = 0;
+    m_mode = m_logic == Logic::Kcs ? 2 : 0;      // KCS: "010" while frozen
+    m_oceanOff = false;
+    m_cartEn = true;
+    m_holdNmi = true;
+    updateLines();
+    updateInterrupts();
+}
+
+void Cartridge::unfreeze() {
+    if (m_freeze == Freeze::Active) m_freeze = Freeze::Idle;
+}
+
+void Cartridge::updateInterrupts() {
+    const bool trig = m_freeze != Freeze::Idle;  // freeze_trig or freeze_act
+    bool nmi = false, irq = false;
+    switch (m_logic) {
+    case Logic::FinalCartridge3: nmi = trig || m_holdNmi; break;
+    case Logic::ActionReplay: case Logic::SuperSnapshot5: nmi = irq = trig; break;
+    case Logic::Kcs: case Logic::FinalCartridge: nmi = trig; break;
+    default: break;
+    }
+    if (m_nmiLine && nmi != m_nmiOut) { m_nmiOut = nmi; m_nmiLine->set(nmi); }
+    if (m_irqLine && irq != m_irqOut) { m_irqOut = irq; m_irqLine->set(irq); }
+}
+
 void Cartridge::reset() {
-    // The VHDL's reset branch
+    // The VHDL's reset branch (and freezer.vhd's)
+    m_freeze = Freeze::Idle;
+    m_holdNmi = false;
+    m_allowBank = false;
+    m_doIo2 = true;
     m_mode = 0;
     m_oceanOff = false;
     m_bankBits = 0;
@@ -160,6 +249,7 @@ void Cartridge::reset() {
         m_epyxOut = false;
     }
     updateLines();
+    updateInterrupts();
 }
 
 uint32_t Cartridge::romAddr(uint16_t addr) const {
@@ -170,8 +260,25 @@ uint32_t Cartridge::romAddr(uint16_t addr) const {
 }
 
 int Cartridge::ramAt(uint16_t addr) const {
-    if (m_logic == Logic::Pagefox && (m_mode & 3) == 2 && addr >= 0x8000 && addr < 0xC000)
-        return (int)(((uint32_t)m_ramBank << 14) | (addr & 0x3FFFu));
+    const bool roml = addr >= 0x8000 && addr < 0xA000;
+    switch (m_logic) {
+    case Logic::Pagefox:
+        if ((m_mode & 3) == 2 && addr >= 0x8000 && addr < 0xC000)
+            return (int)(((uint32_t)m_ramBank << 14) | (addr & 0x3FFFu));
+        break;
+    case Logic::ActionReplay:
+        if (!(m_mode & 4)) break;
+        // Atomic Power's mode "110": ROM at $8000, the RAM at $A000
+        if ((m_variant & 2) && (m_mode & 3) == 2)
+            return addr >= 0xA000 && addr < 0xC000 ? (int)actionRam(addr) : -1;
+        if (roml) return (int)actionRam(addr);
+        break;
+    case Logic::SuperSnapshot5:
+        if ((m_mode & 3) == 0 && roml) return addr & 0x1FFF;
+        break;
+    default:
+        break;
+    }
     return -1;
 }
 
@@ -195,6 +302,23 @@ void Cartridge::updateLines() {
     case Logic::Megabyter:   gameN = m_variant ? m0 : !m0; exromN = m1; break;
     case Logic::Pagefox:     gameN = exromN = m2; break;
     case Logic::EasyFlash:   gameN = !(m0 || !m2); exromN = !m1; break;
+    case Logic::FinalCartridge3:
+        if (frozen()) { gameN = false; exromN = true; }     // Ultimax
+        else { gameN = m0; exromN = m1; }
+        break;
+    case Logic::ActionReplay:
+        if (frozen()) { gameN = false; exromN = true; }
+        // Atomic Power's "110": 16 KB for reads, Ultimax for writes to
+        // $A000-$BFFF (romWrite)
+        else if ((m_variant & 2) && m_mode == 6) { gameN = false; exromN = false; }
+        else { gameN = !m0; exromN = m1; }
+        break;
+    case Logic::SuperSnapshot5: gameN = m0; exromN = !m1; break;
+    case Logic::Kcs:            gameN = m0; exromN = m1; break;
+    case Logic::FinalCartridge:
+        if (frozen()) { gameN = false; exromN = true; }
+        else gameN = exromN = m0;
+        break;
     }
     // slot_server_v4.vhd: the lines only while the cartridge is active
     const bool ex = m_cartEn && !exromN, ga = m_cartEn && !gameN;
@@ -225,6 +349,16 @@ void Cartridge::tick(uint64_t cycles) {
     m_epyxLeft -= (uint32_t)cycles;
 }
 
+void Cartridge::ramRead(uint16_t addr, uint8_t& val) {
+    // A real Action Replay drives its RAM at $8000-$9FFF whenever the RAM is
+    // selected, also in mode $22 with ROML unmapped: the read collides with
+    // the C64's RAM, which VICE models as an OR (nordicpower/artest.crt,
+    // arramwrite.crt). The clones and the Ultimate decode ROML.
+    if (m_logic == Logic::ActionReplay && m_variant == 0 && m_cartEn &&
+        !frozen() && (m_mode & 4) && addr < 0xA000)
+        val |= m_ram[actionRam(addr)];
+}
+
 uint8_t Cartridge::romlRead(uint16_t addr, bool peek) {
     const int r = ramAt(addr);
     const uint8_t v = r >= 0 ? m_ram[r] : romAt(addr);
@@ -241,14 +375,76 @@ uint8_t Cartridge::romhRead(uint16_t addr, bool) {
     return r >= 0 ? m_ram[r] : romAt(addr);
 }
 
-void Cartridge::romWrite(uint16_t addr, uint8_t val) {
+bool Cartridge::romWrite(uint16_t addr, uint8_t val) {
     const int r = ramAt(addr);
-    if (r >= 0) { m_ram[r] = val; return; }
+    // A real Retro Replay takes its RAM's writes on ROML, which the C64's PLA
+    // gives a write only in Ultimax mode (VICE's aracidtest test-arramtest2);
+    // the Action Replay, the Nordic Replay and the Ultimate decode $8000
+    // themselves
+    if (r >= 0 && m_logic == Logic::ActionReplay && (m_variant & 3) == 1 &&
+        addr < 0xA000 && !(m_game && !m_exrom))
+        return false;
+    if (r >= 0) {
+        m_ram[r] = val;
+        return m_logic == Logic::ActionReplay && (m_variant & 2) && m_mode == 6 && addr >= 0xA000;
+    }
     // EasyFlash on the Ultimate: with $DE09 = $65 and Ultimax mode (mode 5)
     // the ROM is written directly (its EAPI replacement)
     if (m_logic == Logic::EasyFlash && m_efWrite && m_mode == 5 &&
         ((addr >= 0x8000 && addr < 0xA000) || addr >= 0xE000))
         m_rom[romAddr(addr) & (m_rom.size() - 1)] = val;
+    return false;
+}
+
+bool Cartridge::ioServe(uint16_t addr, uint8_t& out) const {
+    const bool io1 = addr < 0xDF00;
+    const uint8_t a = addr & 0xFF;
+    // Atomic Power: the register reads back at $DE00/$DE01 (reg_output,
+    // which slot_slave.vhd puts out whatever allow_serve says). A real
+    // Retro Replay reads it there too with the REU compatible mapping, where
+    // bit 6 says so (VICE's nordicpower/rr2ramwrite test); the Ultimate has
+    // that read commented out.
+    if (m_logic == Logic::ActionReplay && io1 && a < 2 &&
+        ((m_variant & 2) || ((m_variant & 1) && !m_doIo2))) {
+        out = (uint8_t)((((m_bankBits >> 16) & 1) << 7) | 0x40 | (((m_bankBits >> 15) & 1) << 4) |
+                        (((m_bankBits >> 14) & 1) << 3) | (m_allowBank ? 2 : 0));
+        return true;
+    }
+    if (!m_cartEn) return false;                 // allow_serve
+    switch (m_logic) {
+    case Logic::Epyx:
+        if (io1) return false;
+        out = romAt(addr);
+        return true;
+    case Logic::BlackboxV9:
+        if (!io1) return false;
+        out = romAt(addr);
+        return true;
+    case Logic::EasyFlash:
+        if (io1) return false;
+        out = m_ram[a];
+        return true;
+    case Logic::FinalCartridge: case Logic::FinalCartridge3:
+        out = romAt(addr);                       // $1Exx/$1Fxx of the bank
+        return true;
+    case Logic::SuperSnapshot5:
+        if (!io1) return false;
+        out = romAt(addr);
+        return true;
+    case Logic::Kcs:
+        // IO2: 128 bytes of RAM (ram_addr bit 7 forced to 0)
+        out = io1 ? romAt(addr) : m_ram[0x1F00 | (a & 0x7F)];
+        return true;
+    case Logic::ActionReplay: {
+        if (frozen()) return false;              // only ROM while frozen
+        static const uint8_t kServeIo = 0xF5;    // c_serve_io_rr "10101111", mode 0 first
+        if (!((kServeIo >> m_mode) & 1) || (!io1 && !m_doIo2)) return false;
+        out = (m_mode & 4) ? m_ram[actionRam(addr)] : romAt(addr);
+        return true;
+    }
+    default:
+        return false;
+    }
 }
 
 bool Cartridge::io(uint32_t addr, const uint8_t* wr, uint8_t* rd, bool peek) {
@@ -260,14 +456,12 @@ bool Cartridge::io(uint32_t addr, const uint8_t* wr, uint8_t* rd, bool peek) {
 
     // What the cartridge drives on a read
     bool served = false;
-    uint8_t out = 0xFF;
     if (rd) {
-        if (m_logic == Logic::Epyx && !io1) { served = true; out = romAt((uint16_t)addr); }
-        if (m_logic == Logic::BlackboxV9 && io1) { served = true; out = romAt((uint16_t)addr); }
-        if (m_logic == Logic::EasyFlash && !io1) { served = true; out = m_ram[a]; }
-        if (served) *rd = out;
+        uint8_t out = 0xFF;
+        if (ioServe((uint16_t)addr, out)) { *rd = out; served = true; }
     }
     if (peek) return served;
+    bool unfreezeNow = false;
 
     // The registers
     switch (m_logic) {
@@ -351,9 +545,66 @@ bool Cartridge::io(uint32_t addr, const uint8_t* wr, uint8_t* rd, bool peek) {
         }
         if (wr && !io1) { m_ram[a] = d; served = true; }
         break;
+    case Logic::FinalCartridge3:
+        if (wr && addr == 0xDFFF && m_cartEn) {
+            m_bankBits = (uint32_t)(d & ((m_variant & 1) ? 0x0F : 0x03)) << 14;
+            m_mode = (uint8_t)((((d >> 4) & 1) << 1) | ((d >> 5) & 1));
+            unfreezeNow = true;
+            m_cartEn = !(d & 0x80);
+            m_holdNmi = !(d & 0x40);
+        }
+        break;
+    case Logic::ActionReplay:
+        // Retro Replay: registers at $DE00/$DE01 only, the rest RAM
+        if (wr && io1 && m_cartEn && (a < 2 || !(m_variant & 1))) {
+            if (!(a & 1) || !(m_variant & 1)) {
+                m_bankBits = (uint32_t)((((d >> 7) & 1) << 2) | (((d >> 4) & 1) << 1) | ((d >> 3) & 1)) << 14;
+                m_mode = (uint8_t)((((d >> 5) & 1) << 2) | (d & 3));
+                unfreezeNow = (d & 0x40) != 0;
+                m_cartEn = !(d & 0x04);
+            } else {                             // $DE01, Retro Replay
+                if (d & 0x40) m_doIo2 = false;
+                if (d & 0x02) m_allowBank = true;
+            }
+        } else if (wr && (m_mode & 4) && (io1 ? (m_variant & 1) && a >= 2 : m_doIo2)) {
+            m_ram[actionRam((uint16_t)addr)] = d;
+            served = true;
+        }
+        break;
+    case Logic::SuperSnapshot5:
+        if (wr && io1 && m_cartEn) {
+            uint32_t bank = (((d >> 4) & 1) << 1) | ((d >> 2) & 1);
+            if (m_variant & 1) bank |= ((d >> 5) & 1) << 2;
+            m_bankBits = bank << 14;
+            m_mode = (uint8_t)((((d >> 3) & 1) << 2) | (((d >> 1) & 1) << 1) | (d & 1));
+            unfreezeNow = !(d & 1);
+            m_cartEn = !(d & 0x08);
+        }
+        break;
+    case Logic::Kcs:
+        if (rd && io1) m_mode = (uint8_t)(1 | (((a >> 1) & 1) << 1));   // 8 KB, or off with A1
+        if (wr && io1 && a >= 0x80) m_mode = 0;                         // 16 KB
+        if (wr && io1 && a < 0x80) {
+            if (m_mode == 0) m_mode = 6;                                // Ultimax
+            else if (m_mode == 2 || m_mode == 7) m_mode = (a >> 1) & 1;
+        }
+        if (rd && !io1 && a >= 0x80) unfreezeNow = true;
+        if (frozen()) m_mode = 2;
+        if (wr && !io1) { m_ram[0x1F00 | (a & 0x7F)] = d; served = true; }
+        break;
+    case Logic::FinalCartridge:
+        // Any access: IO1 switches it off, IO2 on (16 KB); both unfreeze
+        if (io1) m_mode |= 1;
+        else m_mode &= ~1;
+        unfreezeNow = true;
+        break;
     }
+    if (unfreezeNow) unfreeze();
     updateLines();
-    return served;
+    updateInterrupts();
+    // The PLA hands us a write only while the I/O is mapped, and then the
+    // C64's RAM under $DE00-$DFFF never sees it
+    return served || wr;
 }
 
 }  // namespace c64cart

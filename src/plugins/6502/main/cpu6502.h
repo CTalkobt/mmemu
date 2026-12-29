@@ -187,7 +187,7 @@ public:
      * Called as an interrupt (IRQ, NMI, BRK) is about to fetch its vector:
      * the 65C02's VPB pin. The Commander X16 uses it to select ROM bank 0.
      */
-    void setVectorPullHook(std::function<void()> fn) { m_onVectorPull = std::move(fn); }
+    bool setVectorPullHook(std::function<void()> fn) override { m_onVectorPull = std::move(fn); return true; }
 
     /**
      * The Ricoh 2A03/2A07 (NES): an NMOS 6502 whose decimal mode is cut off.

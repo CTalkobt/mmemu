@@ -32,11 +32,16 @@ public:
      * is written as well), or in Ultimax mode to $8000-$9FFF or $E000-$FFFF
      * (only the cartridge sees it): cartridge RAM, flash. The cartridge
      * decodes the address itself, as the Ultimate's slot logic does.
+     * True if the cartridge switched to Ultimax for this write, so that the
+     * C64's RAM doesn't take it (Atomic Power's RAM at $A000-$BFFF).
      */
-    virtual void romWrite(uint16_t /*addr*/, uint8_t /*val*/) {}
+    virtual bool romWrite(uint16_t /*addr*/, uint8_t /*val*/) { return false; }
     /** A read of $1000-$7FFF or $C000-$CFFF in Ultimax mode, where the C64
      *  has nothing: what the cartridge drives, or false for open bus. */
     virtual bool ultimaxRead(uint16_t /*addr*/, uint8_t& /*val*/) { return false; }
+    /** A read of the C64's RAM at $8000-$9FFF (ROML not mapped): a cartridge
+     *  that drives the bus there anyway changes what the CPU sees. */
+    virtual void ramRead(uint16_t /*addr*/, uint8_t& /*val*/) {}
     /** The VIC-II's fetch of ROMH in Ultimax mode ($x000-$xFFF of its bank,
      *  $1000-$1FFF of ROMH), with no side effects. */
     virtual uint8_t vicRead(uint16_t romhOffset) { return romhRead((uint16_t)(0xE000 | (romhOffset & 0x1FFF)), true); }

@@ -93,6 +93,10 @@ struct MachineDescriptor {
     // Maps device name to IOHandler pointer
     std::map<std::string, class IOHandler*> namedDevices;
 
+    // The JSON's named signal lines ("irq", "nmi", "cartridge_nmi", ...), for
+    // a device fitted at run time (a C64 freezer cartridge). The machine owns them.
+    std::map<std::string, class ISignalLine*> signalLines;
+
     // Original JSON spec used to build this machine
     nlohmann::json sourceSpec;
 

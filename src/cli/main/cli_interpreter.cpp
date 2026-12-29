@@ -1781,6 +1781,13 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
         } else {
             m_output("No cartridge attached.\n");
         }
+    } else if (cmd == "freeze") {
+        // A freezer cartridge's button (Action Replay, Final Cartridge III, ...)
+        if (!m_ctx.bus) { m_output("No machine created.\n"); return; }
+        auto* cart = ImageLoaderRegistry::instance().getActiveCartridge(m_ctx.bus);
+        if (!cart) m_output("No cartridge attached.\n");
+        else if (cart->freeze()) m_output("Freeze button pressed.\n");
+        else m_output("This cartridge has no freeze button.\n");
     } else if (cmd == "gfx") {
         // Sprite / character viewer (#28):
         //   gfx formats
@@ -3716,6 +3723,7 @@ void CliInterpreter::printHelpCategory(const std::string& category) {
                  "  save-vice <path>    - Save current state to VICE snapshot file\n"
                  "  cart <path>         - Attach a cartridge image\n"
                  "  eject               - Eject currently attached cartridge\n"
+                 "  freeze              - Press a freezer cartridge's button (Action Replay, FC III, ...)\n"
                  "  rom [socket] [path|remove] - List the board's ROM sockets, or fit/remove a ROM (C128 function ROM)\n"
                  "  expansion [slot] [device [option]|remove] - List the expansion slots, or fit/remove a device\n"
                  "                        (e.g. expansion aux ramworks3 8M on a IIe, expansion port reu 16M on a C64;\n"

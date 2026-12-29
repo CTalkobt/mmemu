@@ -46,6 +46,15 @@ bool CbmCartridgeHandler::attach(IBus* bus, MachineDescriptor* machine) {
         }
         if (m_cart->plug(machine->ioRegistry)) {
             m_onPort = true;
+            // A freezer: the CPU's interrupt sequence and the port's IRQ/NMI
+            if (m_cart->hasFreezer() && !machine->cpus.empty()) {
+                auto line = [machine](const char* n) -> ISignalLine* {
+                    auto it = machine->signalLines.find(n);
+                    return it == machine->signalLines.end() ? nullptr : it->second;
+                };
+                if (!m_cart->connectFreezer(machine->cpus[0].cpu, line("cartridge_irq"), line("cartridge_nmi")))
+                    std::cerr << "CBM Loader: no cartridge NMI on this machine; the freeze button does nothing" << std::endl;
+            }
             return true;
         }
         m_cart.reset();
@@ -70,6 +79,10 @@ void CbmCartridgeHandler::eject(IBus* bus) {
     }
     if (!bus) return;
     for (const auto& c : m_chips) bus->removeRomOverlay(c.load);
+}
+
+bool CbmCartridgeHandler::freeze() {
+    return m_onPort && m_cart && m_cart->pressFreeze();
 }
 
 CartridgeMetadata CbmCartridgeHandler::metadata() const {

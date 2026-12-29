@@ -3,6 +3,7 @@
 #include "plugins/devices/c64_pla/main/c64_pla.h"
 #include "libdevices/main/io_registry.h"
 #include "libdevices/main/simple_signal_line.h"
+#include "plugins/6502/main/cpu6502.h"
 #include <memory>
 #include <vector>
 
@@ -60,6 +61,45 @@ struct Rig {
         if (!reg.dispatchWrite(nullptr, a, v)) ram[a] = v;
     }
 };
+
+// A rig with a freezer connected: a CPU for the hook and the port's lines
+struct FreezeRig : Rig {
+    MOS6502 cpu;
+    SimpleSignalLine irq, nmi;
+    bool connected = false;
+    FreezeRig(uint16_t type, const std::vector<Chip>& chips) : Rig(type, chips) {
+        irq.set(false);                                  // not asserted, as the machine's lines start
+        nmi.set(false);
+        if (cart) connected = cart->connectFreezer(&cpu, &irq, &nmi);
+    }
+    ~FreezeRig() {                                       // before the CPU goes
+        if (cart) cart->unplug();
+        cart.reset();
+    }
+    /** Press the button and let the CPU take the interrupt. */
+    void freeze() {
+        cart->pressFreeze();
+        cart->vectorPull();
+    }
+};
+
+// 8 KB chips at $8000, banks 0..n-1
+std::vector<Chip> chips8(int n) {
+    std::vector<Chip> v;
+    for (int b = 0; b < n; b++) v.push_back(chip((uint16_t)b, 0x8000));
+    return v;
+}
+
+// 16 KB chips at $8000 ($A000 half starts with $A0), banks 0..n-1
+std::vector<Chip> chips16(int n) {
+    std::vector<Chip> v;
+    for (int b = 0; b < n; b++) {
+        Chip c = chip((uint16_t)b, 0x8000, 0x4000);
+        c.data[0x2000] = 0xA0;
+        v.push_back(c);
+    }
+    return v;
+}
 
 }  // namespace
 
@@ -289,7 +329,281 @@ TEST_CASE(c64_cart_pagefox) {
 
 // Types the logic doesn't cover are refused
 TEST_CASE(c64_cart_unsupported) {
-    Rig r(1, {chip(0, 0x8000)});                            // Action Replay
+    Rig r(6, {chip(0, 0x8000)});                            // Expert (not on the Ultimate)
     EXPECT_TRUE(r.cart == nullptr);
     EXPECT_TRUE(r.err.find("not supported") != std::string::npos);
+}
+
+// The freeze button only on freezers, and only once connected
+TEST_CASE(c64_cart_freezer_button) {
+    FreezeRig plain(0, {chip(0, 0x8000)});
+    EXPECT_TRUE(!(plain.cart->hasFreezer()));
+    EXPECT_TRUE(!(plain.connected));
+    EXPECT_TRUE(!(plain.cart->pressFreeze()));
+    Rig loose(1, chips8(4));                                 // not connected
+    EXPECT_TRUE(loose.cart->hasFreezer());
+    EXPECT_TRUE(!(loose.cart->pressFreeze()));
+    FreezeRig ar(1, chips8(4));
+    ASSERT(ar.connected);
+    EXPECT_TRUE(!(ar.nmi.get()));
+    EXPECT_TRUE(ar.cart->pressFreeze());
+    EXPECT_TRUE(ar.nmi.get());                               // freeze_trig: NMI and IRQ
+    EXPECT_TRUE(ar.irq.get());
+    EXPECT_TRUE(!(ar.cart->frozen()));                         // till the CPU pushes
+    ar.cart->vectorPull();
+    EXPECT_TRUE(ar.cart->frozen());
+    ar.cart->reset();                                        // a reset ends it
+    EXPECT_TRUE(!(ar.cart->frozen()));
+    EXPECT_TRUE(!(ar.nmi.get()));
+    EXPECT_TRUE(!(ar.irq.get()));
+    ar.cart->vectorPull();                                   // a BRK with no press
+    EXPECT_TRUE(!(ar.cart->frozen()));
+}
+
+// Action Replay: $DE00 = bank (bits 7, 4, 3), mode (bits 5, 1, 0), bit 6
+// unfreeze, bit 2 off for good; 8 KB banks, RAM with mode bit 2
+TEST_CASE(c64_cart_action_replay) {
+    FreezeRig r(1, chips8(4));
+    ASSERT(r.cart != nullptr);
+    EXPECT_EQ(r.cart->typeName(), std::string("Action Replay"));
+    EXPECT_EQ(r.read(0x8000), 0x80);                         // 8 KB mode, bank 0
+    EXPECT_EQ(r.read(0x8001), 0x00);
+    EXPECT_EQ(r.read(0xA000), 0xBA);
+    r.write(0xDE00, 0x08);                                   // bank 1
+    EXPECT_EQ(r.read(0x8001), 0x01);
+    EXPECT_EQ(r.read(0xDE10), 0x01);                         // IO1: ROM $1E10
+    EXPECT_EQ(r.read(0xDF10), 0x01);
+    r.write(0xDE00, 0x98);                                   // bank 3
+    EXPECT_EQ(r.read(0x8001), 0x03);
+    r.write(0xDE00, 0x01);                                   // 16 KB: ROMH is the same 8 KB
+    EXPECT_EQ(r.read(0xA001), 0x00);
+    EXPECT_EQ(r.read(0xDE10), -1);                           // mode 1: no I/O
+    r.write(0xDE00, 0x20);                                   // RAM at $8000 and IO2
+    EXPECT_EQ(r.read(0x8001), 0x00);
+    r.write(0x8001, 0x55);
+    EXPECT_EQ(r.read(0x8001), 0x55);
+    r.write(0xDF20, 0x66);
+    EXPECT_EQ(r.read(0xDF20), 0x66);
+    EXPECT_EQ(r.read(0x9F20), 0x66);                         // the same RAM ($1F20)
+    // Freeze: Ultimax, bank 0, the vector from the ROM
+    r.write(0xDE00, 0x04);                                   // off
+    EXPECT_EQ(r.read(0x8001), 0x55);                         // the C64's RAM (written too)
+    EXPECT_EQ(r.read(0xDE10), -1);
+    r.write(0xDE00, 0x00);                                   // ignored now
+    EXPECT_EQ(r.read(0x8000), 0x11);                         // still RAM: no cartridge
+    r.freeze();
+    EXPECT_EQ(r.read(0x8001), 0x00);                         // ROM bank 0
+    EXPECT_EQ(r.read(0xE000), 0x80);                         // ROMH = the same bank
+    EXPECT_EQ(r.read(0xDE10), -1);                           // no I/O while frozen
+    EXPECT_TRUE(r.nmi.get());
+    r.write(0xDE00, 0x0A);                                   // no bit 6: still frozen
+    EXPECT_TRUE(r.cart->frozen());
+    EXPECT_EQ(r.read(0xE000), 0x80);
+    r.write(0xDE00, 0x48);                                   // unfreeze, bank 1, 8 KB
+    EXPECT_TRUE(!(r.cart->frozen()));
+    EXPECT_TRUE(!(r.nmi.get()));
+    EXPECT_TRUE(!(r.irq.get()));
+    EXPECT_EQ(r.read(0x8001), 0x01);
+    EXPECT_EQ(r.read(0xE000), 0xEE);
+}
+
+// Retro Replay: registers at $DE00/$DE01 only, RAM in the rest of IO1;
+// $DE01 bit 1 banks the RAM in IO, bit 6 takes IO2 away (both for good).
+// As a real one: 32 KB, banked at $8000 by bits 3-4 anyway, written there
+// only in Ultimax mode
+TEST_CASE(c64_cart_retro_replay) {
+    FreezeRig r(36, chips8(8));
+    ASSERT(r.cart != nullptr);
+    EXPECT_EQ(r.cart->typeName(), std::string("Retro Replay"));
+    r.write(0xDE00, 0x20);                                   // RAM, 8 KB
+    r.write(0xDE02, 0x12);                                   // IO1 RAM ($1E02)
+    EXPECT_EQ(r.read(0xDE02), 0x12);
+    EXPECT_EQ(r.read(0x9E02), 0x12);
+    r.write(0xDE00, 0x28);                                   // bank 1
+    EXPECT_EQ(r.read(0x9E02), 0x00);                         // ROML: bank 1
+    EXPECT_EQ(r.read(0xDE02), 0x12);                         // IO: bank 0
+    r.write(0x9E02, 0x56);                                   // 8 KB mode: C64 RAM only
+    EXPECT_EQ(r.read(0x9E02), 0x00);
+    r.write(0xDE00, 0x2B);                                   // Ultimax, bank 1
+    r.write(0x9E02, 0x34);
+    r.write(0xDE00, 0x28);
+    EXPECT_EQ(r.read(0x9E02), 0x34);
+    r.write(0xDE01, 0x02);                                   // allow_bank
+    EXPECT_EQ(r.read(0xDE02), 0x34);                         // IO: bank 1
+    r.write(0xDE00, 0x20);                                   // bank 0 again
+    EXPECT_EQ(r.read(0x9E02), 0x12);
+    r.write(0xDE00, 0xA0);                                   // bit 7: still bank 0
+    EXPECT_EQ(r.read(0x9E02), 0x12);
+    r.write(0xDE00, 0x80);
+    EXPECT_EQ(r.read(0x8001), 0x04);                         // ROM bank 4
+    EXPECT_EQ(r.read(0xDF00), 0x04);
+    r.write(0xDE01, 0x40);                                   // no IO2
+    EXPECT_EQ(r.read(0xDF00), -1);
+    EXPECT_EQ(r.read(0xDE80), 0x04);
+}
+
+// Where VICE's tests measured a real cartridge: the Action Replay's RAM
+// collides with the C64's at $8000 in mode $22, a Retro Replay with the REU
+// compatible mapping reads its register at $DE00/$DE01, and a write to
+// IO1/IO2 never reaches the C64's RAM
+TEST_CASE(c64_cart_real_hardware_quirks) {
+    {
+        FreezeRig r(1, chips8(4));
+        ASSERT(r.cart != nullptr);
+        r.write(0xDE00, 0x23);                               // Ultimax, RAM
+        r.write(0x8005, 0x43);
+        EXPECT_EQ(r.ram[0x8005], 0x11);
+        r.write(0xDE00, 0x22);                               // cartridge lines off
+        EXPECT_EQ(r.read(0x8005), 0x53);                     // $11 | $43
+        EXPECT_EQ(r.ram[0xDE00], 0x11);
+        r.write(0xDE00, 0x02);                               // RAM off
+        EXPECT_EQ(r.read(0x8005), 0x11);
+    }
+    {
+        FreezeRig r(36, chips8(4));
+        ASSERT(r.cart != nullptr);
+        EXPECT_EQ(r.read(0xDE00), 0x00);                     // ROM bank 0, no status
+        r.write(0xDE01, 0x40);                               // REU compatible mapping
+        EXPECT_EQ(r.read(0xDE00), 0x40);
+        EXPECT_EQ(r.read(0xDE01), 0x40);
+        EXPECT_EQ(r.ram[0xDE01], 0x11);
+    }
+}
+
+// Atomic Power (Nordic Power): mode "110" is ROM at $8000, RAM at $A000
+// with the C64's RAM left alone; the register reads back at $DE00
+TEST_CASE(c64_cart_atomic_power) {
+    FreezeRig r(9, chips8(4));
+    ASSERT(r.cart != nullptr);
+    EXPECT_EQ(r.read(0xDE00), 0x40);
+    r.write(0xDE00, 0x08);
+    EXPECT_EQ(r.read(0xDE01), 0x48);
+    r.write(0xDE00, 0x22);                                   // "110", bank 0
+    EXPECT_EQ(r.read(0x8001), 0x00);                         // ROM
+    EXPECT_EQ(r.read(0xA001), 0x00);                         // RAM
+    r.write(0xA001, 0x77);
+    EXPECT_EQ(r.read(0xA001), 0x77);
+    EXPECT_EQ(r.ram[0xA001], 0x11);                          // Ultimax for the write
+    r.write(0x8001, 0x99);                                   // ROM: the C64's RAM only
+    EXPECT_EQ(r.read(0x8001), 0x00);
+    EXPECT_EQ(r.ram[0x8001], 0x99);
+}
+
+// Final Cartridge III: $DFFF = bank (1-0), EXROM (4), GAME (5), NMI (6,
+// 0 = held), off for good (7); ROM in IO1/IO2
+TEST_CASE(c64_cart_final_cartridge3) {
+    FreezeRig r(3, chips16(4));
+    ASSERT(r.cart != nullptr);
+    EXPECT_EQ(r.cart->variant(), 0);
+    EXPECT_EQ(r.read(0x8000), 0x80);                         // 16 KB
+    EXPECT_EQ(r.read(0xA000), 0xA0);
+    EXPECT_EQ(r.read(0xDE00), 0x00);                         // $1E00 of bank 0
+    r.write(0xDFFF, 0x42);                                   // bank 2
+    EXPECT_EQ(r.read(0x8001), 0x02);
+    EXPECT_EQ(r.read(0xDF00), 0x02);
+    EXPECT_TRUE(!(r.nmi.get()));
+    r.write(0xDFFF, 0x02);                                   // NMI held
+    EXPECT_TRUE(r.nmi.get());
+    r.write(0xDFFF, 0x61);                                   // 8 KB? GAME high: bank 1, 8 KB
+    EXPECT_TRUE(!(r.nmi.get()));
+    EXPECT_EQ(r.read(0x8001), 0x01);
+    EXPECT_EQ(r.read(0xA000), 0xBA);
+    r.freeze();
+    EXPECT_EQ(r.read(0xE000), 0xA0);                         // Ultimax, bank 0's ROMH
+    EXPECT_EQ(r.read(0x8001), 0x00);
+    EXPECT_TRUE(r.nmi.get());                                // freeze_act, then hold_nmi
+    r.write(0xDFFF, 0x40);                                   // unfreeze, NMI released
+    EXPECT_TRUE(!(r.cart->frozen()));
+    EXPECT_TRUE(!(r.nmi.get()));
+    EXPECT_EQ(r.read(0xA000), 0xA0);
+    r.write(0xDFFF, 0xC0);                                   // off for good
+    EXPECT_EQ(r.read(0xA000), 0xBA);
+    EXPECT_EQ(r.read(0xDE00), -1);
+    r.write(0xDFFF, 0x40);
+    EXPECT_EQ(r.read(0xA000), 0xBA);
+    FreezeRig plus(3, chips16(16));                          // FC3+: 256 KB
+    EXPECT_EQ(plus.cart->variant(), 1);
+    plus.write(0xDFFF, 0x4D);                                // bank 13
+    EXPECT_EQ(plus.read(0x8001), 0x0D);
+}
+
+// Super Snapshot 5: starts as Ultimax with RAM at $8000; $DE00 = GAME (0),
+// EXROM (1, inverted), bank (4, 2), off (3); bit 0 = 0 unfreezes
+TEST_CASE(c64_cart_super_snapshot5) {
+    FreezeRig r(20, chips16(4));
+    ASSERT(r.cart != nullptr);
+    EXPECT_EQ(r.read(0xE000), 0xA0);                         // Ultimax
+    r.write(0x8001, 0x5A);
+    EXPECT_EQ(r.read(0x8001), 0x5A);                         // its RAM
+    EXPECT_EQ(r.read(0xDE00), 0x00);                         // IO1 ROM
+    EXPECT_EQ(r.read(0xDF00), -1);                           // no IO2
+    r.write(0xDE00, 0x13);                                   // 8 KB, bank 2
+    EXPECT_EQ(r.read(0x8001), 0x02);
+    EXPECT_EQ(r.read(0xA000), 0xBA);
+    r.write(0xDE00, 0x06);                                   // 16 KB, bank 1
+    EXPECT_EQ(r.read(0xA000), 0xA0);
+    EXPECT_EQ(r.read(0x8001), 0x01);
+    r.freeze();
+    EXPECT_TRUE(r.irq.get());
+    EXPECT_EQ(r.read(0x8001), 0x5A);                         // Ultimax and RAM again
+    r.write(0xDE00, 0x01);                                   // bit 0 set: still frozen
+    EXPECT_TRUE(r.cart->frozen());
+    r.write(0xDE00, 0x02);                                   // bit 0 clear: unfreeze
+    EXPECT_TRUE(!(r.cart->frozen()));
+    EXPECT_TRUE(!(r.irq.get()));
+    r.write(0xDE00, 0x0B);                                   // off for good
+    EXPECT_EQ(r.read(0xDE00), -1);
+    EXPECT_EQ(r.read(0xA000), 0xBA);
+}
+
+// KCS Power Cartridge: IO1 reads pick 8 KB or off (A1), writes 16 KB or
+// Ultimax; 128 bytes of RAM in IO2; a read of $DF80-$DFFF unfreezes
+TEST_CASE(c64_cart_kcs) {
+    FreezeRig r(2, {chip(0, 0x8000), chip(0, 0xA000)});
+    ASSERT(r.cart != nullptr);
+    EXPECT_EQ(r.read(0xA000), 0xA0);                         // 16 KB
+    EXPECT_EQ(r.read(0xDE00), 0x00);                         // ROM $1E00; now 8 KB
+    EXPECT_EQ(r.read(0xA000), 0xBA);
+    EXPECT_EQ(r.read(0x8000), 0x80);
+    r.read(0xDE02);                                          // off
+    EXPECT_EQ(r.read(0x8000), 0x11);
+    r.write(0xDE80, 0);                                      // 16 KB
+    EXPECT_EQ(r.read(0xA000), 0xA0);
+    r.write(0xDE00, 0);                                      // Ultimax
+    EXPECT_EQ(r.read(0xE000), 0xA0);
+    r.write(0xDF05, 0x42);
+    EXPECT_EQ(r.read(0xDF85), 0x42);                         // 128 bytes, mirrored
+    r.write(0xDE80, 0);
+    r.freeze();
+    EXPECT_EQ(r.read(0xE000), 0xA0);                         // "010": Ultimax
+    r.write(0xDE80, 0);                                      // held while frozen
+    EXPECT_EQ(r.read(0xE000), 0xA0);
+    r.read(0xDF00);
+    EXPECT_TRUE(r.cart->frozen());
+    r.read(0xDF80);                                          // unfreeze
+    EXPECT_TRUE(!(r.cart->frozen()));
+    EXPECT_TRUE(!(r.nmi.get()));
+    r.write(0xDE00, 0);                                      // from "010": 16 KB
+    EXPECT_EQ(r.read(0xA000), 0xA0);
+    EXPECT_EQ(r.read(0xE000), 0xEE);
+}
+
+// Final Cartridge I: any IO1 access switches it off, IO2 on; ROM there
+TEST_CASE(c64_cart_final_cartridge) {
+    FreezeRig r(13, chips16(1));
+    ASSERT(r.cart != nullptr);
+    EXPECT_EQ(r.read(0xA000), 0xA0);                         // 16 KB
+    EXPECT_EQ(r.read(0xDE00), 0x00);                         // served, then off
+    EXPECT_EQ(r.read(0xA000), 0xBA);
+    r.write(0xDF00, 0);                                      // on
+    EXPECT_EQ(r.read(0xA000), 0xA0);
+    r.write(0xDE00, 0);
+    r.freeze();
+    EXPECT_EQ(r.read(0xE000), 0xA0);                         // Ultimax
+    EXPECT_EQ(r.peek(0xDF00), 0x00);                         // a look changes nothing
+    EXPECT_TRUE(r.cart->frozen());
+    r.read(0xDF00);                                          // unfreeze, on
+    EXPECT_TRUE(!(r.cart->frozen()));
+    EXPECT_EQ(r.read(0xA000), 0xA0);
+    EXPECT_EQ(r.read(0xE000), 0xEE);
 }

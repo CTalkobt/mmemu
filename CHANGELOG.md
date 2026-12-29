@@ -14,6 +14,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 - The CHIP layout follows the firmware: bank × 16 KB, with the mode from the header's lines (it used to be guessed from the chips, as VICE does).
 - Fixed: attaching a cartridge over another left the first one plugged in.
 - VICE's `supergames` and `pagefox` (godot, writeram) cartridge tests pass.
+- Freezer cartridges: Action Replay, Atomic Power/Nordic Power, Retro Replay/Nordic Replay, Final Cartridge I and III, Super Snapshot 5 and KCS Power Cartridge, after `all_carts_v5.vhd` and `freezer.vhd`. `freeze` (CLI), Control > Freeze Cartridge (GUI) and MCP `freeze_cartridge` press the button: NMI (and IRQ), then Ultimax ROM from the CPU's vector fetch (`ICore::setVectorPullHook`, the 6502's `m_onVectorPull`). The C64 JSON's interrupt managers gain `cartridge_irq`/`cartridge_nmi`, reachable through `MachineDescriptor::signalLines`.
+- `IC64Cartridge::romWrite` returns true when the cartridge takes the write from the C64's RAM (Atomic Power's RAM at $A000); `IC64Cartridge::ramRead` lets a cartridge drive the bus over the C64's RAM at $8000 (the Action Replay in mode $22).
+- Where a real Retro Replay differs from the Ultimate (32 KB of RAM, its banking, ROML writes only in Ultimax mode, the `$DE00` read with the REU compatible mapping), mmsim follows the real one.
+- Fixed: a write to `$DE00-$DFFF` with a cartridge plugged in also wrote the C64's RAM underneath.
+- VICE's `nordicpower` (12 CRTs, 7 programs), `aracidtest` (20) and `retroreplay` (3) cartridge tests pass.
 
 ### Stereo audio (#425)
 

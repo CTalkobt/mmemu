@@ -59,21 +59,32 @@ The cartridges follow the 1541 Ultimate / Ultimate 64 firmware (#425): its cartr
 | Type | Cartridge | Banking |
 |------|-----------|---------|
 | 0 | Normal | The header's lines: EXROM low = 8 KB, both low = 16 KB, GAME low = Ultimax. A `$DFFF` write of `$40-$7F` switches it off until reset (the Ultimate's addition) |
+| 1 | Action Replay | Freezer; `$DE00`: 8 KB ROM bank (bits 3, 4, 7), mode (bits 0, 1, 5: 5 = 8 KB of RAM at ROML and IO2), bit 2 off, bit 6 unfreezes; IO2 shows ROM or RAM |
+| 2 | KCS Power Cartridge | Freezer; an IO1 read maps 8 KB (A1 = 0) or 16 KB, a write takes it away or to Ultimax; IO2 is 128 bytes of RAM, a read of `$DF80-$DFFF` unfreezes |
+| 3 | Final Cartridge III | Freezer; `$DFFF`: 16 KB bank (bits 0-1, 0-3 for 256 KB), mode (bits 4-5), bit 6 holds NMI, bit 7 off; IO1/IO2 show the ROM |
 | 4 | Simons' BASIC | 8 KB; a write to IO1 adds ROMH (16 KB), a read of IO1 takes it away |
 | 5 | Ocean type 1 | `$DE00` bits 0-5: an 8 KB bank at $8000. With chips at $A000, `$DE00` picks a 16 KB bank (16 KB mode) |
 | 8 | Super Games | `$DFxx` bits 0-1: a 16 KB bank, bit 2 off, bit 3 locks the register |
+| 9 | Atomic Power, Nordic Power | Action Replay with mode $22: ROM at $8000, the RAM at $A000-$BFFF (writes don't reach the C64's RAM); `$DE00/$DE01` read back the register |
 | 10 | Epyx Fastload | 8 KB for 512 cycles after the last IO1 or ROML access; IO2 shows the ROM's last page |
 | 11 | Westermann | 16 KB; a read of IO2 takes ROMH away |
+| 13 | Final Cartridge I | Freezer; 16 KB; an IO1 access takes it away, IO2 brings it back; IO1/IO2 show the ROM |
 | 15 | C64 Game System | An access to `$DE00+n` picks 8 KB bank n |
 | 18 | Zaxxon | 16 KB; a read of $8000-$8FFF picks ROMH bank 0, of $9000-$9FFF bank 1 |
 | 19 | Magic Desk, Domark, HES Australia | Ocean's 8 KB banks; bit 7 takes the cartridge away |
+| 20 | Super Snapshot 5 | Freezer; `$DE00`: 16 KB bank (bits 2, 4, and 5 for 128 KB), mode (bits 0, 1), bit 3 off; 8 KB of RAM at ROML in mode 0; IO1 shows the ROM |
 | 21 | COMAL 80 | `$DE00`: a 16 KB bank; bit 6 off (not on the grey one, subtype 1) |
 | 32 | EasyFlash | `$DE00` bank (16 KB), `$DE02` mode (Ultimax at reset), 256 bytes of RAM at `$DF00` |
+| 36 | Retro Replay, Nordic Replay | Action Replay with 32 KB of RAM; `$DE01` (each bit once): bit 1 banks the RAM in IO, bit 6 the REU compatible mapping (RAM at `$DE02-$DEFF`, the register read at `$DE00/$DE01`, nothing at IO2). Subtype 1 (Nordic Replay) adds mode $22 |
 | 53 | Pagefox | `$DE80-$DEFF`: bank, mode; mode 2 maps 2 × 16 KB of RAM at $8000-$BFFF |
 | 64, 65, 66, 71 | Blackbox V8, V3, V4, V9 | As the firmware |
 | 86, 88 | Protovision Megabyter, TwoMegabyter | `$DE00` bank, `$DE02` mode |
 
-A cartridge sees every CPU write to $8000-$BFFF, whatever the PLA maps there; the C64's RAM takes it too. Pagefox's RAM relies on this. The KERNAL starts an 8 or 16 KB game through the `CBM80` signature at $8004; an Ultimax cartridge starts from its own reset vector. Other types (the freezers, GMod2, Magic Desk Plus, Business Basic, EXOS) are refused.
+A cartridge sees every CPU write to $8000-$BFFF, whatever the PLA maps there; the C64's RAM takes it too. Pagefox's RAM relies on this. The KERNAL starts an 8 or 16 KB game through the `CBM80` signature at $8004; an Ultimax cartridge starts from its own reset vector. Other types (Expert, GMod2, Magic Desk Plus, Business Basic, EXOS, ...) are refused.
+
+**Freezers.** `freeze` (CLI), Control > Freeze Cartridge (GUI) or MCP `freeze_cartridge` presses the freeze button, as `freezer.vhd` does: the cartridge raises NMI (and IRQ for the Action Replay family and Super Snapshot) and, once the CPU has pushed its state and fetches the vector, maps its ROM in Ultimax mode (KCS: 16 KB; Final Cartridge III: NMI held) so the vector comes from the cartridge. A write to its register (or KCS's `$DF80` read, an access to the Final Cartridge's I/O) unfreezes it. The vector fetch is the CPU's `setVectorPullHook`; the lines are the machine JSON's `cartridge_irq` and `cartridge_nmi`.
+
+Where a real cartridge and the Ultimate differ, mmsim follows the real one, as VICE's tests (`carts/nordicpower`, `aracidtest`, `retroreplay`) measure it: the Action Replay drives its RAM onto $8000-$9FFF in mode $22 too (the read is the C64's RAM ORed with it); the Retro Replay has 32 KB, banked at $8000 by bits 3-4 whatever `$DE01` says, takes RAM writes at $8000 only in Ultimax mode, and reads its register back with the REU compatible mapping. The Ultimate gives it 64 KB and none of these. A write to IO1/IO2 never reaches the C64's RAM.
 
 Limitations: EasyFlash's flash is read-only unless a program uses the Ultimate's `$DE09` write enable, so its original EAPI can't save. Zaxxon switches banks only on reads the PLA gives the cartridge. A cartridge's IO1/IO2 come before an REU's or the command interface's at the same address.
 

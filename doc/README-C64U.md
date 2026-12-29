@@ -201,6 +201,8 @@ disk mount 9 game.d64   an image (or a host folder) on unit 9
 
 `cart <file.crt>` plugs a cartridge into the slot, as the Ultimate's menu runs a `.crt`. The types and their banking follow the firmware's cartridge logic (`all_carts_v5.vhd`) and CRT loader (`c64_crt.cc`). The plain C64 uses the same code; see [README-C64.md](README-C64.md) section 2.3.1 for the list. A cartridge's I/O at `$DE00-$DFFF` is answered before the REU's or the command interface's. The firmware would switch those off where a cartridge forbids them; mmsim doesn't.
 
+The freezers (Action Replay, Atomic Power, Retro Replay, Final Cartridge I and III, Super Snapshot 5, KCS) freeze with `freeze`, Control > Freeze Cartridge or MCP `freeze_cartridge`, as the Ultimate's freeze button does. The Retro Replay follows the real cartridge where the Ultimate differs (32 KB of RAM, its banking, its `$DE00` read); see README-C64.md.
+
 ## Debugging
 
 - `turbo` (CLI) shows the menu's settings and the speed and bad line setting in force.
@@ -214,4 +216,4 @@ disk mount 9 game.d64   an image (or a host folder) on unit 9
 
 - The command interface's network, SoftIEC and HTTP targets.
 - True 1571 and 1581 drives (the true 1541 is `drives <drive> mode true`).
-- The cartridge slot's freezers (Action Replay, Retro Replay, Final Cartridge I/III, Super Snapshot, KCS, Atomic Power), GMod2, Magic Desk Plus, Business Basic and EXOS; EasyFlash saving; the command interface's move to `$DE1C` with an EasyFlash.
+- The cartridge slot's GMod2, Magic Desk Plus, Business Basic and EXOS; EasyFlash saving; the command interface's move to `$DE1C` with an EasyFlash.

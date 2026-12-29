@@ -766,6 +766,7 @@ Json handleDescribe() {
     Json ecReq(Json::ARR); ecReq.push_back(Json("machine_id"));
     ecSchema.oVal["required"] = ecReq;
     addTool("eject_cartridge", "Eject the currently attached cartridge from the machine", ecSchema);
+    addTool("freeze_cartridge", "Press the freeze button of the attached freezer cartridge (C64 Action Replay, Retro Replay, Final Cartridge I/III, Super Snapshot 5, KCS, Atomic Power): it interrupts the program and starts the cartridge's freezer menu", ecSchema);
 
     Json romSockSchema(Json::OBJ);
     romSockSchema.oVal["type"] = Json("object");
@@ -2876,6 +2877,22 @@ Json handleToolsCall(const Json& params) {
             }
         } else {
             textItem.oVal["text"] = Json("Error: no expansion slot '" + slotName + "'");
+            textItem.oVal["isError"] = Json(true);
+        }
+    } else if (name == "freeze_cartridge") {
+        MachineState* ms = getMachine(args["machine_id"].sVal);
+        if (!ms) {
+            textItem.oVal["text"] = Json("Error: Invalid machine ID");
+            textItem.oVal["isError"] = Json(true);
+        } else if (auto* cart = ImageLoaderRegistry::instance().getActiveCartridge(ms->bus)) {
+            if (cart->freeze()) {
+                textItem.oVal["text"] = Json("Freeze button pressed.");
+            } else {
+                textItem.oVal["text"] = Json("Error: this cartridge has no freeze button");
+                textItem.oVal["isError"] = Json(true);
+            }
+        } else {
+            textItem.oVal["text"] = Json("Error: no cartridge attached");
             textItem.oVal["isError"] = Json(true);
         }
     } else if (name == "eject_cartridge") {
