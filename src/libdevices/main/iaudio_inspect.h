@@ -34,11 +34,24 @@ public:
         bool     muted = false;     ///< disconnected from the output (SID voice 3 off)
     };
 
+    /** The chip-wide part: the filter and the volume (write-only registers on a SID). */
+    struct FilterInfo {
+        uint16_t cutoff = 0;      ///< 11-bit cutoff register
+        uint8_t  resonance = 0;   ///< 0-15
+        uint8_t  routing = 0;     ///< through the filter: bits 0-2 voices 1-3, bit 3 the external input
+        bool     lowPass = false, bandPass = false, highPass = false;
+        uint8_t  volume = 0;      ///< 0-15
+        bool     voice3Off = false;
+        int      model = 0;       ///< 6581 or 8580 (0: not known)
+    };
+
     virtual int chipCount() const { return 1; }
     /** Short name for the chip, e.g. "SID $D400". */
     virtual std::string chipName(int chip) const = 0;
     virtual int voiceCount(int chip) const = 0;
     virtual bool voiceInfo(int chip, int voice, VoiceInfo& out) const = 0;
+    /** The filter and volume of a chip; false when the chip has none (or does not say). */
+    virtual bool filterInfo(int chip, FilterInfo& out) const { (void)chip; (void)out; return false; }
 
     /** Sample rate of the scope channels in Hz. */
     virtual int scopeSampleRate() const = 0;

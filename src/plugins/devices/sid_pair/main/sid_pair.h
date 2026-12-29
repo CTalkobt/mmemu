@@ -104,6 +104,9 @@ public:
     bool voiceInfo(int chip, int voice, VoiceInfo& out) const override {
         return valid(chip) && m_sids[chip].voiceInfo(0, voice, out);
     }
+    bool filterInfo(int chip, FilterInfo& out) const override {
+        return valid(chip) && m_sids[chip].filterInfo(0, out);
+    }
     int  scopeSampleRate() const override { return m_sids[0].scopeSampleRate(); }
     int  scopeCapacity() const override { return m_sids[0].scopeCapacity(); }
     int  scopeSamples(int chip, int channel, float* out, int n) const override {

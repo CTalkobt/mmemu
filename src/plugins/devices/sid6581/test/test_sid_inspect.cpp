@@ -59,6 +59,25 @@ TEST_CASE(sid_inspect_voice_info) {
     ASSERT(!insp->voiceInfo(1, 0, vi));
 }
 
+TEST_CASE(sid_inspect_filter_info) {
+    SID6581 sid("SID", BASE);
+    IAudioInspect* insp = &sid;
+    w(sid, SID6581::FC_LO, 0x05);
+    w(sid, SID6581::FC_HI, 0x80);          // cutoff $405
+    w(sid, SID6581::RES_FILT, 0xC9);       // resonance 12, voices 1 and the external input
+    w(sid, SID6581::MODE_VOL, 0x5A);       // low and high pass (notch), volume 10
+    IAudioInspect::FilterInfo f;
+    ASSERT(insp->filterInfo(0, f));
+    ASSERT(f.cutoff == 0x405);
+    ASSERT(f.resonance == 12 && f.routing == 0x09);
+    ASSERT(f.lowPass && !f.bandPass && f.highPass);
+    ASSERT(f.volume == 10 && !f.voice3Off);
+    ASSERT(f.model == 6581);
+    sid.setFilterVariant(1);
+    ASSERT(insp->filterInfo(0, f) && f.model == 8580);
+    ASSERT(!insp->filterInfo(1, f));
+}
+
 TEST_CASE(sid_inspect_scope_records_voices_and_output) {
     SID6581 sid("SID", BASE);
     sid.setClockHz(985248);

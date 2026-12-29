@@ -205,6 +205,11 @@ bool U64Sids::voiceInfo(int chip, int voice, VoiceInfo& out) const {
     return chipRef(chip, r) && m_sids[r.d][r.e].voiceInfo(0, voice, out);
 }
 
+bool U64Sids::filterInfo(int chip, FilterInfo& out) const {
+    Ref r;
+    return chipRef(chip, r) && m_sids[r.d][r.e].filterInfo(0, out);
+}
+
 int U64Sids::scopeSamples(int chip, int channel, float* out, int n) const {
     Ref r;
     return chipRef(chip, r) ? m_sids[r.d][r.e].scopeSamples(0, channel, out, n) : 0;
