@@ -7,6 +7,14 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### C64 Ultimate: the command interface's network target (#425)
+
+- Target 3 of the command interface is now the Ultimate's network target (`network_target.cc`), on the host's own sockets: identify, interface count, MAC and IP address, OPEN_TCP, OPEN_UDP, OPEN_UDP_LOCAL, CLOSE, READ, WRITE, SEND_TO, RECV_FROM and SET_PEER, with the firmware's replies, statuses and (newlib) error numbers.
+- Off by default: `uci network on` (or the `UCI` device's `network` option) lets a program reach the host's network. The interface the program sees is the host's first IPv4 interface that is up.
+- Reads never wait. One longer than a reply block comes in several parts (data more), with the status on the last. A C64 reset closes the program's sockets.
+- The command interface can now defer a reply: socket commands run on a worker thread, as on the Ultimate, and the state reads Command Busy until they finish.
+- Tests: `u64_cmdif_network_identity`, `u64_cmdif_network_tcp`, `u64_cmdif_network_udp` (against TCP and UDP servers on the loopback).
+
 ### True 1571 and 1581 drives (#425)
 
 - `Drive1541` is now a true 1571 or 1581 too (`setModel`), wired as the C64 Ultimate's FPGA drives (`cpu_part_1571.vhd`, `cpu_part_1581.vhd`). The 1571 has the 1541's VIAs and head plus a 6526 CIA and a WD1770, 2 MHz through VIA1 PA5, side select and a byte-ready latch on VIA1 port A, and both sides of a disk. The 1581 has 8K of RAM, an 8520 CIA and a WD1772 at 2 MHz. The drive now counts half microseconds, so it can run at 1 or 2 MHz; the 1541's timing is unchanged.

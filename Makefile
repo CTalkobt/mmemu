@@ -319,6 +319,7 @@ PLUGIN_U64_SIDS_SRCS = src/plugins/devices/u64_sids/main/u64_sids.cpp \
 PLUGIN_U64_CMDIF_SRCS = src/plugins/devices/u64_cmdif/main/u64_cmdif.cpp \
 	src/plugins/devices/u64_cmdif/main/ultimate_dos.cpp \
 	src/plugins/devices/u64_cmdif/main/cbm_image_dir.cpp \
+	src/plugins/devices/u64_cmdif/main/network_target.cpp \
 	src/plugins/devices/u64_cmdif/main/plugin_init.cpp
 
 PLUGIN_MOUSE1351_SRCS = src/plugins/devices/mouse1351/main/plugin_init.cpp
@@ -943,6 +944,7 @@ ALL_PLUGIN_OBJS = src/plugins/6502/main/cpu6502.o \
 	src/plugins/devices/u64_cmdif/main/u64_cmdif.o \
 	src/plugins/devices/u64_cmdif/main/ultimate_dos.o \
 	src/plugins/devices/u64_cmdif/main/cbm_image_dir.o \
+	src/plugins/devices/u64_cmdif/main/network_target.o \
 	src/plugins/devices/cia6526/main/cia6526.o \
 	src/plugins/devices/vic2/main/vic2.o \
 	src/plugins/devices/sid6581/main/sid6581.o \
