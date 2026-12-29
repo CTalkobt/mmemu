@@ -943,3 +943,41 @@ TEST_CASE(cli_ready_and_load_at_ready) {
     EXPECT_TRUE(output.find("Mounted") != std::string::npos && output.find("unit 8") != std::string::npos);
     std::remove(path.c_str());
 }
+
+// `run ready` runs a program RUN from READY until it is back at READY., as
+// xemu's -prgexit; with a step count it stops there if READY never comes (#523)
+TEST_CASE(cli_run_until_ready) {
+    PluginLoader::instance().loadFromDir("./lib");
+    CliContext ctx;
+    ctx.startSpeed = "max";
+    std::string output;
+    CliInterpreter cli(ctx, [&](const std::string& s) { output += s; });
+    cli.processLine("create c64");
+    ASSERT(ctx.machine && ctx.machine->atReadyPrompt);
+    const std::string path = "/tmp/mmemu_cli_run_ready_test.prg";
+    {   // 10 POKE 49152,1
+        const uint8_t prg[] = {0x01, 0x08, 0x0E, 0x08, 0x0A, 0x00, 0x97, '4', '9', '1', '5', '2', ',', '1', 0x00, 0x00, 0x00};
+        std::ofstream f(path, std::ios::binary);
+        f.write((const char*)prg, sizeof prg);
+    }
+    cli.processLine("ready");
+    ASSERT(ctx.machine->atReadyPrompt());
+    cli.processLine("load " + path);
+    ASSERT(ctx.lastLoadBasic);
+    IBus* bus = ctx.machine->buses[0].bus;
+    bus->write8(0xC000, 0x00);                          // (RAM's power-on pattern)
+    output.clear();
+    cli.processLine("type RUN\\n");
+    cli.processLine("run ready 20000000");
+    EXPECT_TRUE(output.find("Back at READY after") != std::string::npos);
+    EXPECT_EQ(bus->peek8(0xC000), 0x01);                // the program ran
+    ASSERT(ctx.machine->atReadyPrompt());
+    // At READY with nothing typed: READY. never goes, so the limit stops it
+    output.clear();
+    cli.processLine("run ready 200000");
+    EXPECT_TRUE(output.find("Stopped after 200000 steps, not back at READY") != std::string::npos);
+    output.clear();
+    cli.processLine("run ready x");
+    EXPECT_TRUE(output.find("Usage: run ready") != std::string::npos);
+    std::remove(path.c_str());
+}

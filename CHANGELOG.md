@@ -7,6 +7,13 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### Headless program runs (#522, #523)
+
+- `run ready [n]` runs until the machine is back at BASIC's READY. after the program has left it (a program RUN from READY that returns), as xemu's `-prgexit`; `n` caps the steps. Before, `run` stopped only at a step count, a breakpoint or the CPU's own program end (for the 45GS02 the halt line), so a script had to guess how long a program takes.
+- `--run` runs a BASIC program that way, then reads the commands on stdin; before, it ran without end and the piped commands were never read. `--steps n` caps it. `--screenshot file.png` and `--dumpmem file` (chip RAM `$00000-$5FFFF` through the physical bus, xemu's layout) are written when the run stops, then the CLI exits.
+- Fixed: `run`'s step counter was an `int`: past 2^31 steps it overflowed and printed a status line every step. It and the step count (`run n`) are 64 bits now.
+- Test: `cli_run_until_ready`.
+
 ### C64 cartridges (#425)
 
 - The C64 and C64 Ultimate take banked cartridges, following the Ultimate's cartridge logic (`all_carts_v5.vhd`) and CRT loader (`c64_crt.cc`): Normal (8 KB, 16 KB, Ultimax), Simons' BASIC, Ocean type 1, Super Games, Epyx Fastload, Westermann, C64 Game System, Zaxxon, Magic Desk/Domark/HES, COMAL 80, EasyFlash, Pagefox, Blackbox V3/V4/V8/V9 and Megabyter. Before, only plain ROM cartridges loaded.
