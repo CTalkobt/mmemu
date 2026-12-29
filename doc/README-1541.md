@@ -1,6 +1,8 @@
-# Commodore 1541 (true drive)
+# Commodore 1541, 1571 and 1581 (true drives)
 
 `Drive1541` (`src/plugins/devices/drive1541/`, device type `drive1541`) is a 1541 at the chip level (#341). Its own 6502 runs the DOS ROM against two 6522 VIAs and a disk under a rotating head. The C64's usual drive 8, `IecDrive` (README-IEC), answers the serial protocol itself, which is enough for loading and saving. The true drive is for software that runs code in the drive, or reads the disk below the DOS: fast loaders, copy protection, VICE's `drive/` test programs.
+
+The same class is a true 1571 or 1581 (#425; `setModel`, or `Drive1541(unit, model)`), wired as the C64 Ultimate's FPGA drives are (`cpu_part_1571.vhd`, `cpu_part_1581.vhd`). The serial bus and its timing are the 1541's; see the 1571 and 1581 sections below.
 
 ## The drive
 
@@ -13,10 +15,10 @@
 
 Other addresses read the last byte on the data bus (it floats; VICE testprogs `drive/openbus`). The ROM is `roms/c64/dos1541.bin`: 325302-01 and 901229-05, CBM DOS V2.6, as VICE's default 1541.
 
-The drive runs at 1 MHz against the host's clock (`setClockHz`, the C64's 985,248 Hz on PAL). Each of the drive CPU's accesses brings the VIAs and the head to its cycle first, through the 6502's access sync. The CPU's dummy reads of RAM go on the bus too (the open bus gets them).
+The drive runs at 1 MHz against the host's clock (`setClockHz`, the C64's 985,248 Hz on PAL). Each of the drive CPU's accesses brings the VIAs and the head to its cycle first, through the 6502's access sync. The CPU's dummy reads of RAM go on the bus too (the open bus gets them). The drive counts time in half microseconds, so that the 1571 and 1581 can run at 2 MHz: a CPU cycle is 2 of them at 1 MHz.
 
 **Timing between the two machines.** Fast loaders move two bits every 8 cycles with a margin of about a cycle, so the serial bus is timed exactly:
-- Each side's line changes are stamped in a common time unit (a host cycle is 1,000,000 units, a drive cycle `hostHz`), and the other side sees them from that time.
+- Each side's line changes are stamped in a common time unit (a host cycle is 2,000,000 units, a drive half microsecond `hostHz`), and the other side sees them from that time.
 - The drive runs a few cycles behind the host (`tick()`), and catches up to the host's time when the host reads or writes the port.
 - The drive's VIA samples the port at the start of its cycle.
 
@@ -51,11 +53,11 @@ The computer's side is an `IPortDevice` for its CIA port, as `IecDrive`'s: bits 
 | CA2 | byte ready to the CPU's SO pin (V flag) |
 | CB2 | 1 = read, 0 = write |
 
-**The head** works on bits. The disk turns at 300 rpm, once every 200,000 drive cycles, and a track's 8 × size bit cells pass under the head in that time. So a turn takes the same time on every track, and in every speed zone (VICE testprogs `drive/rpm`).
+**The head** works on bits. The disk turns at 300 rpm, once every 200 ms (200,000 cycles at 1 MHz), and a track's 8 × size bit cells pass under the head in that time. So a turn takes the same time on every track, and in every speed zone (VICE testprogs `drive/rpm`).
 - **Reading:** each cell is a bit. Ten 1 bits in a row are a SYNC (PB7 low), and restart the byte. After a SYNC, every 8 bits are a byte: PA latches it, CA1 pulses, and if CA2 enables it the CPU's V flag is set, which the DOS's `BVC *` loops wait for.
 - **Writing:** the byte on PA is shifted out into the cells, a bit per cell, and the next byte is taken (a byte ready) every 8 bits.
 
-**The stepper** has inertia (`drive/inertia`): the head moves a half track toward the coil only after the coil's phase has held for 1,000 cycles, and each further half track takes as long again. A phase held for less, such as stepping out and back, or round all four phases, leaves the head where it was. The DOS steps every 14,000 cycles or so. When the head moves, it keeps its angle: its cell is scaled by the two tracks' sizes, as VICE's.
+**The stepper** has inertia (`drive/inertia`): the head moves a half track toward the coil only after the coil's phase has held for 1 ms, and each further half track takes as long again. A phase held for less, such as stepping out and back, or round all four phases, leaves the head where it was. The DOS steps every 14,000 cycles or so. When the head moves, it keeps its angle: its cell is scaled by the two tracks' sizes, as VICE's.
 
 **Images:**
 - **D64** (35 to 42 tracks, with or without the error bytes) is encoded with VICE's layout (`gcr.cpp`):
@@ -71,12 +73,70 @@ Writes change the GCR tracks; only a D64's are saved (a G64's or P64's last unti
 
 **The DOS's SEAK** (`$F3B1`) takes a block whose first GCR byte is `$52` for a header. A data block with the ID `$00` (error 22) starts with `$52` too. So which errors a program reads depends on where the sectors are when the head lands on a track, which is why the D64 layout and skew follow VICE's (`drive/scanner/scanner*e`).
 
+## The 1571
+
+`roms/c64/dos1571.bin`: 310654-05, the 1571's last ROM (the C64 Ultimate's `roms/1571.bin`; the CBM archive's `firmware/drives/new/1571/1571-rom.310654-05.bin` on funet.fi and zimmers.net).
+
+| Address | Device |
+|---|---|
+| `$0000-$07FF` | 2K RAM |
+| `$0800-$17FF` | reads `$FF` |
+| `$1800-$1BFF` | VIA1: the serial bus (port B as the 1541's) and port A below |
+| `$1C00-$1FFF` | VIA2: the disk head, as the 1541's |
+| `$2000-$3FFF` | WD1770 (MFM disks; README-WD17XX) |
+| `$4000-$7FFF` | 6526 CIA: fast serial (SP, CNT); FLAG is ATN |
+| `$8000-$FFFF` | the 32K DOS ROM |
+
+| VIA1 port A | |
+|---|---|
+| PA0 | track 0 sensor (0 = the head on track 1) |
+| PA1 | fast serial direction (1 = out) |
+| PA2 | side (head 0 or 1) |
+| PA5 | 2 MHz (1): the CPU, VIAs and CIA run at 2 MHz; the disk turns as before |
+| PA7 | byte ready (0 = a byte, while CA2 enables SO; held until VIA2's port A is read or written, the DOS's "clear pa1 in the gate array") |
+
+The CIA's IRQ reaches the CPU, as on the real board (the 1571 DOS's IRQ handler reads its ICR for fast serial bytes). The Ultimate's VHDL leaves it unconnected.
+
+The DOS starts in 1541 mode, as on a C64. `U0>M1` puts it in 1571 mode, reading both sides; so does a C128's fast serial byte. Images: D64, G64 and P64 (side 1 has no flux), D71 (35 tracks a side; side 1's headers carry track numbers 36-70, in tracks 1-35's speed zones and skew), G71 (`GCR-1571`: side 0's 84 half-tracks, then side 1's). A D71's tracks go back to the file as a D64's do.
+
+## The 1581
+
+`roms/c64/dos1581.bin`: 318045-02 (the C64 Ultimate's `roms/1581.bin`; the CBM archive's `1581-rom.318045-02.bin`). The 1581 runs at 2 MHz.
+
+| Address | Device |
+|---|---|
+| `$0000-$1FFF` | 8K RAM |
+| `$2000-$3FFF` | reads `$FF` |
+| `$4000-$5FFF` | 8520 CIA (16 registers, mirrored) |
+| `$6000-$7FFF` | WD1772 (4 registers, mirrored; README-WD17XX) |
+| `$8000-$FFFF` | the 32K DOS ROM |
+
+| CIA port A | | CIA port B | |
+|---|---|---|---|
+| PA0 | side (0 = side 0) | PB0 | DATA in (1 = low) |
+| PA1 | ready (0 = motor on and a disk in) | PB1 | DATA out |
+| PA2 | motor (0 = on) | PB2 | CLK in |
+| PA3-4 | device number jumpers | PB3 | CLK out |
+| PA5 | power LED | PB4 | ATN acknowledge |
+| PA6 | activity LED | PB5 | fast serial direction (1 = out) |
+| PA7 | disk change (0 = changed; a step with a disk in clears it) | PB6 | write protect (0 = protected) |
+| | | PB7 | ATN in |
+
+DATA is pulled while the ATN acknowledge and ATN are both asserted (not the 1541's XOR). FLAG is ATN, and the CIA's IRQ is the CPU's only interrupt.
+
+**The disk** is a D81 in the WD1772: 80 cylinders, two sides of ten 512-byte MFM sectors (FloppyDisk, README-WD17XX). Logical sectors 0-19 of a track are side 0's sectors 1-10, and 20-39 side 1's. The DOS sets PA0 low for side 0, which the real drive keeps on its head 1 (as the MEGA65's F011 finds). The controller's motor follows PA2. A D81 the controller wrote goes back to its file half a second after the last write, and on eject.
+
+## Fast serial
+
+The C128's fast serial reaches the true 1571 and 1581 a byte at a time, as mmsim's own drive does (`IecDrive`): a byte the computer's CIA shifts out goes into the drive's CIA while its direction is in, and a byte the drive's CIA shifts out goes to the computer while its direction is out. The bits on SRQ and DATA aren't modelled.
+
 ## Not yet
 
 - The speed zone sets neither the read clock nor the write clock. The head reads and writes the track's cells at the track's own density, so a track read in the wrong zone reads right, where a real drive would read garbage.
 - The read circuit's clock recovery, and weak or random bits: unformatted parts of a disk read as no flux, not noise.
 - The VIAs' shift register doesn't shift (its modes set T2's 8-bit mode). Their timers are VICE's (README-VIA, `drive/viavarious` all pass).
-- The 1541-II, 1571 and 1581, a second drive, parallel cables, and a GUI choice between this and `IecDrive`.
+- Fast serial at the bit level; the 1571's MFM disks (its WD1770 never has a disk); the 1581's raw tracks beyond what FloppyDisk holds (no G81/MFM G64 images).
+- The 1541-II, parallel cables, and a GUI choice between this and `IecDrive`.
 
 ## Tests
 
@@ -85,6 +145,9 @@ Writes change the GCR tracks; only a D64's are saved (a G64's or P64's last unti
 - `drive1541_error_map_job_codes`: a D64 with an error map; the DOS's read jobs return each error's code, and errors 22 and 23 still read the data.
 - `via_t1_latch_reads_back`: the DOS loads T1 from its latch.
 - `c64_true_drive_kernal_load`: a KERNAL `LOAD` from a D64 through the drive's DOS.
+- `c64_true_1571_kernal_load`: a true 1571 loads from a D64 in 1541 mode; a file on a D71's side 1 fails in 1541 mode and loads after `U0>M1`, and a file saved then reaches the D71.
+- `c64_true_1581_kernal_load`: a true 1581 loads from a D81, and a file saved reaches it.
+- `c64u_true_drive_models`: the C64U's drive A in true mode becomes a 1581 when a D81 is mounted, and loads from it.
 - `via_t1_counts_through_ffff_and_reloads`, `via_t2_eight_bit_mode`: the VIA timers.
 
 VICE testprogs that pass: all of `drive/` and `vdrive/` in the list, and all of `general/fuxxortest`:

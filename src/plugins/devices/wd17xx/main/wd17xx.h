@@ -61,7 +61,13 @@ class ISignalLine;
  * Variants: the 1791/1795/2791/2795 have an inverted data bus (every
  * register reads and writes complemented); 1795/1797/2795/2797 drive the side
  * select output from the U bit (the selected side then comes from it, not
- * setSide); the 1771 is single density only.
+ * setSide); the 1771 is single density only. The WD1770 and WD1772 (the
+ * 1571's and 1581's) have no READY input, so Type II/III commands never fail
+ * not ready; they drive a motor-on output (MO) instead, which status bit 7
+ * shows. A command turns MO on, and with h (bit 3) clear and MO off it first
+ * waits 6 turns of the disk (spin-up; Type I status bit 5 once done). MO goes
+ * off after 9 idle turns. They don't compare the side, and the 1772 steps
+ * at 6, 12, 2 or 3 ms.
  *
  * Drives: four, each double-sided unless set otherwise, with an image
  * (FloppyDisk), write protect and a head position. The machine selects one
@@ -76,7 +82,8 @@ class ISignalLine;
  */
 class Wd17xx : public IOHandler {
 public:
-    enum class Variant { FD1771, FD1791, FD1793, FD1795, FD1797, WD2791, WD2793, WD2795, WD2797, WD1773 };
+    enum class Variant { FD1771, FD1791, FD1793, FD1795, FD1797, WD2791, WD2793, WD2795, WD2797, WD1773,
+                         WD1770, WD1772 };
     /** What the READY input follows. */
     enum class ReadyMode { DiskAndMotor, DiskPresent, Always };
 
@@ -177,6 +184,8 @@ public:
     bool indexPulse() const;
     /** The HLD output: the head is loaded (it drops after 15 idle turns). */
     bool headLoaded() const { return m_headLoaded; }
+    /** WD1770/1772: the motor-on output (MO). */
+    bool motorOutput() const { return m_mo; }
 
     // Status bits
     static constexpr uint8_t ST_BUSY = 0x01, ST_INDEX = 0x02, ST_DRQ = 0x02, ST_TRACK0 = 0x04,
@@ -195,6 +204,8 @@ private:
 
     // Variant traits
     bool is1771() const { return m_variant == Variant::FD1771; }
+    /** WD1770/1772: motor-on output, spin-up, no READY input. */
+    bool is177x() const { return m_variant == Variant::WD1770 || m_variant == Variant::WD1772; }
     bool hasSso() const;
     bool hasSideCompare() const;
     bool invertedBus() const;
@@ -273,6 +284,8 @@ private:
     ReadyMode m_readyMode = ReadyMode::DiskAndMotor;
     bool m_headLoaded = false;
     uint64_t m_lastActive = 0;
+    bool m_mo = false;                      // WD1770/1772 motor-on output
+    uint64_t m_spunUp = 0;                  // ... and when its spin-up ends
 
     // The command in progress
     State m_state = State::Idle;

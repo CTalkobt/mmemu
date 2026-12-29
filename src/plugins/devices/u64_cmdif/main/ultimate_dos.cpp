@@ -710,10 +710,10 @@ void UltimateDos::command(const std::vector<uint8_t>& cmd, UciReply& r) {
                 r.status = "89,NOT A DISK IMAGE";
                 break;
             }
-            // A true drive (mode true) is a 1541: D64 and G64. mmsim's own
-            // drives read sectors: D64, D71 and D81, no GCR
-            const bool fits = drive->trueDrive() ? (ext == ".d64" || ext == ".g64")
-                                                 : (ext != ".g64" && ext != ".g71");
+            // A true drive (mode true) takes all five, becoming the model the
+            // image needs (as the firmware's drives do). mmsim's own drives
+            // read sectors: D64, D71 and D81, no GCR
+            const bool fits = drive->trueDrive() || (ext != ".g64" && ext != ".g71");
             if (!fits) { r.status = "91,INCOMPATIBLE IMAGE"; break; }
             // The firmware's status stays OK whether or not the mount worked
             if (drive->mountDisk(drive->unit(), l.host.string())) m_host.lastMounted = drive == m_host.drives[0] ? 0 : 1;

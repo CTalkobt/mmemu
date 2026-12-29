@@ -348,10 +348,14 @@ TEST_CASE(u64_cmdif_dos_true_drive) {
     t.uci.setOption("root", root, t.err);
     t.uci.setLinkedDevice("driveA", &a);
     t.run(Rig::cmd({0x01, 0x11}, "/Usb0"));
+    // A true drive takes any of them, becoming the model the image needs
     t.run(Rig::cmd({0x01, 0x23, 8}, "BIG.D81"));
-    EXPECT_EQ(t.status, std::string("91,INCOMPATIBLE IMAGE"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    EXPECT_EQ(a.driveType(), 1581);
+    EXPECT_TRUE(a.getMountedDiskPath(8).find("BIG.D81") != std::string::npos);
     t.run(Rig::cmd({0x01, 0x23, 8}, "COPY.G64"));
     EXPECT_EQ(t.status, std::string("00,OK"));
+    EXPECT_EQ(a.driveType(), 1541);
     EXPECT_TRUE(a.imageMounted());
     EXPECT_TRUE(a.getMountedDiskPath(8).find("COPY.G64") != std::string::npos);
     fs::remove_all(root);

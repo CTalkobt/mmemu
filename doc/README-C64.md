@@ -114,7 +114,7 @@ The machine factory installs a CIA2 Port A write callback that updates `VIC2::se
 CIA1 Port A drives columns (output, active-low); CIA1 Port B reads rows (input, active-low). The KERNAL scans by writing `\$FE`, `\$FD`, … to Port A and reading Port B. Only Port A bits set as outputs in the DDR select a column; inputs float high.
 
 ### 2.6.1 Drive 8
-`Drive8` is an `iec_drive` (`IecDrive`, README-IEC), the line-level 1541 the C128 and Plus/4 use, on CIA2 Port A: bits 3-5 drive ATN, CLK and DATA through 7406 inverters, and bits 6-7 read CLK and DATA. A bit the DDR leaves as an input floats high, so its line is pulled low. It serves a host folder (where `LOAD"NAME",8` also finds `name.prg`) or a mounted image. Loads usually go through the KERNAL trap at `$FFD5` instead (README-CBM-HLE); without it, they run over the bus at 1541 speed. A true 1541, the drive's own 6502 and DOS ROM, is `drive1541` (README-1541).
+`Drive8` is an `iec_drive` (`IecDrive`, README-IEC), the line-level 1541 the C128 and Plus/4 use, on CIA2 Port A: bits 3-5 drive ATN, CLK and DATA through 7406 inverters, and bits 6-7 read CLK and DATA. A bit the DDR leaves as an input floats high, so its line is pulled low. It serves a host folder (where `LOAD"NAME",8` also finds `name.prg`) or a mounted image. Loads usually go through the KERNAL trap at `$FFD5` instead (README-CBM-HLE); without it, they run over the bus at 1541 speed. A true 1541, 1571 or 1581, the drive's own 6502 and DOS ROM, is `drive1541` (README-1541).
 
 Key name strings passed to `MachineDescriptor::onKey`:
 

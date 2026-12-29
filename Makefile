@@ -1434,7 +1434,7 @@ $(LIBDIR)/mmemu-plugin-ted.so: $(PLUGIN_TED_OBJS) | $(LIBDIR)
 $(LIBDIR)/mmemu-plugin-virtual-iec.so: $(PLUGIN_VIRTUALIEC_OBJS) $(LIBDIR)/mmemu-plugin-cbm-loader.so $(LIBDIR)/mmemu-plugin-ieee488.so $(LIBDIR)/mmemu-plugin-drive1541.so | $(LIBDIR)
 	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(WXLIBS) $(PLUGIN_LIBS)
 
-$(LIBDIR)/mmemu-plugin-drive1541.so: $(PLUGIN_DRIVE1541_OBJS) $(LIBDIR)/mmemu-plugin-via6522.so $(LIBDIR)/mmemu-plugin-6502.so | $(LIBDIR)
+$(LIBDIR)/mmemu-plugin-drive1541.so: $(PLUGIN_DRIVE1541_OBJS) $(LIBDIR)/mmemu-plugin-via6522.so $(LIBDIR)/mmemu-plugin-cia6526.so $(LIBDIR)/mmemu-plugin-wd17xx.so $(LIBDIR)/mmemu-plugin-6502.so | $(LIBDIR)
 	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(PLUGIN_LIBS)
 
 $(LIBDIR)/mmemu-plugin-f018b-dma.so: $(PLUGIN_F018B_DMA_OBJS) | $(LIBDIR)

@@ -7,6 +7,16 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### True 1571 and 1581 drives (#425)
+
+- `Drive1541` is now a true 1571 or 1581 too (`setModel`), wired as the C64 Ultimate's FPGA drives (`cpu_part_1571.vhd`, `cpu_part_1581.vhd`). The 1571 has the 1541's VIAs and head plus a 6526 CIA and a WD1770, 2 MHz through VIA1 PA5, side select and a byte-ready latch on VIA1 port A, and both sides of a disk. The 1581 has 8K of RAM, an 8520 CIA and a WD1772 at 2 MHz. The drive now counts half microseconds, so it can run at 1 or 2 MHz; the 1541's timing is unchanged.
+- ROMs: `roms/c64/dos1571.bin` (310654-05) and `dos1581.bin` (318045-02), the Ultimate's own and the CBM archive's (funet.fi, zimmers.net).
+- Images: D71 and G71 on the 1571, with side 1's headers numbered 36-70; D81 on the 1581. A D71's tracks go back to the file as a D64's do; a D81 half a second after the controller last wrote, and on eject.
+- `IecDrive`'s true mode is now a true drive of its type: `drives a type 1581` in true mode loads the 1581's ROM, and mounting a D81 or D71 makes the drive a 1581 or 1571, as the Ultimate's drives do. Ultimate DOS mounts any of D64, D71, D81, G64 and G71 on a true drive. The C128's fast serial bytes reach the true drive's CIA.
+- WD17xx: new variants WD1770 and WD1772 (no READY input; motor-on output in status bit 7; 6 turns of spin-up with h clear; MO off after 9 idle turns; the 1772's 2/3 ms step rates; no side compare). FloppyDisk reads and writes D81 images (80 x 2 x 10 x 512 MFM).
+- GCR: `encodeTrack`/`decodeTrack` take the track number the headers carry.
+- Tests: `c64_true_1571_kernal_load` (1541 mode from a D64; a D71's side 1 after `U0>M1`, and a save back into it), `c64_true_1581_kernal_load` (load and save on a D81), `c64u_true_drive_models`, `wd1772_motor_on_and_spin_up`, `floppy_d81_round_trip`.
+
 ### Headless program runs (#522, #523)
 
 - `run ready [n]` runs until the machine is back at BASIC's READY. after the program has left it (a program RUN from READY that returns), as xemu's `-prgexit`; `n` caps the steps. Before, `run` stopped only at a step count, a breakpoint or the CPU's own program end (for the 45GS02 the halt line), so a script had to guess how long a program takes.

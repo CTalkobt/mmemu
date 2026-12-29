@@ -18,12 +18,14 @@ static DevicePluginInfo s_devices[] = {
     {"wd2795", create<Wd17xx::Variant::WD2795, 0xFF48>},
     {"wd2797", create<Wd17xx::Variant::WD2797, 0xFF48>},
     {"wd1773", create<Wd17xx::Variant::WD1773, 0xFF48>},
+    {"wd1770", create<Wd17xx::Variant::WD1770, 0x2000>},     // Commodore 1571
+    {"wd1772", create<Wd17xx::Variant::WD1772, 0x6000>},     // Commodore 1581
 };
 
 static SimPluginManifest s_manifest = {
     MMEMU_PLUGIN_API_VERSION,
     "wd17xx",
-    "Western Digital WD17xx/WD279x floppy disk controllers (JVC, VDK, DMK, JV1, JV3 images)",
+    "Western Digital WD17xx/WD279x floppy disk controllers (JVC, VDK, DMK, JV1, JV3, D81 images)",
     "1.0.0",
     nullptr,        // deps
     nullptr,        // supportedMachineIds
