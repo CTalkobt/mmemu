@@ -199,7 +199,16 @@ disk mount 9 game.d64   an image (or a host folder) on unit 9
 
 ## Cartridges
 
-`cart <file.crt>` plugs a cartridge into the slot, as the Ultimate's menu runs a `.crt`. The types and their banking follow the firmware's cartridge logic (`all_carts_v5.vhd`) and CRT loader (`c64_crt.cc`). The plain C64 uses the same code; see [README-C64.md](README-C64.md) section 2.3.1 for the list. A cartridge's I/O at `$DE00-$DFFF` is answered before the REU's or the command interface's. The firmware would switch those off where a cartridge forbids them; mmsim doesn't.
+`cart <file.crt>` plugs a cartridge into the slot, as the Ultimate's menu runs a `.crt`. The types and their banking follow the firmware's cartridge logic (`all_carts_v5.vhd`) and CRT loader (`c64_crt.cc`). The plain C64 uses the same code; see [README-C64.md](README-C64.md) section 2.3.1 for the list. A cartridge's I/O reads at `$DE00-$DFFF` are answered before the REU's or the command interface's. Writes there reach every device.
+
+As the firmware's `configure_cart` does, a cartridge switches off what of the Ultimate's I/O it has no room for while it is plugged in:
+- Types with all of IO1/IO2 (Action Replay, Atomic Power, KCS, Epyx, Westermann, Final Cartridge I and III, Blackbox V3/V4, Magic Desk Plus, EasyFlash) switch off the REU (or GeoRAM) and the command interface at `$DF1C`.
+- So do Super Games and Blackbox V8, which have `$DFxx` only.
+- An EasyFlash needs the command interface: it is on at `$DE1C-$DE1F` (the slot base `$DE18`) even when the menu has it off.
+- Subtype 1 of the EasyFlash and the Final Cartridge III leaves room for the REU.
+- Types with `$DExx` only (Ocean, GMod2, Retro Replay, ...) leave both on.
+
+When the cartridge goes, the settings rule again. `uci` and the device views say when a cartridge has switched something off. The firmware's ACIA and sampler prohibits have nothing to act on (the SwiftLink in the `rs232` slot is a cartridge of its own, not the Ultimate's modem). A device fitted after the cartridge doesn't learn of it until the cartridge is attached again.
 
 The freezers (Action Replay, Atomic Power, Retro Replay, Final Cartridge I and III, Super Snapshot 5, KCS) freeze with `freeze`, Control > Freeze Cartridge or MCP `freeze_cartridge`, as the Ultimate's freeze button does. The Retro Replay follows the real cartridge where the Ultimate differs (32 KB of RAM, its banking, its `$DE00` read); see README-C64.md.
 
@@ -216,4 +225,3 @@ The freezers (Action Replay, Atomic Power, Retro Replay, Final Cartridge I and I
 
 - The command interface's network, SoftIEC and HTTP targets.
 - True 1571 and 1581 drives (the true 1541 is `drives <drive> mode true`).
-- The command interface's move to `$DE1C` with an EasyFlash.

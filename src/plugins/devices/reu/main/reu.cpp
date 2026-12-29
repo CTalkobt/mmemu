@@ -170,6 +170,7 @@ uint8_t Reu::reg(int r) const {
 }
 
 bool Reu::ioPeek(IBus*, uint32_t addr, uint8_t* val) {
+    if (m_cartOff) return false;
     if ((addr & 0xFF00) != 0xDF00) return false;
     if (m_ultimate && (addr & 0xFF) >= 0x18) return false;
     *val = reg((int)(addr & 0x1F));
@@ -177,6 +178,7 @@ bool Reu::ioPeek(IBus*, uint32_t addr, uint8_t* val) {
 }
 
 bool Reu::ioRead(IBus*, uint32_t addr, uint8_t* val) {
+    if (m_cartOff) return false;
     if ((addr & 0xFF00) != 0xDF00) return false;
     if (m_active) return false;                     // the REC doesn't drive the bus during its DMA
     if (m_ultimate && (addr & 0xFF) >= 0x18) return false;   // reu.vhd: $DF00-$DF17 driven
@@ -192,6 +194,7 @@ bool Reu::ioRead(IBus*, uint32_t addr, uint8_t* val) {
 }
 
 bool Reu::ioWrite(IBus*, uint32_t addr, uint8_t v) {
+    if (m_cartOff) return false;
     if ((addr & 0xFFFF) == 0xFF00) {
         // The write that starts the transfer goes on to whatever is there; the
         // REU then has the bus at once (AEC), so a read-modify-write

@@ -38,6 +38,30 @@ constexpr uint32_t kEasyFlashSize = 1u << 20;
 
 }  // namespace
 
+namespace {
+// configure_cart's prohibit/require: what of the Ultimate's I/O each type
+// leaves no room for, and what it needs
+void ioRules(const Header& hdr, uint16_t& prohibit, uint16_t& require) {
+    using namespace c64cart_io;
+    prohibit = require = 0;
+    switch (hdr.type) {
+    case 1: case 2: case 9: case 10: case 11: case 13: case 65: case 66: case 87:
+        prohibit = PROHIBIT_IO; break;          // AR, KCS, Atomic Power, Epyx, Westermann, FC I, Blackbox V3/V4, MDP
+    case 4: case 5: case 15: case 19: case 20: case 21: case 36: case 54: case 60: case 71: case 86: case 88:
+        prohibit = PROHIBIT_DEXX; break;        // Simons, Ocean, System 3, Magic Desk, SS5, COMAL, RR, BBasic, GMod2, ...
+    case 8: case 64:
+        prohibit = PROHIBIT_DFXX; break;        // Super Games, Blackbox V8
+    case 3:
+        prohibit = hdr.subtype == 1 ? PROHIBIT_ALL_BUT_REU : PROHIBIT_IO; break;   // FC III
+    case 32:                                    // EasyFlash: its RAM is $DF00
+        prohibit = hdr.subtype == 1 ? PROHIBIT_ALL_BUT_REU : PROHIBIT_IO;
+        require = UCI_DE1C;
+        break;
+    default: break;                             // Normal, Zaxxon, Pagefox, EXOS
+    }
+}
+}  // namespace
+
 Cartridge* Cartridge::fromCrt(const Header& hdr, const std::vector<Chip>& chips, std::string& err) {
     const char* typeName = nullptr;
     for (const auto& k : kKnown)
@@ -197,6 +221,7 @@ Cartridge* Cartridge::fromCrt(const Header& hdr, const std::vector<Chip>& chips,
     }
     auto* cart = new Cartridge(logic, variant, typeName, std::move(rom));
     cart->m_subtype = hdr.subtype;
+    ioRules(hdr, cart->m_prohibit, cart->m_require);
     cart->m_origEapi = std::move(origEapi);
     if (eeprom) std::copy(eeprom->data.begin(), eeprom->data.end(), cart->m_eeprom.mem.begin());
     return cart;
@@ -229,6 +254,7 @@ bool Cartridge::plug(IORegistry* reg) {
     m_reg = reg;
     reg->registerHandler(this);
     reg->setClaimRanges(this, {{0xDE00, 0xDFFF}});
+    reg->setWriteBroadcast(0xDE00, 0xDFFF);       // the REU or command interface sees its writes too
     if (m_logic != Logic::Epyx) reg->setUnticked(this);       // only Epyx counts time
     return true;
 }
@@ -242,7 +268,10 @@ void Cartridge::unplug() {
     m_irqOut = m_nmiOut = false;
     for (auto* p : m_ports) p->setCartridge(nullptr);
     m_ports.clear();
-    if (m_reg) m_reg->unregisterHandler(this);
+    if (m_reg) {
+        m_reg->setWriteBroadcast(1, 0);
+        m_reg->unregisterHandler(this);
+    }
     m_reg = nullptr;
 }
 

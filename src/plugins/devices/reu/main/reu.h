@@ -3,6 +3,7 @@
 #include "libdevices/main/iba_source.h"
 
 #include "libdevices/main/io_handler.h"
+#include "libdevices/main/c64_cartridge.h"
 #include "libdevices/main/isignal_line.h"
 #include <cstdint>
 #include <string>
@@ -76,6 +77,14 @@ public:
     bool ioPeek(IBus* bus, uint32_t addr, uint8_t* val) override;
     bool ioWrite(IBus* bus, uint32_t addr, uint8_t val) override;
     void reset() override;
+    /** The Ultimate's REU is switched off while a cartridge that has no
+     *  room for it is plugged in (the firmware's CART_REU prohibit). */
+    bool setCartridge(IC64Cartridge* cart) override {
+        if (!m_ultimate) return false;
+        m_cartOff = cart && (cart->ioProhibit() & (c64cart_io::REU | c64cart_io::MAXREU));
+        return true;
+    }
+    bool cartridgeOff() const { return m_cartOff; }
     /** The RAM as it powers up (VICE reu_init_ram). */
     void initRam();
     void tick(uint64_t) override {}
@@ -144,6 +153,7 @@ private:
 
     // The Ultimate's REU (reu.vhd)
     bool m_ultimate = false;
+    bool m_cartOff = false;          // a cartridge rules it out
     int m_startDelay = 0;
     uint32_t ultimateMask() const { return (uint32_t)(m_ram.size() >> 16) - 1; }   // reu.vhd "mask"
     void verifyFail();

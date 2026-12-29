@@ -127,6 +127,8 @@ public:
     bool dynamicUltimax() const override;
     bool ultimaxAt(uint16_t addr) const override;
     bool kernalRead(uint16_t addr, uint8_t& val) override;
+    uint16_t ioProhibit() const override { return m_prohibit; }
+    uint16_t ioRequire() const override { return m_require; }
 
     // IOHandler: IO1 ($DE00-$DEFF) and IO2 ($DF00-$DFFF)
     const char* name() const override { return "Cartridge"; }
@@ -191,6 +193,7 @@ private:
     bool m_allowBank = false;        // Retro Replay: $DE01 bit 1 banks the RAM
     bool m_doIo2 = true;             // Retro Replay: $DE01 bit 6 takes IO2 away
     uint8_t m_subtype = 0;           // the header's revision byte
+    uint16_t m_prohibit = 0, m_require = 0;   // c64cart_io: the firmware's configure_cart
     MicrowireEeprom m_eeprom;        // GMod2
     std::vector<uint8_t> m_store;    // Magic Desk Plus: EEPROM area + SRAM
     uint8_t m_mdpPage = 0;           // $DE01
