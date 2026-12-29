@@ -112,7 +112,12 @@ int main(int argc, char *argv[]) {
                       << "  -m, --machine <id>        Create a machine on startup\n"
                       << "  -i, --mount <path>        Mount a disk/tape/program image\n"
                       << "  -t, --type <text>         Type text into the machine\n"
-                      << "  --run                     Auto-start the loaded program\n"
+                      << "  --run                     Auto-start the loaded program (a BASIC one RUN: until it is\n"
+                      << "                            back at READY., then the commands on stdin)\n"
+                      << "  --steps <n>               --run: at most n steps\n"
+                      << "  --screenshot <file.png>   --run: the screen when the run stops, then exit\n"
+                      << "  --dumpmem <file>          --run: chip RAM $00000-$5FFFF when the run stops (as\n"
+                      << "                            xemu's -dumpmem; the machine's first 384 KB), then exit\n"
                       << "  --speed <real|max|MHz>    Speed for created machines (default real: real time;\n"
                       << "                            max runs unpaced, e.g. for tests)\n"
                       << "  --tokenize <in.bas> <out.prg> [--dialect basic2|basic65] [--start <addr>]\n"
@@ -151,6 +156,7 @@ int main(int argc, char *argv[]) {
     uint16_t serialMonitorPort = 0;
     uint16_t viceMonitorPort = 0;
     bool autoRun = false;
+    std::string runSteps, screenshotPath, dumpPath;   // --steps, --screenshot, --dumpmem (#523)
     auto bootToReady = [&]() {
         if (ctx.machine && ctx.machine->atReadyPrompt && !ctx.machine->atReadyPrompt())
             interpreter.processLine("ready");
@@ -174,6 +180,16 @@ int main(int argc, char *argv[]) {
             interpreter.processLine("type " + std::string(argv[++i]));
         } else if (arg == "--run") {
             autoRun = true;
+        } else if (arg == "--steps" && i + 1 < argc) {
+            runSteps = argv[++i];
+            if (runSteps.empty() || runSteps.find_first_not_of("0123456789") != std::string::npos) {
+                std::cerr << "Error: --steps needs a number of steps\n";
+                return 1;
+            }
+        } else if (arg == "--screenshot" && i + 1 < argc) {
+            screenshotPath = argv[++i];
+        } else if (arg == "--dumpmem" && i + 1 < argc) {
+            dumpPath = argv[++i];
         } else if (arg == "--speed" && i + 1 < argc) {
             ++i;   // read before -m above
         } else if (arg == "--gdb-port" && i + 1 < argc) {
@@ -187,9 +203,38 @@ int main(int argc, char *argv[]) {
 
     // Auto-start: RUN a BASIC program put in at READY, else run from the
     // loaded PRG's address
+    // (a BASIC program until it is back at READY., #523; --steps a limit)
     if (autoRun && ctx.cpu) {
-        if (ctx.lastLoadBasic) interpreter.processLine("type RUN\\n");
-        interpreter.processLine("run");
+        if (ctx.lastLoadBasic) {
+            interpreter.processLine("type RUN\\n");
+            if (ctx.machine && ctx.machine->atReadyPrompt) interpreter.processLine("run ready " + runSteps);
+            else interpreter.processLine(runSteps.empty() ? "run" : "run " + runSteps);
+        } else {
+            interpreter.processLine(runSteps.empty() ? "run" : "run " + runSteps);
+        }
+    }
+    if ((!screenshotPath.empty() || !dumpPath.empty()) && !autoRun)
+        std::cerr << "Warning: --screenshot / --dumpmem are written after --run\n";
+    if (autoRun && (!screenshotPath.empty() || !dumpPath.empty())) {
+        int rc = 0;
+        if (!screenshotPath.empty()) {
+            std::ostringstream cmd;
+            cmd << "screenshot " << screenshotPath;
+            interpreter.processLine(cmd.str());
+        }
+        if (!dumpPath.empty()) {
+            // RAM as it is, through the machine's physical bus (no I/O reads)
+            IBus* phys = ctx.machine && !ctx.machine->buses.empty() ? ctx.machine->buses[0].bus : ctx.bus;
+            std::ofstream f(dumpPath, std::ios::binary);
+            for (uint32_t a = 0; f && phys && a < 0x60000; ++a) f.put((char)phys->peek8(a));
+            if (!f || !phys) {
+                std::cerr << "Error: cannot write " << dumpPath << "\n";
+                rc = 1;
+            } else {
+                std::cout << "Saved 393216 bytes to " << dumpPath << "\n";
+            }
+        }
+        return rc;
     }
 
     // Start GDB server if requested

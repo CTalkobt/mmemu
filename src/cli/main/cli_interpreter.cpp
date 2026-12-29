@@ -608,16 +608,30 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
         if (!m_ctx.cpu) { m_output("No machine created.\n"); return; }
         std::string expr;
         bool breakpointOnly = false;
-        int maxSteps = 0; // 0 = unlimited
+        // run ready [N]: until the machine is back at BASIC's READY. after the
+        // program has left it (a program RUN from READY that returns), as
+        // xemu's -prgexit (#523)
+        bool untilReady = false;
+        uint64_t maxSteps = 0; // 0 = unlimited
         if (ss >> expr) {
             if (expr == "breakpoint") {
                 breakpointOnly = true;
+            } else if (expr == "ready") {
+                if (!m_ctx.machine || !m_ctx.machine->atReadyPrompt) { m_output("This machine has no READY check.\n"); return; }
+                untilReady = true;
+                if (std::string n; ss >> n) {
+                    if (n.empty() || n.find_first_not_of("0123456789") != std::string::npos) {
+                        m_output("Usage: run ready [max steps]\n");
+                        return;
+                    }
+                    maxSteps = std::stoull(n);
+                }
             } else {
                 // Try as decimal cycle count first (e.g. "run 5000000")
                 bool isDecimal = true;
                 for (char c : expr) { if (!isdigit(c)) { isDecimal = false; break; } }
                 if (isDecimal && expr.size() > 0) {
-                    maxSteps = std::stoi(expr);
+                    maxSteps = std::stoull(expr);
                 } else {
                     uint32_t addr;
                     if (parseAddr(expr, addr)) {
@@ -631,15 +645,20 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
         } else if (m_ctx.lastLoadAddr != 0) {
             m_ctx.cpu->setPc(m_ctx.lastLoadAddr);
         }
-        if (maxSteps > 0)
+        if (untilReady)
+            m_output(maxSteps > 0 ? "Running to READY (at most " + std::to_string(maxSteps) + " steps)... (Ctrl-C to stop)\n"
+                                  : std::string("Running to READY... (Ctrl-C to stop)\n"));
+        else if (maxSteps > 0)
             m_output("Running " + std::to_string(maxSteps) + " steps... (Ctrl-C to stop)\n");
         else
             m_output("Running... (Ctrl-C to stop)\n");
         g_interrupted = 0;
         m_ctx.dbg->resume();
-        int steps = 0;
-        const int STATUS_INTERVAL = 100000; // Report status every 100k steps
-        int nextStatusAt = STATUS_INTERVAL;
+        // 64 bits: an unbounded run passes 2^31 steps in minutes (#522)
+        uint64_t steps = 0;
+        const uint64_t STATUS_INTERVAL = 100000; // Report status every 100k steps
+        uint64_t nextStatusAt = STATUS_INTERVAL;
+        bool leftReady = false, backAtReady = false;
         // Real time (#169): sleep whenever emulated time gets ahead of the wall
         // clock, unless the machine runs at max (`speed max`).
         machine_speed::RealTimePacer pacer;
@@ -660,6 +679,13 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
             ++steps;
             if (!breakpointOnly && m_ctx.cpu->isProgramEnd(m_ctx.bus)) break;
             if (maxSteps > 0 && steps >= maxSteps) break;
+            // (the screen is scanned every 1024 steps: READY. stays up while the
+            // typed RUN is taken, so first it has to go)
+            if (untilReady && (steps & 1023) == 0) {
+                const bool ready = m_ctx.machine->atReadyPrompt();
+                if (!ready) leftReady = true;
+                else if (leftReady) { backAtReady = true; break; }
+            }
 
             // Periodic status reporting to show responsiveness
             if (steps >= nextStatusAt) {
@@ -678,8 +704,10 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
             g_interrupted = 0;
         } else if (m_ctx.dbg->isPaused()) {
             m_output("Breakpoint hit.\n");
+        } else if (backAtReady) {
+            m_output("Back at READY after " + std::to_string(steps) + " steps.\n");
         } else if (maxSteps > 0 && steps >= maxSteps) {
-            m_output("Stopped after " + std::to_string(steps) + " steps.\n");
+            m_output("Stopped after " + std::to_string(steps) + " steps" + (untilReady ? ", not back at READY" : "") + ".\n");
         }
         showRegisters();
     } else if (cmd == "ready") {
@@ -3768,6 +3796,8 @@ void CliInterpreter::printHelpCategory(const std::string& category) {
                  "                        arg: [addr] run from address or decimal step count\n"
                  "                        e.g., 'run 5000000' runs 5M steps, 'run 2048' runs from 2048\n"
                  "  run breakpoint      - Run until next breakpoint (ignores program end)\n"
+                 "  run ready [n]       - Run until back at BASIC's READY. after the program left it\n"
+                 "                        (a program RUN from READY that returns; at most n steps)\n"
                  "  step [n]            - Step CPU N times, or to next source line if no arg\n"
                  "                        step 5 executes 5 instructions (CPU-level)\n"
                  "                        step (no arg) steps to next source line, following calls\n"
