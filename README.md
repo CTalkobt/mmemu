@@ -167,7 +167,7 @@ Automate startup tasks via command line arguments:
 
 Disk images may be gzipped (`game.d64.gz`) or in a `.zip` for every disk format: the CLI `disk mount`, the GUI's Mount dialog and MCP `mount_disk` take them, and writes are recompressed back into the archive. A zip holding more than one file mounts read-only.
 - `-t, --type <text>`: Type text into the machine virtual keyboard on startup (supports `\n`, `\r`, `\t`); on the Commodore machines, once BASIC is at READY.
-- `--run`: Start the loaded program. A BASIC program (typed `RUN` at READY) runs until the machine is back at READY (the `run ready` command), then the CLI reads its commands; another program runs until it ends or a breakpoint. `--steps <n>` caps the run.
+- `--run`: Start the loaded program. A BASIC program (typed `RUN` at READY) runs until the machine is back at READY (the `run ready` command: BASIC's main loop reached again, by its IMAIN vector where the machine has one, else `READY.` on the screen), then the CLI reads its commands; another program runs until it ends or a breakpoint. `--steps <n>` caps the run.
 - `--screenshot <file.png>`, `--dumpmem <file>`: with `--run`, written when the run stops, then the CLI exits: the screen, and chip RAM `$00000-$5FFFF` read through the machine's physical bus (xemu's `-dumpmem` layout). With them, one command runs a program headless as `xemu-xmega65 -prgexit -dumpmem out.mem -screenshot out.png -prg prog.prg` does:
   `mmemu-cli -m mega65 --speed max -i prog.prg --run --steps 100000000 --dumpmem out.mem --screenshot out.png`
 - `-h, -?, --help`: Show available options and exit.

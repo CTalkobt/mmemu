@@ -1408,6 +1408,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // cursor under it, shown as a reversed space ($A0) or, on newer ROMs, a
     // space with the reverse attribute in colour RAM. The boot clears memory,
     // so a program loaded before this is lost (#455).
+    desc->readyVector = 0x0302;   // BASIC 65's imain: ready_2 prints READY., then jmp (imain) (#531)
     desc->atReadyPrompt = [vic4, physBus, cpu45]() -> bool {
         if (cpu45->isHypervisor()) return false;
         static const uint8_t kReady[] = {0x12, 0x05, 0x01, 0x04, 0x19, 0x2E};   // screen codes

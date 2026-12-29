@@ -209,6 +209,15 @@ struct MachineDescriptor {
      */
     std::function<bool()> atReadyPrompt;
     /**
+     * BASIC's main-loop vector (IMAIN): the address of the two bytes that hold
+     * the direct-mode loop's entry ($0302 on the C64, VIC-20, C128, Plus/4 and
+     * MEGA65). BASIC jumps through it after printing READY., so `run ready`
+     * stops when the PC reaches that entry after the run has left it: back at
+     * the prompt whatever the screen shows (#531). -1: none, and `run ready`
+     * scans the screen (atReadyPrompt).
+     */
+    int readyVector = -1;
+    /**
      * Put a PRG (load address first) into memory at READY, setting BASIC's
      * end-of-program pointers when it loads at BASIC's start. Returns
      * false with `err` set if it can't. `basicProgram` (optional) receives

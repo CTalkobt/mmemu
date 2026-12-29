@@ -1441,7 +1441,8 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
     // -----------------------------------------------------------------------
     //   "readyPrompt": { "linePtr": "0xD1", "column": "0xD3", "blink": "0xCC",
     //                    "keys": "0xC6", "lineLength": 40 | "lineLengthAddr": "0xD5",
-    //                    "txtTab": "0x2B", "varTab": "0x2D" }
+    //                    "txtTab": "0x2B", "varTab": "0x2D", "mainVector": "0x0302" }
+    // (mainVector: BASIC's IMAIN, MachineDescriptor::readyVector, #531)
     // A front end holds -t text and a PRG until it is true, then injects the
     // PRG with BASIC's end pointer set (#455).
     if (spec.contains("readyPrompt") && !desc->cpus.empty()) {
@@ -1459,6 +1460,7 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
         ready.txtTab = addr("txtTab");
         ready.varTab = addr("varTab");
         IBus* bus = desc->cpus[0].dataBus;
+        desc->readyVector = addr("mainVector");
         desc->atReadyPrompt = [ready, bus]() { return ready.atReady(bus); };
         if (ready.canInject())
             desc->injectPrg = [ready, bus](const std::vector<uint8_t>& prg, bool* basic, std::string& err) {
