@@ -4,6 +4,7 @@
 // Gideon Zweijtzer).
 
 #include "c64_cart.h"
+#include "eapi_ultimate.h"
 #include "libcore/main/icore.h"
 #include "libdevices/main/io_registry.h"
 #include "libdevices/main/isignal_line.h"
@@ -32,6 +33,8 @@ const Known kKnown[] = {
 // The cartridge memory the firmware fills (C64::get_cartridge_rom_addr's
 // area); a CHIP past it is "ROM image too large"
 constexpr uint32_t kMaxCart = 4u << 20;
+// An EasyFlash's flash: 64 banks of 16 KB (regenerate_easyflash_chunks)
+constexpr uint32_t kEasyFlashSize = 1u << 20;
 
 }  // namespace
 
@@ -86,6 +89,22 @@ Cartridge* Cartridge::fromCrt(const Header& hdr, const std::vector<Chip>& chips,
     uint32_t banks = 1;
     while (banks <= highest) banks <<= 1;
     rom.resize((size_t)banks * 0x4000, 0xFF);
+
+    // EasyFlash: the Ultimate's EAPI over the image's own (patch_easyflash_eapi),
+    // then auto_mirror copies the banks through the 1 MB of flash, so that
+    // each bank keeps what is written to it
+    std::vector<uint8_t> origEapi;
+    if (hdr.type == 32) {
+        static const uint8_t sig[4] = { 0x65, 0x61, 0x70, 0x69 };     // "eapi"
+        if (rom.size() >= 0x3800 + sizeof kUltimateEapi && std::equal(sig, sig + 4, rom.begin() + 0x3800)) {
+            origEapi.assign(rom.begin() + 0x3800, rom.begin() + 0x3800 + sizeof kUltimateEapi);
+            std::copy(kUltimateEapi, kUltimateEapi + sizeof kUltimateEapi, rom.begin() + 0x3800);
+        }
+        const size_t have = rom.size();
+        if (have < kEasyFlashSize) rom.resize(kEasyFlashSize);
+        for (size_t at = have; at < kEasyFlashSize; at += have)
+            std::copy(rom.begin(), rom.begin() + have, rom.begin() + at);
+    }
 
     // configure_cart
     Logic logic = Logic::Normal;
@@ -178,6 +197,7 @@ Cartridge* Cartridge::fromCrt(const Header& hdr, const std::vector<Chip>& chips,
     }
     auto* cart = new Cartridge(logic, variant, typeName, std::move(rom));
     cart->m_subtype = hdr.subtype;
+    cart->m_origEapi = std::move(origEapi);
     if (eeprom) std::copy(eeprom->data.begin(), eeprom->data.end(), cart->m_eeprom.mem.begin());
     return cart;
 }
@@ -475,8 +495,10 @@ bool Cartridge::romWrite(uint16_t addr, uint8_t val) {
     // EasyFlash on the Ultimate: with $DE09 = $65 and Ultimax mode (mode 5)
     // the ROM is written directly (its EAPI replacement)
     if (m_logic == Logic::EasyFlash && m_efWrite && m_mode == 5 &&
-        ((addr >= 0x8000 && addr < 0xA000) || addr >= 0xE000))
+        ((addr >= 0x8000 && addr < 0xA000) || addr >= 0xE000)) {
         m_rom[romAddr(addr) & (m_rom.size() - 1)] = val;
+        m_flashDirty = true;
+    }
     return false;
 }
 
@@ -595,7 +617,11 @@ bool Cartridge::io(uint32_t addr, const uint8_t* wr, uint8_t* rd, bool peek) {
             default: break;
             }
         }
-        if (wr && !io1) { m_store[mdpAddr(a)] = d; served = true; }
+        if (wr && !io1) {
+            m_store[mdpAddr(a)] = d;
+            m_storeDirty = true;
+            served = true;
+        }
         break;
     case Logic::BusinessBasic:
         // An IO1 write switches it off (Ultimax per access), a read on (16 KB)

@@ -27,6 +27,9 @@ The canonical version is defined in the `VERSION` file at the repository root.
 - Fixed: a write to `$DE00-$DFFF` with a cartridge plugged in also wrote the C64's RAM underneath.
 - VICE's `nordicpower` (12 CRTs, 7 programs), `aracidtest` (20) and `retroreplay` (3) cartridge tests pass.
 - GMod2 (with its M93C86 EEPROM after `microwire_eeprom.vhd`, loaded from the CRT's `$DE00` chip), Magic Desk Plus (128 banks, the `$DF00` window onto SRAM/EEPROM, its store from `.sram`/`.eeprom` files beside the CRT), Kingsoft Business Basic and EXOS. The PLA asks the cartridge for a per-access Ultimax (`IC64Cartridge::dynamicUltimax`/`ultimaxAt`, Business Basic) and for the KERNAL (`kernalRead`, EXOS).
+- Saving cartridges, as the Ultimate's Save Cartridge: `cartsave [file]` (CLI), Control > Save Cartridge... (GUI), MCP `save_cartridge` (97 tools). The `.crt` gets an EasyFlash's flash and a GMod2's EEPROM as they are now; a Magic Desk Plus's store goes to `.sram`/`.eeprom` beside it. Files are written under temporary names first. `ICartridgeHandler::save()`/`unsaved()`; ejecting or replacing a cartridge with unsaved changes warns, and the GUI asks whether to save.
+- EasyFlash: the image's EAPI is replaced by the Ultimate's (`eapi.tas`, writing the flash through `$DE09`) and put back when saving; the banks are copied through 1 MB of flash (`auto_mirror`), so each keeps what is written to it.
+- Tests: `c64_easyflash_saves`, `c64u_easyflash_saves` (a program writes the flash through the EAPI; the save and a reload), `c64_cart_store_saves`.
 
 ### Stereo audio (#425)
 

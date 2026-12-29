@@ -3,6 +3,8 @@
 #include "libcore/main/machine_desc.h"
 #include "libdevices/main/io_registry.h"
 #include "libmem/main/ibus.h"
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -25,6 +27,11 @@ bool CbmCartridgeHandler::loadCrt() {
     m_header.game = h.game;
     m_header.subtype = (uint8_t)h.reserved[0];          // $1A: hardware revision/subtype
     m_header.name = m_displayName;
+    {
+        std::ifstream f(m_path, std::ios::binary);
+        m_rawHeader.assign(0x40, 0);
+        f.read(reinterpret_cast<char*>(m_rawHeader.data()), 0x40);
+    }
     for (const auto& chip : parser.chips()) {
         c64cart::Chip c;
         c.type = chip.chipType;
@@ -116,6 +123,114 @@ void CbmCartridgeHandler::loadMdpStore() {
                  c64cart::Cartridge::kMdpSramSize);
     if (m_cart->mdpEepromSize())
         readPart(storeName(m_path, ".eeprom"), store.data(), m_cart->mdpEepromSize());
+}
+
+namespace {
+void put16(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back((uint8_t)(v >> 8));
+    out.push_back((uint8_t)v);
+}
+
+void putChip(std::vector<uint8_t>& out, uint16_t type, uint16_t bank, uint16_t load,
+             const uint8_t* data, uint32_t size) {
+    const char sig[4] = { 'C', 'H', 'I', 'P' };
+    out.insert(out.end(), sig, sig + 4);
+    put16(out, (0x10 + size) >> 16);
+    put16(out, 0x10 + size);
+    put16(out, type);
+    put16(out, bank);
+    put16(out, load);
+    put16(out, size);
+    out.insert(out.end(), data, data + size);
+}
+
+// Write a file whole under a temporary name, then put it in place
+bool writeTemp(const std::string& name, const uint8_t* data, size_t size, std::string& err) {
+    const std::string temp = name + ".tmp";
+    {
+        std::ofstream f(temp, std::ios::binary | std::ios::trunc);
+        if (!f || !f.write(reinterpret_cast<const char*>(data), (std::streamsize)size) || !f.flush()) {
+            err = "can't write " + temp;
+            std::remove(temp.c_str());
+            return false;
+        }
+    }
+    return true;
+}
+
+bool commitTemp(const std::string& name, std::string& err) {
+    const std::string temp = name + ".tmp";
+    if (std::rename(temp.c_str(), name.c_str()) != 0) {
+        err = "can't replace " + name;
+        std::remove(temp.c_str());
+        return false;
+    }
+    return true;
+}
+}  // namespace
+
+bool CbmCartridgeHandler::unsaved() const {
+    return m_onPort && m_cart && m_cart->unsaved();
+}
+
+bool CbmCartridgeHandler::save(const std::string& path, std::string& err) {
+    if (!m_onPort || !m_cart) {
+        err = "the cartridge isn't plugged into an expansion port";
+        return false;
+    }
+    const std::string dest = path.empty() ? m_path : path;
+    std::vector<uint8_t> out(m_rawHeader);
+    out[0x10] = out[0x11] = out[0x12] = 0;                  // the header is $40 bytes here
+    out[0x13] = 0x40;
+
+    const auto& rom = m_cart->rom();
+    if (m_cart->logic() == c64cart::Logic::EasyFlash) {
+        // regenerate_easyflash_chunks: the 1 MB of flash as 8 KB chips,
+        // the erased ones left out; the image's EAPI in place of ours
+        std::vector<uint8_t> chip(0x2000);
+        const auto& eapi = m_cart->originalEapi();
+        for (uint32_t i = 0; i < 128 && (i + 1) * 0x2000 <= rom.size(); i++) {
+            std::copy(rom.begin() + i * 0x2000, rom.begin() + (i + 1) * 0x2000, chip.begin());
+            if (i == 1 && !eapi.empty()) std::copy(eapi.begin(), eapi.end(), chip.begin() + 0x1800);
+            if (std::all_of(chip.begin(), chip.end(), [](uint8_t b) { return b == 0xFF; })) continue;
+            putChip(out, 0, (uint16_t)(i / 2), (i & 1) ? 0xA000 : 0x8000, chip.data(), 0x2000);
+        }
+    } else {
+        // The chips as they came, a GMod2's EEPROM as it is now (find_eeprom
+        // gives an image without one an erased 2 KB EEPROM)
+        bool eepromSeen = false;
+        for (const auto& c : m_chips) {
+            if (c.load == 0xDE00 && m_cart->hasEeprom()) {
+                eepromSeen = true;
+                putChip(out, c.type, c.bank, c.load, m_cart->eeprom().mem.data(), (uint32_t)c.data.size());
+            } else {
+                putChip(out, c.type, c.bank, c.load, c.data.data(), (uint32_t)c.data.size());
+            }
+        }
+        if (m_cart->hasEeprom() && !eepromSeen)
+            putChip(out, 0, 0, 0xDE00, m_cart->eeprom().mem.data(), 0x800);
+    }
+
+    // Every file in full under its temporary name before any replaces the last save
+    struct Part { std::string name; const uint8_t* data; size_t size; };
+    std::vector<Part> parts{{dest, out.data(), out.size()}};
+    if (m_cart->logic() == c64cart::Logic::MagicDeskPlus) {
+        const auto& store = m_cart->store();
+        if (m_cart->mdpHasSram())
+            parts.push_back({storeName(dest, ".sram"), store.data() + c64cart::Cartridge::kMdpSramOffset,
+                             c64cart::Cartridge::kMdpSramSize});
+        if (m_cart->mdpEepromSize())
+            parts.push_back({storeName(dest, ".eeprom"), store.data(), m_cart->mdpEepromSize()});
+    }
+    for (size_t i = 0; i < parts.size(); i++)
+        if (!writeTemp(parts[i].name, parts[i].data, parts[i].size, err)) {
+            for (size_t j = 0; j < i; j++) std::remove((parts[j].name + ".tmp").c_str());
+            return false;
+        }
+    for (const auto& p : parts)
+        if (!commitTemp(p.name, err)) return false;
+    m_cart->markSaved();
+    return true;
 }
 
 bool CbmCartridgeHandler::freeze() {

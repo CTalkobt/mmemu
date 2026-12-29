@@ -5,6 +5,19 @@
 #include <iomanip>
 #include <sstream>
 
+bool keepCartridgeChanges(wxWindow* parent, ICartridgeHandler* cart) {
+    if (!cart || !cart->unsaved()) return true;
+    const int answer = wxMessageBox("The cartridge's flash, EEPROM or store has changed. Save it to " +
+                                    cart->metadata().imagePath + " first?",
+                                    "Unsaved Cartridge", wxYES_NO | wxCANCEL | wxICON_QUESTION, parent);
+    if (answer == wxCANCEL) return false;
+    if (answer == wxNO) return true;
+    std::string err;
+    if (cart->save("", err)) return true;
+    wxMessageBox("Saving the cartridge failed: " + err, "Error", wxICON_ERROR, parent);
+    return false;
+}
+
 CartridgePane::CartridgePane(wxWindow* parent)
     : wxPanel(parent)
 {
@@ -59,6 +72,7 @@ void CartridgePane::OnEject(wxCommandEvent&) {
     if (!m_bus) return;
     auto* cart = ImageLoaderRegistry::instance().getActiveCartridge(m_bus);
     if (cart) {
+        if (!keepCartridgeChanges(this, cart)) return;
         cart->eject(m_bus);
         ImageLoaderRegistry::instance().setActiveCartridge(m_bus, nullptr);
         RefreshMetadata();

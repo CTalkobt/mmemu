@@ -766,6 +766,20 @@ Json handleDescribe() {
     Json ecReq(Json::ARR); ecReq.push_back(Json("machine_id"));
     ecSchema.oVal["required"] = ecReq;
     addTool("eject_cartridge", "Eject the currently attached cartridge from the machine", ecSchema);
+    {
+        Json scSchema(Json::OBJ);
+        scSchema.oVal["type"] = Json("object");
+        Json scProps(Json::OBJ);
+        scProps.oVal["machine_id"] = midProp;
+        Json pathProp(Json::OBJ);
+        pathProp.oVal["type"] = Json("string");
+        pathProp.oVal["description"] = Json("Where to save the .crt (default: the file it was attached from); a Magic Desk Plus's .sram/.eeprom go beside it");
+        scProps.oVal["path"] = pathProp;
+        scSchema.oVal["properties"] = scProps;
+        Json scReq(Json::ARR); scReq.push_back(Json("machine_id"));
+        scSchema.oVal["required"] = scReq;
+        addTool("save_cartridge", "Save the attached C64 cartridge as it is now, as the Ultimate's Save Cartridge does: an EasyFlash's flash, a GMod2's EEPROM, a Magic Desk Plus's SRAM/EEPROM", scSchema);
+    }
     addTool("freeze_cartridge", "Press the freeze button of the attached freezer cartridge (C64 Action Replay, Retro Replay, Final Cartridge I/III, Super Snapshot 5, KCS, Atomic Power): it interrupts the program and starts the cartridge's freezer menu", ecSchema);
 
     Json romSockSchema(Json::OBJ);
@@ -2879,6 +2893,24 @@ Json handleToolsCall(const Json& params) {
             textItem.oVal["text"] = Json("Error: no expansion slot '" + slotName + "'");
             textItem.oVal["isError"] = Json(true);
         }
+    } else if (name == "save_cartridge") {
+        MachineState* ms = getMachine(args["machine_id"].sVal);
+        const std::string path = args.oVal.count("path") ? args["path"].sVal : "";
+        std::string err;
+        if (!ms) {
+            textItem.oVal["text"] = Json("Error: Invalid machine ID");
+            textItem.oVal["isError"] = Json(true);
+        } else if (auto* cart = ImageLoaderRegistry::instance().getActiveCartridge(ms->bus)) {
+            if (cart->save(path, err)) {
+                textItem.oVal["text"] = Json("Cartridge saved to " + (path.empty() ? cart->metadata().imagePath : path));
+            } else {
+                textItem.oVal["text"] = Json("Error: " + err);
+                textItem.oVal["isError"] = Json(true);
+            }
+        } else {
+            textItem.oVal["text"] = Json("Error: no cartridge attached");
+            textItem.oVal["isError"] = Json(true);
+        }
     } else if (name == "freeze_cartridge") {
         MachineState* ms = getMachine(args["machine_id"].sVal);
         if (!ms) {
@@ -2904,10 +2936,12 @@ Json handleToolsCall(const Json& params) {
         } else {
             auto* cart = ImageLoaderRegistry::instance().getActiveCartridge(ms->bus);
             if (cart) {
+                const bool lost = cart->unsaved();
                 cart->eject(ms->bus);
                 ImageLoaderRegistry::instance().setActiveCartridge(ms->bus, nullptr);
                 if (ms->machine->onReset) ms->machine->onReset(*ms->machine);
-                textItem.oVal["text"] = Json("Cartridge ejected.");
+                textItem.oVal["text"] = Json(lost ? "Cartridge ejected; its unsaved changes are lost (save_cartridge saves them)."
+                                                  : "Cartridge ejected.");
             } else {
                 textItem.oVal["text"] = Json("No cartridge attached.");
             }

@@ -85,6 +85,18 @@ public:
     static constexpr uint32_t kMdpSramOffset = 0x20000, kMdpSramSize = 0x20000;
     std::vector<uint8_t>& store() { return m_store; }
 
+    /** The cartridge memory as the CHIP packets fill it (bank * 16 KB,
+     *  + 8 KB for $A000): an EasyFlash's flash as programs wrote it. */
+    const std::vector<uint8_t>& rom() const { return m_rom; }
+    /** EasyFlash: the EAPI the image brought, if the Ultimate's replaced it
+     *  at $B800 of bank 0 (768 bytes), else empty. */
+    const std::vector<uint8_t>& originalEapi() const { return m_origEapi; }
+    /** Written since it was loaded or last saved: the flash (EasyFlash),
+     *  the EEPROM (GMod2) or the store (Magic Desk Plus). */
+    bool unsaved() const { return m_flashDirty || m_eeprom.dirty || m_storeDirty; }
+    /** What unsaved() says is now in the files. */
+    void markSaved() { m_flashDirty = m_storeDirty = m_eeprom.dirty = false; }
+
     /** Plug into the machine: the devices that take it (the PLA, the
      *  VIC-II) and its I/O in `reg`. False if no device takes it. */
     bool plug(IORegistry* reg);
@@ -162,6 +174,9 @@ private:
     int m_variant;
     std::string m_typeName;
     std::vector<uint8_t> m_rom;      // power of two, mirrored as auto_mirror does
+    std::vector<uint8_t> m_origEapi; // EasyFlash: the image's own EAPI
+    bool m_flashDirty = false;       // EasyFlash: the flash written
+    bool m_storeDirty = false;       // Magic Desk Plus: the store written
     std::vector<uint8_t> m_ram;      // EasyFlash 256 B at $DF00, Pagefox 32 KB, freezers 8/64 KB
 
     // The VHDL's registers

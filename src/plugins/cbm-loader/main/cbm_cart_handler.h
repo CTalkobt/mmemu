@@ -23,6 +23,15 @@ public:
     CartridgeMetadata metadata() const override;
     /** The freeze button of a freezer (Action Replay, Final Cartridge III, ...). */
     bool freeze() override;
+    /** The flash, EEPROM or store was written since it was loaded or saved. */
+    bool unsaved() const override;
+    /**
+     * The Ultimate's Save Cartridge (C64_CRT::save_crt, save_store): the
+     * .crt as it is now (an EasyFlash's flash with its own EAPI back, a
+     * GMod2's EEPROM), and a Magic Desk Plus's .sram/.eeprom beside it.
+     * Each file is written whole to a temporary one first.
+     */
+    bool save(const std::string& path, std::string& err) override;
     /** The file parsed as a C64 .crt ("C64 CARTRIDGE" header). */
     bool valid() const { return m_valid; }
     /** The plugged-in cartridge, or nullptr (not attached, or as overlays). */
@@ -37,6 +46,7 @@ private:
     bool m_valid = false;
     c64cart::Header m_header;
     std::vector<c64cart::Chip> m_chips;
+    std::vector<uint8_t> m_rawHeader;      // the file's first $40 bytes
 
     bool loadCrt();
     /** Magic Desk Plus: its SRAM and EEPROM from the files beside the CRT. */

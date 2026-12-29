@@ -216,4 +216,4 @@ The freezers (Action Replay, Atomic Power, Retro Replay, Final Cartridge I and I
 
 - The command interface's network, SoftIEC and HTTP targets.
 - True 1571 and 1581 drives (the true 1541 is `drives <drive> mode true`).
-- Saving EasyFlash's flash, GMod2's EEPROM and the Magic Desk Plus's store; the command interface's move to `$DE1C` with an EasyFlash.
+- The command interface's move to `$DE1C` with an EasyFlash.
