@@ -4,6 +4,7 @@
 #include "libdevices/main/io_registry.h"
 #include "libmem/main/ibus.h"
 #include <cstring>
+#include <fstream>
 #include <iostream>
 
 CbmCartridgeHandler::CbmCartridgeHandler(const std::string& path) : m_path(path) {
@@ -44,6 +45,7 @@ bool CbmCartridgeHandler::attach(IBus* bus, MachineDescriptor* machine) {
             std::cerr << "CBM Loader: " << m_error << std::endl;
             return false;
         }
+        if (m_cart->logic() == c64cart::Logic::MagicDeskPlus) loadMdpStore();
         if (m_cart->plug(machine->ioRegistry)) {
             m_onPort = true;
             // A freezer: the CPU's interrupt sequence and the port's IRQ/NMI
@@ -79,6 +81,41 @@ void CbmCartridgeHandler::eject(IBus* bus) {
     }
     if (!bus) return;
     for (const auto& c : m_chips) bus->removeRomOverlay(c.load);
+}
+
+namespace {
+// The CRT's name with its extension replaced (only a dot in the file name)
+std::string storeName(const std::string& path, const char* ext) {
+    const size_t slash = path.find_last_of('/');
+    const size_t dot = path.find_last_of('.');
+    const bool hasExt = dot != std::string::npos && (slash == std::string::npos || dot > slash);
+    return (hasExt ? path.substr(0, dot) : path) + ext;
+}
+
+// A part of the store from its file: missing or the wrong size leaves it erased
+void readPart(const std::string& name, uint8_t* dest, uint32_t size) {
+    std::ifstream f(name, std::ios::binary | std::ios::ate);
+    if (!f) return;
+    if ((uint32_t)f.tellg() != size) {
+        std::cerr << "CBM Loader: " << name << " is " << f.tellg() << " bytes, want " << size
+                  << "; starting erased" << std::endl;
+        return;
+    }
+    f.seekg(0);
+    std::vector<char> buf(size);
+    if (f.read(buf.data(), size)) std::copy(buf.begin(), buf.end(), dest);
+}
+}  // namespace
+
+void CbmCartridgeHandler::loadMdpStore() {
+    // The firmware's load_mdp_store, and VICE's SRAM/EEPROM image files:
+    // GAME.CRT goes with GAME.SRAM (128 KB) and GAME.EEPROM (8 or 32 KB)
+    auto& store = m_cart->store();
+    if (m_cart->mdpHasSram())
+        readPart(storeName(m_path, ".sram"), store.data() + c64cart::Cartridge::kMdpSramOffset,
+                 c64cart::Cartridge::kMdpSramSize);
+    if (m_cart->mdpEepromSize())
+        readPart(storeName(m_path, ".eeprom"), store.data(), m_cart->mdpEepromSize());
 }
 
 bool CbmCartridgeHandler::freeze() {

@@ -13,8 +13,7 @@ namespace c64cart {
 
 namespace {
 
-// The firmware's c_recognized_c64_carts, less those it doesn't implement and
-// those this doesn't yet (GMod2, Magic Desk Plus, Business Basic, EXOS)
+// The firmware's c_recognized_c64_carts, less those it doesn't implement
 struct Known { uint16_t type; const char* name; };
 const Known kKnown[] = {
     { 0, "Normal cartridge" },   { 1, "Action Replay" },     { 2, "KCS Power Cartridge" },
@@ -25,6 +24,8 @@ const Known kKnown[] = {
     { 15, "C64 Game System" },   { 18, "Zaxxon" },           { 19, "Magic Desk, Domark, HES Australia" },
     { 21, "COMAL 80" },          { 32, "EasyFlash" },        { 53, "Pagefox" },
     { 64, "Blackbox V8" },       { 65, "Blackbox V3" },      { 66, "Blackbox V4" },
+    { 44, "EXOS" },              { 54, "Kingsoft Business Basic" }, { 60, "GMod2" },
+    { 87, "Magic Desk Plus" },
     { 71, "Blackbox V9" },       { 86, "Protovision Megabyter" }, { 88, "Protovision TwoMegabyter" },
 };
 
@@ -48,8 +49,19 @@ Cartridge* Cartridge::fromCrt(const Header& hdr, const std::vector<Chip>& chips,
     std::vector<uint8_t> rom;
     uint32_t highest = 0, total = 0;
     bool a000 = false;
+    const Chip* eeprom = nullptr;
     for (const auto& c : chips) {
-        if (c.load == 0xDE00) continue;                  // GMod2's EEPROM
+        if (c.load == 0xDE00) {                          // GMod2's EEPROM
+            if (c.data.size() > 0x800) { err = "EEPROM too large"; return nullptr; }
+            if (eeprom) { err = "EEPROM already defined"; return nullptr; }
+            eeprom = &c;
+            continue;
+        }
+        // A Magic Desk Plus keeps its store in files beside the image
+        if (hdr.type == 87 && c.load == 0xDF00) {
+            err = "Magic Desk Plus store in the CRT; it belongs in .sram and .eeprom files beside it";
+            return nullptr;
+        }
         if (c.load == 0xA000) a000 = true;
         if (c.data.empty() || (c.type != 0 && c.type != 2)) continue;
         const uint32_t off = (uint32_t)c.bank * 0x4000 + (c.load & 0x2000);
@@ -125,8 +137,49 @@ Cartridge* Cartridge::fromCrt(const Header& hdr, const std::vector<Chip>& chips,
     case 71: logic = Logic::BlackboxV9; break;
     case 86: logic = Logic::Megabyter; break;
     case 88: logic = Logic::Megabyter; variant = 1; break;
+    case 60: logic = Logic::Ocean8K; variant = 2; break;      // GMod2: bit 6 off, EEPROM
+    case 87:
+        // The revision says which of SRAM and EEPROM (8 or 32 KB) it has
+        if (hdr.subtype > 4) {
+            err = "Magic Desk Plus revision " + std::to_string(hdr.subtype) + "; it must be 0 to 4";
+            return nullptr;
+        }
+        logic = Logic::MagicDeskPlus;
+        variant = hdr.subtype == 0 || hdr.subtype == 2;       // 32 KB EEPROM: 128 pages
+        break;
+    case 54: {
+        // Three 8 KB chips (banks 0-2 at $8000) for $8000, $A000 (16 KB
+        // mode) and $E000 (Ultimax), as VICE's kingsoft.c reads them. The
+        // VHDL addresses 32 KB (A14-A13 from the bus); the firmware's loader
+        // leaves the chips at bank x 16 KB, where it never looks ("the CRT
+        // files are usually wrong"), so they go where the VHDL reads them.
+        logic = Logic::BusinessBasic;
+        std::vector<uint8_t> r(0x8000, 0xFF);
+        const uint32_t to[3] = { 0x0000, 0x2000, 0x6000 };
+        for (uint32_t b = 0; b < 3; b++)
+            if (b * 0x4000 + 0x2000 <= rom.size())
+                std::copy(rom.begin() + b * 0x4000, rom.begin() + b * 0x4000 + 0x2000, r.begin() + to[b]);
+        rom = std::move(r);
+        break;
     }
-    return new Cartridge(logic, variant, typeName, std::move(rom));
+    case 44: {
+        // The firmware copies the image to the KERNAL's place (CART_KERNAL);
+        // VICE takes the first chip, whatever its load address
+        logic = Logic::Exos;
+        std::vector<uint8_t> r(0x2000, 0xFF);
+        for (const auto& c : chips)
+            if (c.load != 0xDE00 && !c.data.empty() && (c.type == 0 || c.type == 2)) {
+                for (uint32_t i = 0; i < 0x2000; i++) r[i] = c.data[i % c.data.size()];
+                break;
+            }
+        rom = std::move(r);
+        break;
+    }
+    }
+    auto* cart = new Cartridge(logic, variant, typeName, std::move(rom));
+    cart->m_subtype = hdr.subtype;
+    if (eeprom) std::copy(eeprom->data.begin(), eeprom->data.end(), cart->m_eeprom.mem.begin());
+    return cart;
 }
 
 Cartridge::Cartridge(Logic logic, int variant, std::string typeName, std::vector<uint8_t> rom)
@@ -135,9 +188,11 @@ Cartridge::Cartridge(Logic logic, int variant, std::string typeName, std::vector
     if (logic == Logic::Pagefox) m_ram.assign(0x8000, 0x00);
     if (logic == Logic::ActionReplay) m_ram.assign(0x8000, 0x00);     // 4 x 8 KB
     if (logic == Logic::SuperSnapshot5 || logic == Logic::Kcs) m_ram.assign(0x2000, 0x00);
+    if (logic == Logic::MagicDeskPlus) m_store.assign(kMdpSramOffset + kMdpSramSize, 0xFF);
     switch (logic) {
-    case Logic::Ocean8K: case Logic::System3: case Logic::ActionReplay:
+    case Logic::Ocean8K: case Logic::System3: case Logic::ActionReplay: case Logic::MagicDeskPlus:
         m_romMode = 0; break;                                         // 8 KB banks
+    case Logic::BusinessBasic: m_romMode = 3; break;                  // 32 KB
     case Logic::Megabyter: m_romMode = variant ? 1 : 0; break;
     default: m_romMode = 1; break;                                    // 16 KB banks
     }
@@ -243,6 +298,10 @@ void Cartridge::reset() {
     m_ramBank = 0;
     m_efWrite = false;
     m_cartEn = true;
+    m_mdpPage = 0;
+    m_mdpHalf = m_mdpSram = false;                            // the EEPROM at power-up
+    m_eeprom.reset();
+    m_eeprom.pins(false, false, false);
     if (m_logic == Logic::BlackboxV9) m_bankBits = 0x4000;    // starts in the last bank
     if (m_logic == Logic::Epyx) {
         m_epyxLeft = 512;
@@ -302,6 +361,9 @@ void Cartridge::updateLines() {
     case Logic::Megabyter:   gameN = m_variant ? m0 : !m0; exromN = m1; break;
     case Logic::Pagefox:     gameN = exromN = m2; break;
     case Logic::EasyFlash:   gameN = !(m0 || !m2); exromN = !m1; break;
+    case Logic::MagicDeskPlus: exromN = m0; break;           // bit 7 takes only the ROM away
+    case Logic::BusinessBasic: gameN = exromN = !m0; break;  // else Ultimax per access (ultimaxAt)
+    case Logic::Exos:        break;                          // the KERNAL only (kernalRead)
     case Logic::FinalCartridge3:
         if (frozen()) { gameN = false; exromN = true; }     // Ultimax
         else { gameN = m0; exromN = m1; }
@@ -347,6 +409,28 @@ void Cartridge::tick(uint64_t cycles) {
         return;
     }
     m_epyxLeft -= (uint32_t)cycles;
+}
+
+bool Cartridge::dynamicUltimax() const {
+    return m_logic == Logic::BusinessBasic && !(m_mode & 1);
+}
+
+bool Cartridge::ultimaxAt(uint16_t addr) const {
+    // Business Basic switched off by an IO1 write: Ultimax for $8000-$BFFF
+    // and $E000-$FFFF, the C64's own map elsewhere
+    return dynamicUltimax() && addr >= 0x8000 && (addr < 0xC000 || addr >= 0xE000);
+}
+
+bool Cartridge::kernalRead(uint16_t addr, uint8_t& val) {
+    if (m_logic != Logic::Exos) return false;
+    val = m_rom[addr & 0x1FFF];
+    return true;
+}
+
+uint32_t Cartridge::mdpAddr(uint8_t a) const {
+    // mdp_page_m: the EEPROM's pages masked to its size (32 KB: 128, 8 KB: 32)
+    const uint32_t page = m_mdpSram ? m_mdpPage : m_mdpPage & ((m_variant & 1) ? 0x7F : 0x1F);
+    return (m_mdpSram ? kMdpSramOffset : 0) | ((m_mdpSram && m_mdpHalf) ? 0x10000u : 0) | (page << 8) | a;
 }
 
 void Cartridge::ramRead(uint16_t addr, uint8_t& val) {
@@ -410,8 +494,17 @@ bool Cartridge::ioServe(uint16_t addr, uint8_t& out) const {
                         (((m_bankBits >> 14) & 1) << 3) | (m_allowBank ? 2 : 0));
         return true;
     }
+    // GMod2: the EEPROM's DO in bit 7 of $DExx (reg_output, served always)
+    if (hasEeprom() && io1) {
+        out = m_eeprom.dataOut() ? 0x80 : 0x00;
+        return true;
+    }
     if (!m_cartEn) return false;                 // allow_serve
     switch (m_logic) {
+    case Logic::MagicDeskPlus:
+        if (io1) return false;
+        out = m_store[mdpAddr(a)];               // served with the ROM off too
+        return true;
     case Logic::Epyx:
         if (io1) return false;
         out = romAt(addr);
@@ -487,7 +580,29 @@ bool Cartridge::io(uint32_t addr, const uint8_t* wr, uint8_t* rd, bool peek) {
         if (wr && io1) {
             m_bankBits = (uint32_t)(d & 0x3F) << 14;
             if (m_variant & 1) m_mode = (uint8_t)((m_mode & ~1) | (d >> 7));   // Domark
+            if (m_variant & 2) {                                             // GMod2
+                m_mode = (uint8_t)(((d >> 7) & 1) << 1 | ((d >> 6) & 1));    // flash write, off
+                m_eeprom.pins(d & 0x40, d & 0x20, d & 0x10);                 // CS, CLK, DI
+            }
         }
+        break;
+    case Logic::MagicDeskPlus:
+        if (wr && io1) {
+            switch (a) {
+            case 0: m_bankBits = (uint32_t)(d & 0x7F) << 14; m_mode = d >> 7; break;
+            case 1: m_mdpPage = d; break;
+            case 3: m_mdpHalf = d & 1; m_mdpSram = (d & 0x20) != 0; break;
+            default: break;
+            }
+        }
+        if (wr && !io1) { m_store[mdpAddr(a)] = d; served = true; }
+        break;
+    case Logic::BusinessBasic:
+        // An IO1 write switches it off (Ultimax per access), a read on (16 KB)
+        if (wr && io1) m_mode &= ~1;
+        else if (rd && io1) m_mode |= 1;
+        break;
+    case Logic::Exos:
         break;
     case Logic::Ocean16K:
         if (wr && io1) {

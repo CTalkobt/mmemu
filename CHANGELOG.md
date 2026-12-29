@@ -26,6 +26,7 @@ The canonical version is defined in the `VERSION` file at the repository root.
 - Where a real Retro Replay differs from the Ultimate (32 KB of RAM, its banking, ROML writes only in Ultimax mode, the `$DE00` read with the REU compatible mapping), mmsim follows the real one.
 - Fixed: a write to `$DE00-$DFFF` with a cartridge plugged in also wrote the C64's RAM underneath.
 - VICE's `nordicpower` (12 CRTs, 7 programs), `aracidtest` (20) and `retroreplay` (3) cartridge tests pass.
+- GMod2 (with its M93C86 EEPROM after `microwire_eeprom.vhd`, loaded from the CRT's `$DE00` chip), Magic Desk Plus (128 banks, the `$DF00` window onto SRAM/EEPROM, its store from `.sram`/`.eeprom` files beside the CRT), Kingsoft Business Basic and EXOS. The PLA asks the cartridge for a per-access Ultimax (`IC64Cartridge::dynamicUltimax`/`ultimaxAt`, Business Basic) and for the KERNAL (`kernalRead`, EXOS).
 
 ### Stereo audio (#425)
 

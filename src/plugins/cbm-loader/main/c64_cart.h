@@ -2,6 +2,7 @@
 
 #include "libdevices/main/c64_cartridge.h"
 #include "libdevices/main/io_handler.h"
+#include "microwire_eeprom.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -32,7 +33,8 @@ namespace c64cart {
 enum class Logic {
     Normal, Epyx, Westermann, SimonsBasic, BlackboxV3,
     Ocean8K, Ocean16K, System3, SuperGames, BlackboxV8, Zaxxon, BlackboxV9, Megabyter,
-    Pagefox, EasyFlash,
+    Pagefox, EasyFlash, MagicDeskPlus, BusinessBasic,
+    Exos,                // a KERNAL replacement (the firmware's CART_KERNAL)
     // The freezers
     FinalCartridge, FinalCartridge3, SuperSnapshot5, ActionReplay, Kcs,
 };
@@ -68,6 +70,21 @@ public:
     /** The ROM image as the cartridge addresses it (a power of two). */
     size_t romSize() const { return m_rom.size(); }
 
+    /** GMod2: the Microwire EEPROM at $DE00 bits 4-7 (2 KB). */
+    bool hasEeprom() const { return m_logic == Logic::Ocean8K && (m_variant & 2); }
+    MicrowireEeprom& eeprom() { return m_eeprom; }
+
+    /** Magic Desk Plus: the parts its header's revision (subtype) fits. */
+    bool mdpHasSram() const { return m_subtype == 0 || m_subtype == 1 || m_subtype == 4; }
+    uint32_t mdpEepromSize() const {
+        return m_subtype == 0 || m_subtype == 2 ? 0x8000 : m_subtype == 1 || m_subtype == 3 ? 0x2000 : 0;
+    }
+    /** Magic Desk Plus: the store behind the $DF00 window, as the
+     *  firmware lays it out: the EEPROM at 0 (up to 32 KB of its 128 KB
+     *  area), 128 KB of SRAM at kMdpSramOffset. Erased ($FF) at first. */
+    static constexpr uint32_t kMdpSramOffset = 0x20000, kMdpSramSize = 0x20000;
+    std::vector<uint8_t>& store() { return m_store; }
+
     /** Plug into the machine: the devices that take it (the PLA, the
      *  VIC-II) and its I/O in `reg`. False if no device takes it. */
     bool plug(IORegistry* reg);
@@ -95,6 +112,9 @@ public:
     uint8_t romhRead(uint16_t addr, bool peek) override;
     bool romWrite(uint16_t addr, uint8_t val) override;
     void ramRead(uint16_t addr, uint8_t& val) override;
+    bool dynamicUltimax() const override;
+    bool ultimaxAt(uint16_t addr) const override;
+    bool kernalRead(uint16_t addr, uint8_t& val) override;
 
     // IOHandler: IO1 ($DE00-$DEFF) and IO2 ($DF00-$DFFF)
     const char* name() const override { return "Cartridge"; }
@@ -108,6 +128,8 @@ public:
 
 private:
     Cartridge(Logic logic, int variant, std::string typeName, std::vector<uint8_t> rom);
+    /** Magic Desk Plus: the store offset of $DFxx (mdp_page_m, mdp_half). */
+    uint32_t mdpAddr(uint8_t a) const;
 
     bool io(uint32_t addr, const uint8_t* wr, uint8_t* rd, bool peek);
     /** What the cartridge drives on a read of IO1/IO2, if anything. */
@@ -153,6 +175,12 @@ private:
     bool m_holdNmi = false;          // Final Cartridge III: NMI held by $DFFF bit 6 = 0
     bool m_allowBank = false;        // Retro Replay: $DE01 bit 1 banks the RAM
     bool m_doIo2 = true;             // Retro Replay: $DE01 bit 6 takes IO2 away
+    uint8_t m_subtype = 0;           // the header's revision byte
+    MicrowireEeprom m_eeprom;        // GMod2
+    std::vector<uint8_t> m_store;    // Magic Desk Plus: EEPROM area + SRAM
+    uint8_t m_mdpPage = 0;           // $DE01
+    bool m_mdpHalf = false;          // $DE03 bit 0: which 64 KB of the SRAM
+    bool m_mdpSram = false;          // $DE03 bit 5: SRAM, else the EEPROM
 
     // freezer.vhd (the button's own state, waiting for its release, is gone:
     // the button here is pressed and let go at once)

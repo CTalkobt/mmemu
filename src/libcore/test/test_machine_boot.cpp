@@ -1874,3 +1874,83 @@ static void actionReplayFreezes(const std::string& id) {
 
 TEST_CASE(c64_action_replay_freezes) { actionReplayFreezes("c64"); }
 TEST_CASE(c64u_action_replay_freezes) { actionReplayFreezes("c64u"); }
+
+// A .crt of one type from (bank, load, 8 KB) chips
+static std::string writeTestCrt(const std::string& tag, uint16_t type,
+                                const std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint8_t>>>& chips) {
+    const std::string path = "/tmp/mmemu_test_" + tag + "_" + std::to_string((long)getpid()) + ".crt";
+    std::vector<uint8_t> f(0x40, 0);
+    memcpy(f.data(), "C64 CARTRIDGE   ", 16);
+    f[0x13] = 0x40; f[0x14] = 1;
+    f[0x16] = (uint8_t)(type >> 8); f[0x17] = (uint8_t)type;
+    f[0x18] = 1; f[0x19] = 1;
+    for (const auto& [bank, load, data] : chips) {
+        const uint8_t h[16] = {'C', 'H', 'I', 'P', 0, 0, 0x20, 0x10, 0, 0, (uint8_t)(bank >> 8), (uint8_t)bank,
+                               (uint8_t)(load >> 8), (uint8_t)load, 0x20, 0};
+        f.insert(f.end(), h, h + 16);
+        f.insert(f.end(), data.begin(), data.end());
+    }
+    std::ofstream o(path, std::ios::binary);
+    o.write((const char*)f.data(), (std::streamsize)f.size());
+    return path;
+}
+
+// Boot a machine with a cartridge and run until $0400 = want (or give up)
+static void bootCartUntil(const std::string& id, const std::string& path, uint8_t want,
+                          const std::function<void(IBus*)>& check) {
+    registerCrtFactory();
+    auto* desc = MachineRegistry::instance().createMachine(id);
+    ASSERT(desc != nullptr);
+    IBus* bus = desc->buses[0].bus;
+    bool supported = false;
+    ICartridgeHandler* h = ImageLoaderRegistry::instance().attachCartridge(path, bus, desc, &supported);
+    ASSERT(supported && h != nullptr);
+    desc->onReset(*desc);
+    uint64_t cycles = 0;
+    while (cycles < 300000 && bus->peek8(0x0400) != want) cycles += (uint64_t)desc->schedulerStep(*desc);
+    for (int i = 0; i < 100; i++) cycles += (uint64_t)desc->schedulerStep(*desc);
+    EXPECT_EQ(bus->peek8(0x0400), want);
+    check(bus);
+    h->eject(bus);
+    ImageLoaderRegistry::instance().setActiveCartridge(bus, nullptr);
+    delete desc;
+    std::remove(path.c_str());
+}
+
+// Kingsoft Business Basic starts from its $E000 ROM (Ultimax for $8000-$BFFF
+// and $E000-$FFFF only, so $0400 is RAM), jumps to $8000 and switches to
+// 16 KB with an IO1 read, where $A000 is its second ROM
+static void businessBasicBoots(const std::string& id) {
+    ensureRegistriesAndLoad();
+    std::vector<uint8_t> roml(0x2000, 0xEA), romA(0x2000, 0x5A), romE(0x2000, 0xEA);
+    const uint8_t e[] = {0x78, 0xA9, 0x42, 0x8D, 0x00, 0x04, 0x4C, 0x00, 0x80};   // SEI; LDA #$42; STA $0400; JMP $8000
+    memcpy(romE.data(), e, sizeof e);
+    romE[0x1FFC] = 0x00; romE[0x1FFD] = 0xE0;
+    const uint8_t l[] = {0xAD, 0x00, 0xDE,                    // LDA $DE00: 16 KB
+                         0xAD, 0x00, 0xA0, 0x8D, 0x01, 0x04,  // LDA $A000; STA $0401
+                         0xAD, 0x00, 0xE0, 0x8D, 0x02, 0x04,  // LDA $E000; STA $0402 (the KERNAL)
+                         0x4C, 0x0F, 0x80};
+    memcpy(roml.data(), l, sizeof l);
+    const auto path = writeTestCrt("bbasic_" + id, 54, {{0, 0x8000, roml}, {1, 0x8000, romA}, {2, 0x8000, romE}});
+    bootCartUntil(id, path, 0x42, [](IBus* bus) {
+        EXPECT_EQ(bus->peek8(0x0401), 0x5A);
+        EXPECT_EQ(bus->peek8(0x0402), 0x85);                  // the KERNAL's $E000
+    });
+}
+TEST_CASE(c64_business_basic_boots) { businessBasicBoots("c64"); }
+TEST_CASE(c64u_business_basic_boots) { businessBasicBoots("c64u"); }
+
+// EXOS: its ROM is the KERNAL, reset vector and all
+static void exosBoots(const std::string& id) {
+    ensureRegistriesAndLoad();
+    std::vector<uint8_t> rom(0x2000, 0xEA);
+    const uint8_t code[] = {0x78, 0xA9, 0x45, 0x8D, 0x00, 0x04,  // SEI; LDA #$45; STA $0400
+                            0xAD, 0x00, 0xA0, 0x8D, 0x01, 0x04,  // LDA $A000; STA $0401 (BASIC)
+                            0x4C, 0x0C, 0xE0};
+    memcpy(rom.data(), code, sizeof code);
+    rom[0x1FFC] = 0x00; rom[0x1FFD] = 0xE0;
+    const auto path = writeTestCrt("exos_" + id, 44, {{0, 0xE000, rom}});
+    bootCartUntil(id, path, 0x45, [](IBus* bus) { EXPECT_EQ(bus->peek8(0x0401), 0x94); });
+}
+TEST_CASE(c64_exos_boots) { exosBoots("c64"); }
+TEST_CASE(c64u_exos_boots) { exosBoots("c64u"); }

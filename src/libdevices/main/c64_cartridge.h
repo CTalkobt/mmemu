@@ -42,6 +42,15 @@ public:
     /** A read of the C64's RAM at $8000-$9FFF (ROML not mapped): a cartridge
      *  that drives the bus there anyway changes what the CPU sees. */
     virtual void ramRead(uint16_t /*addr*/, uint8_t& /*val*/) {}
+    /** True while the cartridge decodes the CPU's address and pulls GAME low
+     *  for some accesses only (Kingsoft Business Basic); ultimaxAt() says
+     *  which. Read by the PLA when the lines change (setCartridge). */
+    virtual bool dynamicUltimax() const { return false; }
+    /** With dynamicUltimax(): this CPU access sees Ultimax mode. */
+    virtual bool ultimaxAt(uint16_t /*addr*/) const { return false; }
+    /** A read of $E000-$FFFF where the PLA maps the KERNAL: a cartridge that
+     *  replaces the KERNAL (EXOS) answers it. */
+    virtual bool kernalRead(uint16_t /*addr*/, uint8_t& /*val*/) { return false; }
     /** The VIC-II's fetch of ROMH in Ultimax mode ($x000-$xFFF of its bank,
      *  $1000-$1FFF of ROMH), with no side effects. */
     virtual uint8_t vicRead(uint16_t romhOffset) { return romhRead((uint16_t)(0xE000 | (romhOffset & 0x1FFF)), true); }

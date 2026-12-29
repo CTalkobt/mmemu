@@ -39,6 +39,8 @@ private:
     std::vector<c64cart::Chip> m_chips;
 
     bool loadCrt();
+    /** Magic Desk Plus: its SRAM and EEPROM from the files beside the CRT. */
+    void loadMdpStore();
 
     std::unique_ptr<c64cart::Cartridge> m_cart;
     bool m_onPort = false;

@@ -607,3 +607,156 @@ TEST_CASE(c64_cart_final_cartridge) {
     EXPECT_EQ(r.read(0xA000), 0xA0);
     EXPECT_EQ(r.read(0xE000), 0xEE);
 }
+
+namespace {
+// GMod2's EEPROM driven as Chester Kollschen's eeprom.s does it ($DE00:
+// bit 6 CS, 5 CLK, 4 DI; bit 7 of a read is DO)
+struct Gmod2Bus {
+    Rig& r;
+    uint8_t latch = 0;
+    void out(uint8_t v) { latch = v; r.write(0xDE00, v); }
+    void cs(bool on) { out(on ? latch | 0x40 : latch & ~0x40); }
+    void clk() { out(latch | 0x20); out(latch & ~0x20); }
+    void send(uint8_t bits, int n) {
+        for (int i = 0; i < n; i++, bits <<= 1) {
+            out((bits & 0x80) ? latch | 0x10 : latch & ~0x10);
+            clk();
+        }
+    }
+    uint8_t receive() {
+        uint8_t v = 0;
+        for (int i = 0; i < 8; i++) {
+            clk();
+            v = (uint8_t)(v << 1 | (r.read(0xDE00) >> 7));
+        }
+        return v;
+    }
+    bool waitReady() {
+        cs(false); cs(true);
+        return (r.read(0xDE00) & 0x80) != 0;
+    }
+    void command(uint8_t op5, uint8_t low8) { cs(true); send(op5, 5); send(low8, 8); }
+    void ewen() { command(0x98, 0); cs(false); }
+    void ewds() { command(0x80, 0); cs(false); }
+    void write(uint16_t word, uint8_t hi, uint8_t lo) {
+        command((uint8_t)(0xA0 | ((word >> 8) & 3) << 3), (uint8_t)word);
+        send(hi, 8);
+        send(lo, 8);
+        waitReady();
+        cs(false);
+    }
+    void readBegin(uint16_t word) { command((uint8_t)(0xC0 | ((word >> 8) & 3) << 3), (uint8_t)word); }
+};
+}  // namespace
+
+// GMod2: Ocean's 8 KB banks, bit 6 takes the ROM away (it is also the
+// EEPROM's CS), and the M93C86 on bits 4-7 (microwire_eeprom.vhd), its
+// contents from the CRT's $DE00 chip
+TEST_CASE(c64_cart_gmod2) {
+    auto chips = chips8(4);
+    Chip ee;
+    ee.load = 0xDE00;
+    ee.data.assign(0x800, 0xFF);
+    ee.data[0] = 0x12; ee.data[1] = 0x34; ee.data[2] = 0x56;
+    chips.push_back(ee);
+    Rig r(60, chips);
+    ASSERT(r.cart != nullptr);
+    EXPECT_EQ(r.cart->typeName(), std::string("GMod2"));
+    EXPECT_TRUE(r.cart->hasEeprom());
+    EXPECT_EQ(r.read(0x8001), 0x00);
+    r.write(0xDE00, 0x02);
+    EXPECT_EQ(r.read(0x8001), 0x02);                         // bank 2
+    EXPECT_EQ(r.read(0xDE00), 0x80);                         // DO: ready
+    Gmod2Bus g{r};
+    g.readBegin(0);
+    EXPECT_EQ(r.read(0x8001), 0x11);                         // CS: the ROM is away
+    EXPECT_EQ(g.receive(), 0x12);
+    EXPECT_EQ(g.receive(), 0x34);
+    EXPECT_EQ(g.receive(), 0x56);                            // reads on
+    g.cs(false);
+    g.write(100, 0x01, 0x02);                                // not enabled yet
+    EXPECT_EQ(r.cart->eeprom().mem[200], 0xFF);
+    EXPECT_TRUE(!r.cart->eeprom().dirty);
+    g.ewen();
+    for (int w = 0; w < 4; w++) g.write((uint16_t)(100 + w), (uint8_t)(2 * w + 1), (uint8_t)(2 * w + 2));
+    g.ewds();
+    EXPECT_TRUE(r.cart->eeprom().dirty);
+    g.readBegin(100);
+    for (int i = 1; i <= 8; i++) EXPECT_EQ(g.receive(), i);
+    g.cs(false);
+    g.write(100, 0xAA, 0xAA);                                // disabled again
+    EXPECT_EQ(r.cart->eeprom().mem[200], 0x01);
+    r.write(0xDE00, 0x03);
+    EXPECT_EQ(r.read(0x8001), 0x03);
+}
+
+// Magic Desk Plus: 128 banks of 8 KB, $DE00 bit 7 takes only the ROM
+// away; $DE01 page and $DE03 (bit 5 SRAM, bit 0 its 64 KB half) pick
+// what the $DF00 window shows of the SRAM or the EEPROM
+TEST_CASE(c64_cart_magic_desk_plus) {
+    Rig r(87, chips8(8), 0, 1, 1);                           // SRAM + 8 KB EEPROM
+    ASSERT(r.cart != nullptr);
+    EXPECT_EQ(r.cart->typeName(), std::string("Magic Desk Plus"));
+    EXPECT_TRUE(r.cart->mdpHasSram());
+    EXPECT_EQ(r.cart->mdpEepromSize(), 0x2000u);
+    r.write(0xDE00, 0x05);
+    EXPECT_EQ(r.read(0x8001), 0x05);
+    EXPECT_EQ(r.read(0xDF10), 0xFF);                         // erased
+    r.write(0xDF10, 0x42);                                   // EEPROM page 0
+    r.write(0xDE01, 0x20);                                   // page 32: 8 KB wraps to 0
+    EXPECT_EQ(r.read(0xDF10), 0x42);
+    r.write(0xDE03, 0x20);                                   // SRAM, page 32
+    EXPECT_EQ(r.read(0xDF10), 0xFF);
+    r.write(0xDF10, 0x77);
+    EXPECT_EQ(r.cart->store()[0x20000 + 0x2010], 0x77);
+    r.write(0xDE03, 0x21);                                   // the upper half
+    EXPECT_EQ(r.read(0xDF10), 0xFF);
+    r.write(0xDE00, 0x80);                                   // ROM off
+    EXPECT_EQ(r.read(0x8001), 0x11);
+    r.write(0xDE03, 0x20);
+    EXPECT_EQ(r.read(0xDF10), 0x77);                         // the window stays
+    r.cart->reset();
+    EXPECT_EQ(r.read(0xDF10), 0x42);                         // EEPROM, page 0
+    Rig bad(87, chips8(2), 0, 1, 5);
+    EXPECT_TRUE(bad.cart == nullptr);
+    auto chips = chips8(2);
+    chips.push_back(chip(0, 0xDF00, 0x100));
+    Rig store(87, chips);
+    EXPECT_TRUE(store.cart == nullptr);                      // its store belongs beside it
+}
+
+// Kingsoft Business Basic: banks 0-2 for $8000, $A000 and $E000. Off (an
+// IO1 write, and reset) is Ultimax for $8000-$BFFF and $E000-$FFFF only;
+// an IO1 read switches to 16 KB
+TEST_CASE(c64_cart_business_basic) {
+    Rig r(54, chips8(3));
+    ASSERT(r.cart != nullptr);
+    EXPECT_EQ(r.cart->typeName(), std::string("Kingsoft Business Basic"));
+    EXPECT_EQ(r.read(0x8001), 0x00);
+    EXPECT_EQ(r.read(0xE001), 0x02);                         // ROMH in Ultimax
+    EXPECT_EQ(r.read(0xA001), 0xFF);                         // open
+    EXPECT_EQ(r.read(0xC000), 0x11);                         // the C64's own map
+    EXPECT_EQ(r.read(0x2000), 0x11);
+    r.write(0x9000, 0x33);                                   // Ultimax: not the RAM
+    EXPECT_EQ(r.ram[0x9000], 0x11);
+    r.write(0x4000, 0x33);
+    EXPECT_EQ(r.ram[0x4000], 0x33);
+    r.read(0xDE00);                                          // 16 KB
+    EXPECT_EQ(r.read(0x8001), 0x00);
+    EXPECT_EQ(r.read(0xA001), 0x01);
+    EXPECT_EQ(r.read(0xE001), 0xEE);                         // the KERNAL
+    r.write(0xDE00, 0);
+    EXPECT_EQ(r.read(0xE001), 0x02);
+}
+
+// EXOS: its 8 KB in place of the KERNAL, where the KERNAL would be
+TEST_CASE(c64_cart_exos) {
+    Rig r(44, {chip(0, 0xE000)});
+    ASSERT(r.cart != nullptr);
+    EXPECT_EQ(r.read(0xE000), 0xE0);
+    EXPECT_EQ(r.read(0xE001), 0x00);
+    EXPECT_EQ(r.read(0x8000), 0x11);                         // nothing else
+    EXPECT_EQ(r.read(0xA000), 0xBA);
+    r.hiram.set(false);                                      // no KERNAL: RAM
+    EXPECT_EQ(r.read(0xE000), 0x11);
+}

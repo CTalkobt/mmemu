@@ -28,7 +28,7 @@ void C64PLA::reset() {
 bool C64PLA::read(uint32_t addr, uint8_t* val, bool peek) {
     addr &= 0xFFFF;
     if (addr < 0x1000) return false;
-    const int c = config();
+    const int c = config(addr);
     const bool ultimax = in(ULTIMAX, c);
     auto ram = [&]() -> bool {
         if (!m_ram) return false;
@@ -72,7 +72,11 @@ bool C64PLA::read(uint32_t addr, uint8_t* val, bool peek) {
         }
         return ram();
     }
-    if (in(KERNAL, c)) { *val = romByte(m_kernalRom, m_kernalSize, addr - 0xE000); return true; }
+    if (in(KERNAL, c)) {
+        if (m_cart && m_cart->kernalRead((uint16_t)addr, *val)) return true;
+        *val = romByte(m_kernalRom, m_kernalSize, addr - 0xE000);
+        return true;
+    }
     if (ultimax) { *val = cartRomh(m_cart, addr, peek); return true; }
     return ram();
 }
@@ -80,7 +84,7 @@ bool C64PLA::read(uint32_t addr, uint8_t* val, bool peek) {
 bool C64PLA::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
     addr &= 0xFFFF;
     if (addr < 0x1000) return false;
-    const int c = config();
+    const int c = config(addr);
     if (in(ULTIMAX, c)) {
         // Only $0000-$0FFF and the I/O are there; ROML/ROMH writes go to the
         // cartridge
