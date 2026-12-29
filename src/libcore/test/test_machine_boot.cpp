@@ -7,6 +7,7 @@
 #include "libcore/main/json_machine_loader.h"
 #include "libcore/main/image_loader.h"
 #include "plugins/cbm-loader/main/cbm_cart_handler.h"
+#include "plugins/cbm-loader/main/crt_parser.h"
 #include "libdebug/main/gfx_view.h"
 #include "libdevices/main/device_registry.h"
 #include "libdevices/main/ivideo_output.h"
@@ -37,6 +38,7 @@
 #include "libdevices/main/debug_cart.h"
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <vector>
 #include <algorithm>
@@ -1877,16 +1879,20 @@ TEST_CASE(c64u_action_replay_freezes) { actionReplayFreezes("c64u"); }
 
 // A .crt of one type from (bank, load, 8 KB) chips
 static std::string writeTestCrt(const std::string& tag, uint16_t type,
-                                const std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint8_t>>>& chips) {
+                                const std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint8_t>>>& chips,
+                                uint8_t subtype = 0) {
     const std::string path = "/tmp/mmemu_test_" + tag + "_" + std::to_string((long)getpid()) + ".crt";
     std::vector<uint8_t> f(0x40, 0);
     memcpy(f.data(), "C64 CARTRIDGE   ", 16);
     f[0x13] = 0x40; f[0x14] = 1;
     f[0x16] = (uint8_t)(type >> 8); f[0x17] = (uint8_t)type;
     f[0x18] = 1; f[0x19] = 1;
+    f[0x1A] = subtype;
     for (const auto& [bank, load, data] : chips) {
-        const uint8_t h[16] = {'C', 'H', 'I', 'P', 0, 0, 0x20, 0x10, 0, 0, (uint8_t)(bank >> 8), (uint8_t)bank,
-                               (uint8_t)(load >> 8), (uint8_t)load, 0x20, 0};
+        const uint32_t n = (uint32_t)data.size(), len = n + 0x10;
+        const uint8_t h[16] = {'C', 'H', 'I', 'P', 0, (uint8_t)(len >> 16), (uint8_t)(len >> 8), (uint8_t)len,
+                               0, 0, (uint8_t)(bank >> 8), (uint8_t)bank,
+                               (uint8_t)(load >> 8), (uint8_t)load, (uint8_t)(n >> 8), (uint8_t)n};
         f.insert(f.end(), h, h + 16);
         f.insert(f.end(), data.begin(), data.end());
     }
@@ -1897,7 +1903,7 @@ static std::string writeTestCrt(const std::string& tag, uint16_t type,
 
 // Boot a machine with a cartridge and run until $0400 = want (or give up)
 static void bootCartUntil(const std::string& id, const std::string& path, uint8_t want,
-                          const std::function<void(IBus*)>& check) {
+                          const std::function<void(IBus*, ICartridgeHandler*)>& check) {
     registerCrtFactory();
     auto* desc = MachineRegistry::instance().createMachine(id);
     ASSERT(desc != nullptr);
@@ -1910,7 +1916,7 @@ static void bootCartUntil(const std::string& id, const std::string& path, uint8_
     while (cycles < 300000 && bus->peek8(0x0400) != want) cycles += (uint64_t)desc->schedulerStep(*desc);
     for (int i = 0; i < 100; i++) cycles += (uint64_t)desc->schedulerStep(*desc);
     EXPECT_EQ(bus->peek8(0x0400), want);
-    check(bus);
+    check(bus, h);
     h->eject(bus);
     ImageLoaderRegistry::instance().setActiveCartridge(bus, nullptr);
     delete desc;
@@ -1932,7 +1938,7 @@ static void businessBasicBoots(const std::string& id) {
                          0x4C, 0x0F, 0x80};
     memcpy(roml.data(), l, sizeof l);
     const auto path = writeTestCrt("bbasic_" + id, 54, {{0, 0x8000, roml}, {1, 0x8000, romA}, {2, 0x8000, romE}});
-    bootCartUntil(id, path, 0x42, [](IBus* bus) {
+    bootCartUntil(id, path, 0x42, [](IBus* bus, ICartridgeHandler*) {
         EXPECT_EQ(bus->peek8(0x0401), 0x5A);
         EXPECT_EQ(bus->peek8(0x0402), 0x85);                  // the KERNAL's $E000
     });
@@ -1950,7 +1956,157 @@ static void exosBoots(const std::string& id) {
     memcpy(rom.data(), code, sizeof code);
     rom[0x1FFC] = 0x00; rom[0x1FFD] = 0xE0;
     const auto path = writeTestCrt("exos_" + id, 44, {{0, 0xE000, rom}});
-    bootCartUntil(id, path, 0x45, [](IBus* bus) { EXPECT_EQ(bus->peek8(0x0401), 0x94); });
+    bootCartUntil(id, path, 0x45, [](IBus* bus, ICartridgeHandler*) { EXPECT_EQ(bus->peek8(0x0401), 0x94); });
 }
 TEST_CASE(c64_exos_boots) { exosBoots("c64"); }
 TEST_CASE(c64u_exos_boots) { exosBoots("c64u"); }
+
+// A saved .crt's chips, by (bank, load)
+static std::map<std::pair<int, int>, std::vector<uint8_t>> savedChips(const std::string& path, size_t* count = nullptr) {
+    CrtParser p;
+    std::map<std::pair<int, int>, std::vector<uint8_t>> out;
+    if (!p.parse(path)) return out;
+    for (const auto& c : p.chips()) out[{c.bankNum, c.loadAddr}] = c.data;
+    if (count) *count = p.chips().size();
+    return out;
+}
+
+static std::vector<uint8_t> fileBytes(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+
+// EasyFlash flash saving (#425): the Ultimate's EAPI is laid over the
+// image's at $B800; a program writes the flash through it (EAPIInit,
+// EAPISetBank, EAPIWriteFlash), and the save has the byte, the image's own
+// EAPI back and the banks auto_mirror copied through the 1 MB
+static void easyFlashSaves(const std::string& id) {
+    ensureRegistriesAndLoad();
+    std::vector<uint8_t> romh(0x2000, 0xFF), bank1(0x2000, 0xFF);
+    const uint8_t boot[] = {0x78, 0xA2, 0xFF, 0x9A, 0xD8,                 // SEI; LDX #$FF; TXS; CLD
+                            0xA2, 0x5F, 0xBD, 0x00, 0xE1, 0x9D, 0x40, 0x03,  // copy $E100.. to $0340..
+                            0xCA, 0x10, 0xF7, 0x4C, 0x40, 0x03};          // ...; JMP $0340
+    // As EasyFlash programs do: the EAPI copied from $B800 to RAM ($C000) and called there
+    const uint8_t ram[] = {0xA9, 0x07, 0x8D, 0x02, 0xDE,                  // 16 KB: the EAPI at $B800
+                           0xA2, 0x00,
+                           0xBD, 0x00, 0xB8, 0x9D, 0x00, 0xC0,
+                           0xBD, 0x00, 0xB9, 0x9D, 0x00, 0xC1,
+                           0xBD, 0x00, 0xBA, 0x9D, 0x00, 0xC2,
+                           0xE8, 0xD0, 0xEB,                              // to $C000-$C2FF
+                           0x20, 0x14, 0xC0, 0xB0, 0x18,                  // JSR EAPIInit; BCS fail
+                           0xA9, 0x01, 0x20, 0x86, 0xDF,                  // LDA #1; JSR EAPISetBank
+                           0xA9, 0x5A, 0xA2, 0x34, 0xA0, 0x80,            // $5A to $8034
+                           0x20, 0x80, 0xDF, 0xB0, 0x08,                  // JSR EAPIWriteFlash; BCS fail
+                           0xA9, 0x42, 0x8D, 0x00, 0x04, 0x4C, 0x76, 0x03,
+                           0xA9, 0xEE, 0x8D, 0x00, 0x04, 0x4C, 0x7E, 0x03};   // fail: $EE
+    memcpy(romh.data(), boot, sizeof boot);
+    memcpy(romh.data() + 0x100, ram, sizeof ram);
+    const uint8_t eapi[] = {0x65, 0x61, 0x70, 0x69};                    // the image's "eapi"
+    memcpy(romh.data() + 0x1800, eapi, 4);
+    std::fill(romh.begin() + 0x1804, romh.begin() + 0x1B00, 0xAA);
+    romh[0x1FFC] = 0x00; romh[0x1FFD] = 0xE0;
+    bank1[0] = 0x01;
+    const auto path = writeTestCrt("ef_" + id, 32, {{0, 0xA000, romh}, {1, 0x8000, bank1}});
+    const std::string saved = path + ".saved.crt";
+    bootCartUntil(id, path, 0x42, [&](IBus*, ICartridgeHandler* h) {
+        auto* cart = static_cast<CbmCartridgeHandler*>(h)->cartridge();
+        ASSERT(cart != nullptr);
+        EXPECT_EQ(cart->rom().size(), (size_t)0x100000);
+        EXPECT_EQ(cart->rom()[0x4034], 0x5A);
+        EXPECT_EQ(cart->rom()[0xC034], 0xFF);                          // the mirror is a bank of its own
+        EXPECT_EQ(cart->rom()[0x3804], (uint8_t)'1');                  // "eapi1541 U2(+)"
+        EXPECT_TRUE(h->unsaved());
+        std::string err;
+        EXPECT_TRUE(h->save(saved, err));
+        EXPECT_TRUE(!h->unsaved());
+    });
+    size_t count = 0;
+    auto chips = savedChips(saved, &count);
+    EXPECT_EQ(count, (size_t)64);                                       // 32 x bank 0 ROMH, 32 x bank 1 ROML
+    EXPECT_EQ(chips[std::make_pair(1, 0x8000)][0x34], 0x5A);
+    EXPECT_EQ(chips[std::make_pair(3, 0x8000)][0x34], 0xFF);
+    EXPECT_EQ(chips[std::make_pair(0, 0xA000)][0x1804], 0xAA);          // its own EAPI
+    EXPECT_TRUE(chips.find(std::make_pair(0, 0x8000)) == chips.end());  // erased: left out
+    EXPECT_EQ(fileBytes(saved).size(), (size_t)(0x40 + 64 * 0x2010));
+    // It loads again, patched again
+    bootCartUntil(id, saved, 0x42, [](IBus*, ICartridgeHandler* h) {
+        auto* cart = static_cast<CbmCartridgeHandler*>(h)->cartridge();
+        ASSERT(cart != nullptr);
+        EXPECT_EQ(cart->rom()[0x4034], 0x5A);
+        EXPECT_EQ(cart->originalEapi().size(), (size_t)768);
+    });
+}
+TEST_CASE(c64_easyflash_saves) { easyFlashSaves("c64"); }
+TEST_CASE(c64u_easyflash_saves) { easyFlashSaves("c64u"); }
+
+// GMod2 and Magic Desk Plus saving: the EEPROM as a $DE00 chip of the .crt
+// (one added if the image had none), the MDP's store as .sram/.eeprom
+static void attachAndRun(const std::string& id, const std::string& path,
+                         const std::function<void(IBus*, ICartridgeHandler*)>& run) {
+    registerCrtFactory();
+    auto* desc = MachineRegistry::instance().createMachine(id);
+    ASSERT(desc != nullptr);
+    IBus* bus = desc->buses[0].bus;
+    bool supported = false;
+    ICartridgeHandler* h = ImageLoaderRegistry::instance().attachCartridge(path, bus, desc, &supported);
+    ASSERT(supported && h != nullptr);
+    run(bus, h);
+    h->eject(bus);
+    ImageLoaderRegistry::instance().setActiveCartridge(bus, nullptr);
+    delete desc;
+}
+
+TEST_CASE(c64_cart_store_saves) {
+    ensureRegistriesAndLoad();
+    std::vector<uint8_t> rom(0x2000, 0xEA);
+    std::string err;
+    // GMod2 without an EEPROM chip: an erased 2 KB one is added
+    const auto gmod = writeTestCrt("gmod2_save", 60, {{0, 0x8000, rom}});
+    attachAndRun("c64u", gmod, [&](IBus*, ICartridgeHandler* h) {
+        auto* cart = static_cast<CbmCartridgeHandler*>(h)->cartridge();
+        ASSERT(cart != nullptr);
+        EXPECT_TRUE(!h->unsaved());
+        cart->eeprom().mem[5] = 0x77;
+        cart->eeprom().dirty = true;
+        EXPECT_TRUE(h->unsaved());
+        EXPECT_TRUE(h->save("", err));                                  // over the file it came from
+        EXPECT_TRUE(!h->unsaved());
+    });
+    auto chips = savedChips(gmod);
+    EXPECT_EQ(chips[std::make_pair(0, 0xDE00)].size(), (size_t)0x800);
+    EXPECT_EQ(chips[std::make_pair(0, 0xDE00)][5], 0x77);
+    EXPECT_EQ(chips[std::make_pair(0, 0x8000)], rom);
+    attachAndRun("c64u", gmod, [&](IBus*, ICartridgeHandler* h) {
+        EXPECT_EQ(static_cast<CbmCartridgeHandler*>(h)->cartridge()->eeprom().mem[5], 0x77);
+    });
+    std::remove(gmod.c_str());
+
+    // Magic Desk Plus revision 1: SRAM and an 8 KB EEPROM
+    const auto mdp = writeTestCrt("mdp_save", 87, {{0, 0x8000, rom}}, 1);
+    const std::string base = mdp.substr(0, mdp.size() - 4);
+    std::remove((base + ".sram").c_str());
+    std::remove((base + ".eeprom").c_str());
+    attachAndRun("c64", mdp, [&](IBus* bus, ICartridgeHandler* h) {
+        bus->write8(0xDE03, 0x20);                                      // SRAM
+        bus->write8(0xDF01, 0x99);
+        bus->write8(0xDE03, 0x00);                                      // EEPROM
+        bus->write8(0xDF03, 0x88);
+        EXPECT_TRUE(h->unsaved());
+        EXPECT_TRUE(h->save("", err));
+    });
+    const auto sram = fileBytes(base + ".sram"), eeprom = fileBytes(base + ".eeprom");
+    EXPECT_EQ(sram.size(), (size_t)0x20000);
+    EXPECT_EQ(eeprom.size(), (size_t)0x2000);
+    if (sram.size() > 1) EXPECT_EQ(sram[1], 0x99);
+    if (eeprom.size() > 3) EXPECT_EQ(eeprom[3], 0x88);
+    attachAndRun("c64", mdp, [&](IBus* bus, ICartridgeHandler*) {
+        bus->write8(0xDE03, 0x20);
+        EXPECT_EQ(bus->read8(0xDF01), 0x99);                            // loaded back
+    });
+    // No temporary files left behind
+    EXPECT_TRUE(!std::ifstream(mdp + ".tmp"));
+    EXPECT_TRUE(!std::ifstream(base + ".sram.tmp"));
+    std::remove(mdp.c_str());
+    std::remove((base + ".sram").c_str());
+    std::remove((base + ".eeprom").c_str());
+}

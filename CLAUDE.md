@@ -30,7 +30,7 @@ CPU cores: 6502/6510/65C02, 45GS02, 65816, 6801/6803, 6809/HD6309, Z80, 8085, SM
 
 - **`make -j 12 all`** — CLI, GUI, MCP and all plugins (~70 `.so` in `lib/`).
 - **`make cli` / `gui` / `mcp`** — `bin/mmemu-cli`, `bin/mmemu-gui` (wxWidgets, SDL2, ALSA), `bin/mmemu-mcp`.
-- **`make -j 12 test`** — unit tests (**2194**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`, `test-monitor`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
+- **`make -j 12 test`** — unit tests (**2197**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`, `test-monitor`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
 - **`make test-mega65`** — 45GS02 cross-validation (needs `ca45`). **`make test-mcp`**, **`make test-gdb`**, **`make test-monitor`** (serial and VICE monitor servers).
 - **`make man`** — man pages from the Markdown docs (`pandoc`; docs are read as GitHub Markdown).
 - **`make clean`**, **`make serve`**.
@@ -75,7 +75,7 @@ CPU cores, devices and machine presets are `.so` plugins loaded from `./lib/` at
 
 - **CLI** (`src/cli/main/`): interpreter, Lua scripting, GDB RSP server (`--gdb-port`), VICE binary monitor protocol (`--vice-monitor-port`), MEGA65 serial monitor (`--serial-monitor-port`), BASIC tokeniser (`--tokenize`), hardware/xemu cross-validation bridges.
 - **GUI** (`src/gui/main/`): wxWidgets dockable panes (screen, registers, memory, disassembly, breakpoints, symbols, trace, tape, drive status, SID scope, MEGA65 status, ...). The machine list is a tree of vendors. Viewers/editors are GUI panes, not separate programs.
-- **MCP** (`src/mcp/main/main.cpp`): **96 tools** (machine control, memory, assembler, snapshots, diff, routine analysis, test generation, audio recording, SID, reverse step, graphics rendering).
+- **MCP** (`src/mcp/main/main.cpp`): **97 tools** (machine control, memory, assembler, snapshots, diff, routine analysis, test generation, audio recording, SID, reverse step, graphics rendering).
 
 ### Key Patterns
 
@@ -190,7 +190,7 @@ Run from the repository directory: copies under `~/.local/share/mmsim/machines/`
 
 ## Current State (2026-12-17)
 
-- Build clean; 2194/2194 unit tests, MCP, GDB (6502, 45GS02, SM83, 8085) and serial/VICE monitor suites pass.
+- Build clean; 2197/2197 unit tests, MCP, GDB (6502, 45GS02, SM83, 8085) and serial/VICE monitor suites pass.
 - Recent work: VIC-IV text modes through the raster rewrite buffer and a per-pixel source report in `IVideoInspect` (#467); GDB server step/continue through the machine's scheduler, real-time continue, machine switches, IDE fixes and protocol fixes (#438-#453); serial/VICE monitors follow machine switches and step the whole machine (#459, #465); GUI `-i`/`-t` wait for READY on the Commodore machines (#455, #468); 45GS02 timing and interrupts from a GHDL run of gs4510.vhdl (#2); MEGA65 Ethernet, F011 format, GeoRAM, OPL2, VDC simulation, audio DMA (#423-#434).
 - Open: leftovers #355 (CoCo 1/2, Dragon), #356 (CoCo 3/6309), #358 (Model 100), #372 (TRS-80); new machines #397-#410 (8-bit consoles), #413 (LOBO Max-80), #425 (C64 Ultimate).
 - No GitHub release has been published yet.

@@ -1694,6 +1694,8 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
         if (!m_ctx.bus) { m_output("No machine created.\n"); return; }
         std::string path;
         if (ss >> std::quoted(path)) {                  // "a path with spaces" or a bare word
+            if (auto* old = ImageLoaderRegistry::instance().getActiveCartridge(m_ctx.bus); old && old->unsaved())
+                m_output("Unsaved changes to the old cartridge are lost (cartsave saves them).\n");
             bool supported = false;
             ICartridgeHandler* handler = ImageLoaderRegistry::instance().attachCartridge(path, m_ctx.bus, m_ctx.machine, &supported);
             if (supported) {
@@ -1800,6 +1802,7 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
     } else if (cmd == "eject") {
         if (!m_ctx.bus) { m_output("No machine created.\n"); return; }
         if (auto* cart = ImageLoaderRegistry::instance().getActiveCartridge(m_ctx.bus)) {
+            if (cart->unsaved()) m_output("Unsaved changes to the cartridge are lost (cartsave saves them).\n");
             cart->eject(m_ctx.bus);
             ImageLoaderRegistry::instance().setActiveCartridge(m_ctx.bus, nullptr);
             m_output("Cartridge ejected.\n");
@@ -1809,6 +1812,17 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
         } else {
             m_output("No cartridge attached.\n");
         }
+    } else if (cmd == "cartsave") {
+        // The Ultimate's Save Cartridge: flash, EEPROM and store to the .crt
+        // (and the files beside it), the one it came from or another
+        if (!m_ctx.bus) { m_output("No machine created.\n"); return; }
+        auto* cart = ImageLoaderRegistry::instance().getActiveCartridge(m_ctx.bus);
+        std::string path, err;
+        ss >> std::quoted(path);
+        if (!cart) m_output("No cartridge attached.\n");
+        else if (cart->save(path, err))
+            m_output("Cartridge saved to " + (path.empty() ? cart->metadata().imagePath : path) + "\n");
+        else m_output("Error: " + err + "\n");
     } else if (cmd == "freeze") {
         // A freezer cartridge's button (Action Replay, Final Cartridge III, ...)
         if (!m_ctx.bus) { m_output("No machine created.\n"); return; }
@@ -3752,6 +3766,7 @@ void CliInterpreter::printHelpCategory(const std::string& category) {
                  "  cart <path>         - Attach a cartridge image\n"
                  "  eject               - Eject currently attached cartridge\n"
                  "  freeze              - Press a freezer cartridge's button (Action Replay, FC III, ...)\n"
+                 "  cartsave [file]     - Save the cartridge's flash, EEPROM or store (to its .crt or another)\n"
                  "  rom [socket] [path|remove] - List the board's ROM sockets, or fit/remove a ROM (C128 function ROM)\n"
                  "  expansion [slot] [device [option]|remove] - List the expansion slots, or fit/remove a device\n"
                  "                        (e.g. expansion aux ramworks3 8M on a IIe, expansion port reu 16M on a C64;\n"

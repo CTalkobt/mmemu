@@ -215,7 +215,7 @@ The `mmemu-mcp` binary implements the **Model Context Protocol**, allowing AI ag
 - `list_symbols`, `add_symbol`, `remove_symbol`, `load_symbols`, `clear_symbols`: Manage symbols.
 - `set_breakpoint` / `set_watchpoint` / `delete_breakpoint`: Breakpoint management.
 - `get_stack(machine_id, count)`: Show the call stack trace.
-- `load_image`, `attach_cartridge`, `freeze_cartridge`, `rom_socket`, `expansion`, `reset_machine`: Lifecycle and media (`freeze_cartridge`: press a C64 freezer cartridge's button; `expansion`: fit a device in an expansion slot, e.g. a IIe RamWorks III or a C64/C128 REU, or save its memory).
+- `load_image`, `attach_cartridge`, `freeze_cartridge`, `save_cartridge`, `rom_socket`, `expansion`, `reset_machine`: Lifecycle and media (`freeze_cartridge`: press a C64 freezer cartridge's button; `save_cartridge`: save an EasyFlash's flash, a GMod2's EEPROM or a Magic Desk Plus's store; `expansion`: fit a device in an expansion slot, e.g. a IIe RamWorks III or a C64/C128 REU, or save its memory).
 - `mount_tape(machine_id, path)`: Mount a `.tap` file for playback.
 - `control_tape(machine_id, operation)`: Transport control — `play`, `stop`, `rewind`, `record`, `stoprecord`.
 - `record_tape(machine_id)`: Arm the datasette for recording (equivalent to `control_tape` with `record`).

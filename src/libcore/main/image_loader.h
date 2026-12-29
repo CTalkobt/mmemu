@@ -49,6 +49,23 @@ public:
      * III, ...). False if it has none or can't interrupt this machine.
      */
     virtual bool freeze() { return false; }
+
+    /**
+     * Whether the cartridge's own memory (flash, EEPROM, battery-backed
+     * RAM) was written since it was loaded or last saved.
+     */
+    virtual bool unsaved() const { return false; }
+
+    /**
+     * Save the cartridge as it is now, to `path` (empty: the file it came
+     * from), with whatever files of its own go beside it. False, with
+     * `err`, if it can't.
+     */
+    virtual bool save(const std::string& path, std::string& err) {
+        (void)path;
+        err = "this cartridge has nothing to save";
+        return false;
+    }
 };
 
 /**

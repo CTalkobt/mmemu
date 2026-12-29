@@ -142,6 +142,7 @@ private:
     void OnAttachCart(wxCommandEvent& event);
     void OnEjectCart(wxCommandEvent& event);
     void OnFreezeCart(wxCommandEvent& event);
+    void OnSaveCart(wxCommandEvent& event);
     void OnRomSockets(wxCommandEvent& event);
     void OnExpansions(wxCommandEvent& event);
     void OnKbdFocus(const wxCommandEvent& event);
@@ -686,6 +687,7 @@ MmemuFrame::MmemuFrame()
     menuControl->Append(ID_ATTACH_CART, "Attach Cartridge...");
     menuControl->Append(ID_EJECT_CART, "Eject Cartridge");
     menuControl->Append(ID_FREEZE_CART, "Freeze Cartridge", "Press a freezer cartridge's button (Action Replay, Final Cartridge III, ...)");
+    menuControl->Append(ID_SAVE_CART, "Save Cartridge...", "Save the cartridge's flash, EEPROM or store (EasyFlash, GMod2, Magic Desk Plus) to a .crt");
     menuControl->Append(ID_ROM_SOCKETS, "ROM Sockets...", "Fit or remove an optional ROM on the board (the C128's internal function ROM)");
     menuControl->Append(ID_EXPANSIONS, "Expansions...", "Fit or remove a device in an expansion slot (the IIe's RamWorks III)");
     menuControl->AppendSeparator();
@@ -947,6 +949,7 @@ MmemuFrame::MmemuFrame()
     Bind(wxEVT_MENU, &MmemuFrame::OnAttachCart, this, ID_ATTACH_CART);
     Bind(wxEVT_MENU, &MmemuFrame::OnEjectCart, this, ID_EJECT_CART);
     Bind(wxEVT_MENU, &MmemuFrame::OnFreezeCart, this, ID_FREEZE_CART);
+    Bind(wxEVT_MENU, &MmemuFrame::OnSaveCart, this, ID_SAVE_CART);
     Bind(wxEVT_MENU, &MmemuFrame::OnRomSockets, this, ID_ROM_SOCKETS);
     Bind(wxEVT_MENU, &MmemuFrame::OnExpansions, this, ID_EXPANSIONS);
     Bind(wxEVT_MENU, &MmemuFrame::OnKbdFocus,   this, ID_KBD_FOCUS);
@@ -1452,6 +1455,7 @@ void MmemuFrame::loadMachineById(const std::string& id) {
             mb->Enable(ID_ATTACH_CART, carts);
             mb->Enable(ID_EJECT_CART, carts);
             mb->Enable(ID_FREEZE_CART, carts);
+            mb->Enable(ID_SAVE_CART, carts);
             mb->Enable(ID_ROM_SOCKETS, !m_machine->romSockets.empty());
             mb->Enable(ID_EXPANSIONS, !m_machine->expansionSlots.empty());
         }
@@ -2237,6 +2241,7 @@ void MmemuFrame::OnAttachCart(wxCommandEvent& event) {
         }
     }
     
+    if (!keepCartridgeChanges(this, ImageLoaderRegistry::instance().getActiveCartridge(m_bus))) return;
     bool supported = false;
     ICartridgeHandler* handler = ImageLoaderRegistry::instance().attachCartridge(path, m_bus, m_machine, &supported);
     if (supported) {
@@ -2260,6 +2265,7 @@ void MmemuFrame::OnEjectCart(wxCommandEvent&) {
     if (!m_bus) return;
     auto* cart = ImageLoaderRegistry::instance().getActiveCartridge(m_bus);
     if (cart) {
+        if (!keepCartridgeChanges(this, cart)) return;
         cart->eject(m_bus);
         ImageLoaderRegistry::instance().setActiveCartridge(m_bus, nullptr);
         m_cartPane->RefreshMetadata();
@@ -2277,6 +2283,22 @@ void MmemuFrame::OnFreezeCart(wxCommandEvent&) {
     if (!cart) SetStatusText("No cartridge attached.");
     else if (cart->freeze()) SetStatusText("Freeze button pressed.");
     else SetStatusText("This cartridge has no freeze button.");
+}
+
+void MmemuFrame::OnSaveCart(wxCommandEvent&) {
+    if (!m_bus) return;
+    auto* cart = ImageLoaderRegistry::instance().getActiveCartridge(m_bus);
+    if (!cart) { SetStatusText("No cartridge attached."); return; }
+    const std::string from = cart->metadata().imagePath;
+    const size_t slash = from.find_last_of('/');
+    wxFileDialog dlg(this, "Save Cartridge", slash == std::string::npos ? "" : from.substr(0, slash),
+                     slash == std::string::npos ? from : from.substr(slash + 1),
+                     "Cartridge files (*.crt)|*.crt", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+    if (dlg.ShowModal() != wxID_OK) return;
+    std::string err;
+    const std::string path = dlg.GetPath().ToStdString();
+    if (cart->save(path, err)) SetStatusText("Cartridge saved to " + path);
+    else wxMessageBox("Saving the cartridge failed: " + err, "Error", wxICON_ERROR);
 }
 
 void MmemuFrame::OnRomSockets(wxCommandEvent&) {
