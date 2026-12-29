@@ -1,6 +1,7 @@
 #pragma once
 
 #include "libdevices/main/io_handler.h"
+#include "libdevices/main/c64_cartridge.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -45,6 +46,14 @@ public:
     bool ioPeek(IBus* bus, uint32_t addr, uint8_t* val) override;
     bool ioWrite(IBus* bus, uint32_t addr, uint8_t val) override;
     void reset() override { m_page = m_block = 0; m_bank = 0; }
+    /** The Ultimate's GeoRAM mode is its REU setting: off while a cartridge
+     *  that rules out the REU is plugged in. */
+    bool setCartridge(IC64Cartridge* cart) override {
+        if (!m_ultimate) return false;
+        m_cartOff = cart && (cart->ioProhibit() & (c64cart_io::REU | c64cart_io::MAXREU));
+        return true;
+    }
+    bool cartridgeOff() const { return m_cartOff; }
     void tick(uint64_t) override {}
     bool setOption(const std::string& key, const std::string& value, std::string& err) override;
     bool saveDeviceImage(const std::string& path, std::string& err) override { return saveImage(path, err); }
@@ -61,6 +70,7 @@ private:
     std::string m_name = "GeoRAM";
     std::vector<uint8_t> m_ram;
     uint8_t m_page = 0, m_block = 0;
+    bool m_cartOff = false;
     bool m_ultimate = false;
     uint16_t m_bank = 0;        // the Ultimate's 256-byte page number
 };

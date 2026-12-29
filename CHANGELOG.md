@@ -30,6 +30,9 @@ The canonical version is defined in the `VERSION` file at the repository root.
 - Saving cartridges, as the Ultimate's Save Cartridge: `cartsave [file]` (CLI), Control > Save Cartridge... (GUI), MCP `save_cartridge` (97 tools). The `.crt` gets an EasyFlash's flash and a GMod2's EEPROM as they are now; a Magic Desk Plus's store goes to `.sram`/`.eeprom` beside it. Files are written under temporary names first. `ICartridgeHandler::save()`/`unsaved()`; ejecting or replacing a cartridge with unsaved changes warns, and the GUI asks whether to save.
 - EasyFlash: the image's EAPI is replaced by the Ultimate's (`eapi.tas`, writing the flash through `$DE09`) and put back when saving; the banks are copied through 1 MB of flash (`auto_mirror`), so each keeps what is written to it.
 - Tests: `c64_easyflash_saves`, `c64u_easyflash_saves` (a program writes the flash through the EAPI; the save and a reload), `c64_cart_store_saves`.
+- The Ultimate's I/O beside a cartridge, after `configure_cart`: a type that has no room for them switches off the REU/GeoRAM and the command interface (`IC64Cartridge::ioProhibit`/`ioRequire`, the firmware's prohibit/require bits). An EasyFlash moves the command interface to `$DE18-$DE1F` and switches it on.
+- `IORegistry::setWriteBroadcast`: with a cartridge plugged in, writes to `$DE00-$DFFF` reach every device, as on the bus. Fixed: the cartridge took every write there, so an REU beside any cartridge never saw its registers.
+- Tests: `c64u_cartridge_io_rules`, `c64_reu_beside_cartridge`.
 
 ### Stereo audio (#425)
 

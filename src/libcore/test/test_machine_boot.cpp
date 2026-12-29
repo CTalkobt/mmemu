@@ -2110,3 +2110,119 @@ TEST_CASE(c64_cart_store_saves) {
     std::remove((base + ".sram").c_str());
     std::remove((base + ".eeprom").c_str());
 }
+
+// The Ultimate's I/O beside a cartridge (#425, configure_cart): a type
+// that has no room for the REU or the command interface switches them off;
+// an EasyFlash moves the command interface to $DE18-$DE1F and switches it
+// on. Writes to $DE00-$DFFF reach every device, as on the bus, so an REU
+// beside a cartridge that leaves it room still sees its registers.
+TEST_CASE(c64u_cartridge_io_rules) {
+    ensureRegistriesAndLoad();
+    registerCrtFactory();
+    auto* desc = MachineRegistry::instance().createMachine("c64u");
+    ASSERT(desc != nullptr);
+    std::string err;
+    ASSERT(desc->expansionSlot("port")->install("reu", "1M", err));
+    U64CommandInterface* uci = nullptr;
+    Reu* reu = nullptr;
+    std::vector<IOHandler*> hs;
+    desc->ioRegistry->enumerate(hs);
+    for (auto* h : hs) {
+        if (!uci) uci = dynamic_cast<U64CommandInterface*>(h);
+        if (!reu) reu = dynamic_cast<Reu*>(h);
+    }
+    ASSERT(uci != nullptr && reu != nullptr);
+    IBus* bus = desc->buses[0].bus;
+    auto attach = [&](const std::string& path) {
+        bool supported = false;
+        ICartridgeHandler* h = ImageLoaderRegistry::instance().attachCartridge(path, bus, desc, &supported);
+        if (h) desc->onReset(*desc);
+        return h;
+    };
+    auto eject = [&](ICartridgeHandler* h) {
+        h->eject(bus);
+        ImageLoaderRegistry::instance().setActiveCartridge(bus, nullptr);
+        desc->onReset(*desc);
+    };
+    auto identify = [&](uint16_t base) {
+        for (uint8_t b : {0x01, 0x01}) bus->write8(base + 5, b);
+        bus->write8(base + 4, 0x01);
+        std::string reply;
+        while ((bus->read8(base + 4) & 0x80) && reply.size() < 64) reply += (char)bus->read8(base + 6);
+        bus->write8(base + 4, 0x02);
+        return reply;
+    };
+    std::vector<uint8_t> rom(0x2000, 0xEA);
+
+    // The menu has the command interface off: an EasyFlash needs it, at $DE1C
+    const auto ef = writeTestCrt("ef_io", 32, {{0, 0x8000, rom}, {0, 0xA000, rom}});
+    ICartridgeHandler* h = attach(ef);
+    ASSERT(h != nullptr);
+    EXPECT_TRUE(!uci->enabled() && uci->active());
+    EXPECT_EQ(uci->baseAddr(), 0xDE18u);
+    EXPECT_TRUE(reu->cartridgeOff());
+    EXPECT_EQ(bus->read8(0xDE1D), 0xC9);
+    EXPECT_EQ(identify(0xDE18), std::string("ULTIMATE-II DOS V1.2"));   // its writes get past the EasyFlash's IO1
+    bus->write8(0xDF02, 0x55);                                          // the EasyFlash's RAM, not the REU
+    bus->write8(0xDF1D, 0x77);
+    EXPECT_EQ(bus->read8(0xDF02), 0x55);
+    EXPECT_EQ(bus->read8(0xDF1D), 0x77);
+    eject(h);
+    EXPECT_TRUE(!uci->active());                                        // the setting again
+    EXPECT_EQ(uci->baseAddr(), 0xDF18u);
+    EXPECT_TRUE(!reu->cartridgeOff());
+
+    // Ocean has $DExx only: the REU and the command interface stay
+    EXPECT_TRUE(uci->setOption("enabled", "on", err));
+    const auto ocean = writeTestCrt("ocean_io", 5, {{0, 0x8000, rom}, {1, 0x8000, rom}});
+    h = attach(ocean);
+    ASSERT(h != nullptr);
+    EXPECT_TRUE(uci->active() && !reu->cartridgeOff());
+    bus->write8(0xDF02, 0x34);                                          // past the cartridge to the REU
+    EXPECT_EQ(bus->read8(0xDF02), 0x34);
+    EXPECT_EQ(identify(0xDF18), std::string("ULTIMATE-II DOS V1.2"));
+    eject(h);
+
+    // The Action Replay has all of IO1/IO2: both off, back when it goes
+    std::vector<std::tuple<uint16_t, uint16_t, std::vector<uint8_t>>> ar;
+    for (uint16_t b = 0; b < 4; b++) ar.push_back({b, 0x8000, rom});
+    const auto action = writeTestCrt("ar_io", 1, ar);
+    h = attach(action);
+    ASSERT(h != nullptr);
+    EXPECT_TRUE(!uci->active() && reu->cartridgeOff());
+    eject(h);
+    EXPECT_TRUE(uci->active() && !reu->cartridgeOff());
+    EXPECT_EQ(bus->read8(0xDF1D), 0xC9);
+
+    delete desc;
+    for (const auto& p : {ef, ocean, action}) std::remove(p.c_str());
+}
+
+// On a C64 a cartridge and an REU share the bus: the REU beside an Ocean
+// cartridge gets its register writes (the cartridge used to take every
+// write to $DE00-$DFFF), and nothing is switched off
+TEST_CASE(c64_reu_beside_cartridge) {
+    ensureRegistriesAndLoad();
+    registerCrtFactory();
+    auto* desc = MachineRegistry::instance().createMachine("c64");
+    ASSERT(desc != nullptr);
+    std::string err;
+    ASSERT(desc->expansionSlot("port")->install("reu", "512K", err));
+    IBus* bus = desc->buses[0].bus;
+    std::vector<uint8_t> rom(0x2000, 0xEA);
+    const auto ocean = writeTestCrt("ocean_reu", 5, {{0, 0x8000, rom}, {1, 0x8000, rom}});
+    bool supported = false;
+    ICartridgeHandler* h = ImageLoaderRegistry::instance().attachCartridge(ocean, bus, desc, &supported);
+    ASSERT(h != nullptr);
+    desc->onReset(*desc);
+    bus->write8(0xDF02, 0x12);
+    bus->write8(0xDF03, 0x34);
+    EXPECT_EQ(bus->read8(0xDF02), 0x12);
+    EXPECT_EQ(bus->read8(0xDF03), 0x34);
+    bus->write8(0xDE00, 0x01);                                          // the cartridge's bank
+    EXPECT_EQ(bus->read8(0x8000), 0xEA);
+    h->eject(bus);
+    ImageLoaderRegistry::instance().setActiveCartridge(bus, nullptr);
+    delete desc;
+    std::remove(ocean.c_str());
+}

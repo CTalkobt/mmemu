@@ -1,6 +1,7 @@
 #pragma once
 
 #include "libdevices/main/io_handler.h"
+#include "libdevices/main/c64_cartridge.h"
 #include "libdevices/main/isignal_line.h"
 #include <array>
 #include <cstdint>
@@ -96,7 +97,7 @@ public:
     // IOHandler
     void setName(const std::string& n) override { m_name = n; }
     const char* name() const override { return m_name.c_str(); }
-    uint32_t baseAddr() const override { return 0xDF18; }
+    uint32_t baseAddr() const override { return m_base; }
     uint32_t addrMask() const override { return 0x07; }
     bool ioRead(IBus* bus, uint32_t addr, uint8_t* val) override;
     bool ioPeek(IBus* bus, uint32_t addr, uint8_t* val) override;
@@ -109,7 +110,15 @@ public:
     bool deviceCommand(const std::string& verb, const std::vector<std::string>& args, std::string& out) override;
     void getDeviceInfo(DeviceInfo& out) const override;
 
+    /** The menu's Command Interface setting. */
     bool enabled() const { return m_enabled; }
+    /** Whether it answers now: the setting, unless a cartridge rules it
+     *  out (CART_UCI) or needs it (an EasyFlash: on at $DE18, CART_UCI_DE1C). */
+    bool active() const { return (m_enabled || m_cartNeeds) && !m_cartOff; }
+    /** A cartridge plugged in or out: the firmware's configure_cart moves
+     *  the slot base ($DF18, or $DE18 for CART_UCI_DE1C) and switches the
+     *  block on or off; without a cartridge the setting rules again. */
+    bool setCartridge(IC64Cartridge* cart) override;
     uint8_t statusRegister() const;
     UciHost& host() { return m_host; }
 
@@ -129,6 +138,8 @@ private:
     ISignalLine* m_irq = nullptr;
     IOHandler* m_reu = nullptr;
     bool m_enabled = false;
+    bool m_cartNeeds = false, m_cartOff = false;   // a cartridge's require/prohibit
+    uint32_t m_base = 0xDF18;                      // slot_base: $DF18, or $DE18
 
     // command_protocol.vhd
     std::array<uint8_t, CMD_SIZE> m_cmd{};

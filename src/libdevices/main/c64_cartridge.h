@@ -12,6 +12,19 @@
  * PLA and the VIC-II again (setCartridge) whenever they do; they keep what
  * exrom()/game() said till then.
  */
+/**
+ * What a cartridge rules out or needs of the Ultimate's own I/O (the
+ * firmware's cart_def prohibit/require bits, software/io/c64/c64.h).
+ */
+namespace c64cart_io {
+constexpr uint16_t ACIA_DE = 0x001, ACIA_DF = 0x002, REU = 0x004, MAXREU = 0x008,
+                   UCI = 0x010, UCI_DFFC = 0x020, UCI_DE1C = 0x040, SAMPLER = 0x080;
+constexpr uint16_t PROHIBIT_DEXX = ACIA_DE;
+constexpr uint16_t PROHIBIT_DFXX = ACIA_DF | REU | MAXREU | UCI | SAMPLER;
+constexpr uint16_t PROHIBIT_IO = PROHIBIT_DEXX | PROHIBIT_DFXX;
+constexpr uint16_t PROHIBIT_ALL_BUT_REU = PROHIBIT_DEXX | ACIA_DF | SAMPLER;
+}  // namespace c64cart_io
+
 class IC64Cartridge {
 public:
     virtual ~IC64Cartridge() = default;
@@ -53,5 +66,11 @@ public:
     virtual bool kernalRead(uint16_t /*addr*/, uint8_t& /*val*/) { return false; }
     /** The VIC-II's fetch of ROMH in Ultimax mode ($x000-$xFFF of its bank,
      *  $1000-$1FFF of ROMH), with no side effects. */
+    /** The Ultimate's I/O this cartridge rules out (c64cart_io bits): an
+     *  Ultimate device it names is switched off while it is plugged in. */
+    virtual uint16_t ioProhibit() const { return 0; }
+    /** The Ultimate's I/O it needs (c64cart_io: UCI_DE1C moves the command
+     *  interface to $DE18-$DE1F and switches it on). */
+    virtual uint16_t ioRequire() const { return 0; }
     virtual uint8_t vicRead(uint16_t romhOffset) { return romhRead((uint16_t)(0xE000 | (romhOffset & 0x1FFF)), true); }
 };

@@ -73,17 +73,20 @@ bool GeoRam::setOption(const std::string& key, const std::string& value, std::st
 }
 
 bool GeoRam::ioRead(IBus*, uint32_t addr, uint8_t* val) {
+    if (m_cartOff) return false;
     if ((addr & 0xFF00) != 0xDE00) return false;    // $DFxx: write-only, not driven
     *val = m_ram[offset(addr)];
     return true;
 }
 
 bool GeoRam::ioPeek(IBus* bus, uint32_t addr, uint8_t* val) {
+    if (m_cartOff) return false;
     if ((addr & 0xFFFE) == 0xDFFE) { *val = (addr & 1) ? block() : page(); return true; }
     return ioRead(bus, addr, val);
 }
 
 bool GeoRam::ioWrite(IBus*, uint32_t addr, uint8_t v) {
+    if (m_cartOff) return false;
     addr &= 0xFFFF;
     if ((addr & 0xFF00) == 0xDE00) { m_ram[offset(addr)] = v; return true; }
     if (addr < 0xDF80 || addr > 0xDFFF) return false;

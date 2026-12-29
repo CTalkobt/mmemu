@@ -137,6 +137,14 @@ public:
     /** As addWriteWatch, given the value written. */
     void addWriteWatch(uint16_t addr, std::function<void(uint8_t)> fn);
 
+    /**
+     * Writes to `lo`-`hi` go to every handler offered them, as on a bus
+     * every device sees (the C64's IO1/IO2 with a cartridge: the cartridge
+     * keeps them from the RAM, an REU or the command interface still sees
+     * its own). Reads still go to the first that answers. lo > hi: none.
+     */
+    void setWriteBroadcast(uint16_t lo, uint16_t hi) { m_broadcastLo = lo; m_broadcastHi = hi; }
+
     /** A handler whose tick() does nothing: tickAll() skips it. */
     void setUnticked(IOHandler* handler);
 
@@ -177,6 +185,7 @@ private:
     std::function<void()> m_onChange;
     std::vector<std::pair<uint16_t, std::function<void(uint8_t)>>> m_writeWatches;
     uint8_t m_watchPage[256] = {};
+    uint32_t m_broadcastLo = 1, m_broadcastHi = 0;
     void rebuildPages();
     const std::vector<IOHandler*>& handlersFor(uint32_t addr) const {
         return (!m_pages.empty() && addr < 0x10000) ? m_pages[addr >> 8] : m_handlers;

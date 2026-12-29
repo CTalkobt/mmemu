@@ -170,6 +170,17 @@ bool IORegistry::dispatchPeek(IBus* bus, uint32_t addr, uint8_t* val) {
 }
 
 bool IORegistry::dispatchWrite(IBus* bus, uint32_t addr, uint8_t val) {
+    if (addr >= m_broadcastLo && addr <= m_broadcastHi) {
+        bool taken = false;
+        for (auto* handler : handlersFor(addr)) {
+            if (handler->m_tickParked) catchUp(handler);
+            taken |= handler->ioWrite(bus, addr, val);
+        }
+        if (taken && m_watchPage[addr >> 8])
+            for (auto& w : m_writeWatches)
+                if (w.first == addr) w.second(val);
+        return taken;
+    }
     for (auto* handler : handlersFor(addr)) {
         if (handler->m_tickParked) catchUp(handler);
         if (handler->ioWrite(bus, addr, val)) {

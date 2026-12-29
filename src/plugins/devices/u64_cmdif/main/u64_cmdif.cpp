@@ -82,7 +82,7 @@ uint8_t U64CommandInterface::statusRegister() const {
 }
 
 bool U64CommandInterface::ioPeek(IBus*, uint32_t addr, uint8_t* val) {
-    if (!m_enabled || (addr & 0xFFF8) != 0xDF18) return false;
+    if (!active() || (addr & 0xFFF8) != m_base) return false;
     switch (addr & 7) {
         case 3: *val = 0x00; break;                                         // SoftIEC bus ID (off)
         case 4: *val = statusRegister(); break;
@@ -110,7 +110,7 @@ bool U64CommandInterface::ioRead(IBus* bus, uint32_t addr, uint8_t* val) {
 }
 
 bool U64CommandInterface::ioWrite(IBus*, uint32_t addr, uint8_t v) {
-    if (!m_enabled || (addr & 0xFFF8) != 0xDF18) return false;
+    if (!active() || (addr & 0xFFF8) != m_base) return false;
     switch (addr & 7) {
         case 4:
             control(v);
@@ -205,8 +205,20 @@ void U64CommandInterface::service() {
     }
 }
 
+bool U64CommandInterface::setCartridge(IC64Cartridge* cart) {
+    using namespace c64cart_io;
+    const uint16_t require = cart ? cart->ioRequire() : 0, prohibit = cart ? cart->ioProhibit() : 0;
+    m_cartNeeds = (require & (UCI | UCI_DFFC | UCI_DE1C)) != 0;
+    m_base = (require & UCI_DE1C) ? 0xDE18 : 0xDF18;
+    // A cartridge that needs it has it at its address; the prohibit only
+    // rules out the others (EasyFlash: required at $DE1C, prohibited at $DF1C)
+    m_cartOff = !m_cartNeeds && (prohibit & (UCI | UCI_DFFC | UCI_DE1C)) != 0;
+    updateIrq();
+    return true;
+}
+
 void U64CommandInterface::updateIrq() {
-    if (m_irq) m_irq->set(irqActive());
+    if (m_irq) m_irq->set(irqActive() && active());
 }
 
 bool U64CommandInterface::setOption(const std::string& key, const std::string& value, std::string& err) {
@@ -235,7 +247,10 @@ bool U64CommandInterface::setOption(const std::string& key, const std::string& v
 
 std::string U64CommandInterface::summary() const {
     char buf[160];
-    std::string s = std::string("Command interface: ") + (m_enabled ? "on ($DF1C-$DF1F)" : "off") + "\n";
+    char at[40];
+    snprintf(at, sizeof at, "on ($%04X-$%04X)", (unsigned)m_base + 4, (unsigned)m_base + 7);
+    std::string s = std::string("Command interface: ") + (active() ? at : "off") +
+                    (m_cartNeeds ? " (the cartridge needs it there)" : m_cartOff ? " (the cartridge rules it out)" : "") + "\n";
     snprintf(buf, sizeof buf, "  State: %s, status $%02X, %llu commands\n", STATES[m_state & 3], statusRegister(),
              (unsigned long long)m_commands);
     s += buf;
@@ -274,7 +289,7 @@ void U64CommandInterface::getDeviceInfo(DeviceInfo& out) const {
     out.addrMask = addrMask();
     out.registers.push_back({"STATUS", 4, statusRegister(), "data, status, state (2), error, abort, accepted, new command", {}});
     out.registers.push_back({"ID", 5, (uint8_t)(irqActive() ? 0x49 : 0xC9), "$C9 ($49 with the IRQ on)", {}});
-    out.state.push_back({"Enabled", m_enabled ? "yes" : "no"});
+    out.state.push_back({"Enabled", active() ? "yes" : m_enabled ? "no (the cartridge rules it out)" : "no"});
     out.state.push_back({"State", STATES[m_state & 3]});
     out.state.push_back({"Response", std::to_string(m_respPtr) + "/" + std::to_string(m_respLen)});
     out.state.push_back({"Status", std::to_string(m_statPtr) + "/" + std::to_string(m_statLen)});
