@@ -118,11 +118,11 @@ TEST_CASE(snes_krom_spc_music) {
             int n;
             while ((n = audio->pullSamples(buf.data(), (int)buf.size())) > 0) {
                 for (int i = 0; i < n; ++i) energy += (double)buf[i] * buf[i];
-                samples += n;
+                samples += n / 2;                   // stereo frames
             }
         }
     }
-    const double rms = samples ? std::sqrt(energy / samples) : 0;
+    const double rms = samples ? std::sqrt(energy / (2.0 * samples)) : 0;
     std::printf("  %d samples, RMS %.4f\n", samples, rms);
     EXPECT_TRUE(samples > 44100 * 2);
     EXPECT_TRUE(rms > 0.01);

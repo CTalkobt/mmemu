@@ -90,9 +90,9 @@ void POKEY::reset() {
     m_txBusy = m_txBufFull = m_txHalf = m_txLoading = false;
     m_txBits = 0;
     m_sampleFrac = 0;
-    m_sampleSum = 0.0;
+    m_sampleSum = m_sampleSumR = 0.0;
     m_sampleCycles = 0;
-    m_dcBlock = 0.0f;
+    m_dcBlock = m_dcBlockR = 0.0f;
     m_audioBufRead = m_audioBufWrite = m_audioBufCount = 0;
     updateIrqs();
 }
@@ -272,23 +272,27 @@ void POKEY::tick(uint64_t cycles) {
     if (m_slave) return;                    // the first POKEY clocks this one
     for (uint64_t i = 0; i < cycles; ++i) {
         step();
-        float level = mixOutput();
-        if (m_second) {
+        const float left = mixOutput();
+        float right = left;
+        if (m_second) {                     // the stereo upgrade: the second on the right
             m_second->step();
-            level = (level + m_second->mixOutput()) * 0.5f;
+            right = m_second->mixOutput();
         }
         // Audio: average the cycles of each output sample
-        m_sampleSum += level;
+        m_sampleSum += left;
+        m_sampleSumR += right;
         ++m_sampleCycles;
         m_sampleFrac += (uint32_t)m_sampleRate;
         if (m_sampleFrac >= m_clockHz) {
             m_sampleFrac -= m_clockHz;
-            float s = (float)(m_sampleSum / m_sampleCycles);
-            m_sampleSum = 0.0;
+            const float l = (float)(m_sampleSum / m_sampleCycles), r = (float)(m_sampleSumR / m_sampleCycles);
+            m_sampleSum = m_sampleSumR = 0.0;
             m_sampleCycles = 0;
-            m_dcBlock += (s - m_dcBlock) * 0.002f;   // ~14 Hz high-pass
+            m_dcBlock += (l - m_dcBlock) * 0.002f;   // ~14 Hz high-pass
+            m_dcBlockR += (r - m_dcBlockR) * 0.002f;
             if (m_audioBufCount < AUDIO_BUF) {
-                m_audioBuf[m_audioBufWrite] = std::max(-1.0f, std::min(1.0f, s - m_dcBlock));
+                m_audioBuf[m_audioBufWrite * 2] = std::max(-1.0f, std::min(1.0f, l - m_dcBlock));
+                m_audioBuf[m_audioBufWrite * 2 + 1] = std::max(-1.0f, std::min(1.0f, r - m_dcBlockR));
                 m_audioBufWrite = (m_audioBufWrite + 1) % AUDIO_BUF;
                 ++m_audioBufCount;
             }
@@ -297,11 +301,12 @@ void POKEY::tick(uint64_t cycles) {
 }
 
 int POKEY::pullSamples(float* buffer, int maxSamples) {
-    int n = std::min(maxSamples, m_audioBufCount);
+    const int n = std::min(maxSamples / 2, m_audioBufCount);
     for (int i = 0; i < n; ++i) {
-        buffer[i] = m_audioBuf[m_audioBufRead];
+        buffer[i * 2] = m_audioBuf[m_audioBufRead * 2];
+        buffer[i * 2 + 1] = m_audioBuf[m_audioBufRead * 2 + 1];
         m_audioBufRead = (m_audioBufRead + 1) % AUDIO_BUF;
     }
     m_audioBufCount -= n;
-    return n;
+    return n * 2;
 }

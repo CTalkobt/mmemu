@@ -50,7 +50,7 @@ mmemu-cli -m x16 --speed max
 - **Registers and VRAM**: `$9F20-$9F3F`, 128 KB VRAM (PSG `$1F9C0`, palette `$1FA00`, sprite attributes `$1FC00`), both address ports with the increment/decrement table and nibble steps, every DCSEL bank including FX and the version string (DCSEL 63). Peeks (debugger, memory views) do not move the address ports.
 - **Video**: 640×480; layers in text, tile and bitmap modes; 128 sprites with Z depth, flips and collisions; HSCALE/VSCALE, border and display window; VGA, NTSC interlaced and 240p timing at 25 MHz; VSYNC, LINE, SPRCOL and AFLOW interrupts. Mid-line register changes are rendered.
 - **FX**: line, polygon and affine address helpers, the 32-bit cache with nibble masks and transparent writes, the multiplier/accumulator.
-- **Audio**: 16 PSG voices and the PCM FIFO, mixed at 48,828 Hz (25 MHz / 512) as x16-emulator does; the GUI and `recordaudio` play it.
+- **Audio**: 16 PSG voices and the PCM FIFO, mixed at 48,828 Hz (25 MHz / 512) as x16-emulator does, in stereo: each voice's left/right bits and the PCM's stereo mode place it, and the YM2151's two outputs go to their sides. The GUI plays it in stereo and `recordaudio` writes a stereo WAV.
 - **SPI**: the registers and busy timing, with the SD card below on the select line.
 - **Debugger**: View > Graphics (VERA) shows the 128 sprites, both tile layers and any VRAM address as VERA sprites or tiles (see [README-graphics-viewer.md](README-graphics-viewer.md)); CLI `gfx chip-sprite <0-127>`, `gfx chip-layer <0|1>`.
 

@@ -132,10 +132,12 @@ public:
     }
     void renderFrame(uint32_t* buffer) override;
 
-    // IAudioOutput: PSG + PCM, mono
+    // IAudioOutput: PSG + PCM (+ the YM2151 on the X16), stereo frames
     int nativeSampleRate() const override { return AUDIO_RATE; }
+    int channels() const override { return 2; }
+    /** Interleaved L, R floats (a whole number of frames). */
     int pullSamples(float* buffer, int maxSamples) override;
-    /** Interleaved left/right frames; consumes the same buffer as pullSamples. */
+    /** The same, counted in frames. */
     int pullStereoSamples(float* lr, int maxFrames);
     int samplesAvailable() const { return m_audioCount; }
 

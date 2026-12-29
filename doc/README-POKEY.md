@@ -21,7 +21,7 @@ POKEY is clocked once per CPU cycle (1.79 MHz NTSC).
 - **Other features:**
   - Volume-only mode (AUDC bit 4).
   - High-pass filters: channel 1 by 3, and channel 2 by 4 (AUDCTL bits 2 and 1).
-- **Output:** averaged to the sample rate, with the DC removed.
+- **Output:** averaged to the sample rate, with the DC removed, as stereo frames: this chip on both sides, or with a second POKEY (`setSecond`) this one on the left and the second on the right.
 
 ### 2.2 Timers
 

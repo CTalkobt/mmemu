@@ -5,6 +5,7 @@
 // the frontends run it (MMEMU_GB_TEST_ROMS; skipped when absent).
 
 #include "test_harness.h"
+#include <cmath>
 #include "plugins/machines/gameboy/main/gameboy.h"
 #include "plugins/machines/gameboy/main/machine_gameboy.h"
 #include "plugins/machines/gameboy/main/sm83_core.h"
@@ -234,6 +235,28 @@ TEST_CASE(gameboy_machine_screen_sound_joypad) {
     g.bus()->write8(0xFF00, 0x20);                           // the d-pad
     EXPECT_EQ(g.bus()->peek8(0xFF00) & 0x0F, 0x0D);         // left
     EXPECT_TRUE(!g.m->onKey("q", true));
+
+    // Stereo: NR51 puts channel 1 on the left (SO2) only
+    EXPECT_EQ(audio->channels(), 2);
+    g.bus()->write8(0xFF26, 0x80);                           // NR52: on
+    g.bus()->write8(0xFF24, 0x77);                           // NR50: both volumes full
+    g.bus()->write8(0xFF25, 0x10);                           // NR51: channel 1 left
+    g.bus()->write8(0xFF11, 0x80);                           // 50% duty
+    g.bus()->write8(0xFF12, 0xF0);                           // volume 15, no envelope
+    g.bus()->write8(0xFF13, 0x00);
+    g.bus()->write8(0xFF14, 0x87);                           // trigger, ~1 kHz
+    while (audio->pullSamples(s.data(), (int)s.size()) > 0) {}
+    g.run(70224 * 6);
+    const int m = audio->pullSamples(s.data(), (int)s.size()) / 2;
+    EXPECT_TRUE(m > 1000);
+    float left = 0, right = 0;
+    for (int i = m / 2; i < m; ++i) {
+        left = std::max(left, std::fabs(s[(size_t)i * 2]));
+        right = std::max(right, std::fabs(s[(size_t)i * 2 + 1]));
+    }
+    if (!(left > 0.05f && right < 0.01f)) printf("  left %.4f right %.4f\n", left, right);
+    EXPECT_TRUE(left > 0.05f);
+    EXPECT_TRUE(right < 0.01f);
 }
 
 TEST_CASE(gameboy_color_machine) {
