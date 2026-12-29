@@ -311,10 +311,11 @@ TEST_CASE(vera_psg_voice_produces_sound) {
     t.w(Vera::DATA0, 0x00 | 32);       // pulse, 50% width
     ASSERT_EQ(t.v.psg().channel(0).freq, 1000);
     t.v.tick(80000);                   // 10 ms
-    n = t.v.pullSamples(buf, 4096);
-    ASSERT(n >= 480 && n <= 500);      // 48828 Hz
+    ASSERT_EQ(t.v.channels(), 2);
+    n = t.v.pullSamples(buf, 4096) / 2;
+    ASSERT(n >= 480 && n <= 500);      // 48828 Hz frames
     float peak = 0;
-    for (int i = 0; i < n; i++) peak = std::max(peak, std::fabs(buf[i]));
+    for (int i = 0; i < n * 2; i++) peak = std::max(peak, std::fabs(buf[i]));
     ASSERT(peak > 0.05f);
     ASSERT(peak <= 1.0f);
     ASSERT_EQ(t.v.nativeSampleRate(), 48828);
@@ -322,6 +323,20 @@ TEST_CASE(vera_psg_voice_produces_sound) {
     float lr[64];
     t.v.tick(2000);
     ASSERT(t.v.pullStereoSamples(lr, 32) > 0);
+
+    // Left only: the right side is silent
+    t.setAddr(0, 0x1F9C2, 1);
+    t.w(Vera::DATA0, 0x40 | 63);
+    t.v.pullSamples(buf, 4096);
+    t.v.tick(80000);
+    n = t.v.pullSamples(buf, 4096) / 2;
+    float left = 0, right = 0;
+    for (int i = 0; i < n; i++) {
+        left = std::max(left, std::fabs(buf[i * 2]));
+        right = std::max(right, std::fabs(buf[i * 2 + 1]));
+    }
+    ASSERT(left > 0.05f);
+    ASSERT(right == 0.0f);
 }
 
 TEST_CASE(vera_pcm_fifo_aflow_and_samples) {
@@ -342,9 +357,10 @@ TEST_CASE(vera_pcm_fifo_aflow_and_samples) {
     ASSERT(t.v.pcm().fifoCount() < 1024);
     ASSERT_EQ((int)(t.r(Vera::ISR) & Vera::INT_AFLOW), Vera::INT_AFLOW);
     ASSERT(t.irq.m_level);
-    float buf[512];
-    int n = t.v.pullSamples(buf, 512);
-    ASSERT(n >= 190);
+    float buf[1024];
+    int n = t.v.pullSamples(buf, 1024);
+    ASSERT(n >= 380);                  // ~200 frames
+    ASSERT(buf[n - 2] > 0.3f);         // 8-bit mono: on both sides
     ASSERT(buf[n - 1] > 0.3f);
 
     // FIFO reset

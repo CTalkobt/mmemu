@@ -109,8 +109,13 @@ TEST_CASE(pokey_audio_pure_tone) {
     k.w(POKEY::AUDF1, 0x50);                       // ~ 64 kHz / 81 / 2 = 394 Hz
     k.w(POKEY::AUDC1, 0xAF);                       // pure tone, volume 15
     k.p.tick(1789773 / 10);
-    std::vector<float> s(8192);
-    int n = k.p.pullSamples(s.data(), (int)s.size());
+    ASSERT(k.p.channels() == 2);
+    std::vector<float> lr(16384), s;
+    int n = k.p.pullSamples(lr.data(), (int)lr.size()) / 2;
+    for (int i = 0; i < n; ++i) {
+        ASSERT(lr[(size_t)i * 2] == lr[(size_t)i * 2 + 1]);   // one POKEY: the same on both sides
+        s.push_back(lr[(size_t)i * 2]);
+    }
     ASSERT(n > 4000);
     double rms = 0;
     int crossings = 0;
@@ -127,9 +132,9 @@ TEST_CASE(pokey_audio_pure_tone) {
     quiet.w(POKEY::AUDF1, 0x50);
     quiet.w(POKEY::AUDC1, 0xA0);                   // volume 0
     quiet.p.tick(1789773 / 20);
-    n = quiet.p.pullSamples(s.data(), (int)s.size());
+    n = quiet.p.pullSamples(lr.data(), (int)lr.size());
     float peak = 0;
-    for (int i = 0; i < n; ++i) peak = std::max(peak, std::fabs(s[i]));
+    for (int i = 0; i < n; ++i) peak = std::max(peak, std::fabs(lr[(size_t)i]));
     ASSERT(peak < 1e-6f);
 }
 

@@ -29,7 +29,7 @@ as on the real machine.
   Color's 15-bit colours, each 5-bit channel X as `(X << 3) | (X >> 2)`
   (the conversion c-sp's test pictures use), with no LCD colour
   correction.
-- **Sound**: the APU's stereo output mixed to mono, 44.1 kHz.
+- **Sound**: the APU's stereo output (NR50 volumes, NR51 panning), 44.1 kHz, each side through a DC blocker. The GUI plays it in stereo and `recordaudio` writes a stereo WAV.
 - **Joypad**: keys arrows, **X** (A), **Z** (B), **Return** (Start),
   **Tab** or **Shift** (Select); a host gamepad's d-pad, A/X (A), B/Y (B),
   START and SELECT; a joystick's directions and fire (A). START and SELECT

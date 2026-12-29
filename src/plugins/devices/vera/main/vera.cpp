@@ -1461,13 +1461,7 @@ void Vera::audioStep(uint64_t cycles) {
 }
 
 int Vera::pullSamples(float* buffer, int maxSamples) {
-    int n = std::min(maxSamples, m_audioCount);
-    for (int i = 0; i < n; ++i) {
-        buffer[i] = 0.5f * (m_audioBuf[m_audioRead * 2] + m_audioBuf[m_audioRead * 2 + 1]);
-        m_audioRead = (m_audioRead + 1) % AUDIO_BUF;
-    }
-    m_audioCount -= n;
-    return n;
+    return pullStereoSamples(buffer, maxSamples / 2) * 2;
 }
 
 int Vera::pullStereoSamples(float* lr, int maxFrames) {

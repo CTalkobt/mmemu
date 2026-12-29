@@ -510,14 +510,18 @@ TEST_CASE(atari_second_pokey) {
     std::vector<float> buf(100000);
     first->pullSamples(buf.data(), (int)buf.size()); // drop what came before
     runCycles(*m, atari::CLOCK_HZ / 10);
-    const int n = first->pullSamples(buf.data(), (int)buf.size());
+    const int n = first->pullSamples(buf.data(), (int)buf.size()) / 2;
     EXPECT_TRUE(n > 4000);
+    // The second POKEY is the right channel; the first (silent) the left
     int crossings = 0;
-    float lo = 1, hi = -1;
+    float lo = 1, hi = -1, leftPeak = 0;
     for (int i = 1; i < n; ++i) {
-        lo = std::min(lo, buf[i]); hi = std::max(hi, buf[i]);
-        if ((buf[i - 1] < 0) != (buf[i] < 0)) ++crossings;
+        const float r = buf[(size_t)i * 2 + 1], prev = buf[(size_t)i * 2 - 1];
+        lo = std::min(lo, r); hi = std::max(hi, r);
+        if ((prev < 0) != (r < 0)) ++crossings;
+        if (i > n / 2) leftPeak = std::max(leftPeak, std::fabs(buf[(size_t)i * 2]));
     }
+    EXPECT_TRUE(leftPeak < 0.01f);
     if (crossings < 60 || crossings > 100) printf("  %d crossings, %.3f..%.3f\n", crossings, lo, hi);
     EXPECT_TRUE(crossings >= 60 && crossings <= 100);   // ~395 Hz: ~79 sign changes in 0.1 s
     EXPECT_TRUE(hi - lo > 0.1f);

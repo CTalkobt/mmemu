@@ -44,9 +44,10 @@ public:
     std::vector<std::string> deviceAliases() const override { return {"POKEY", "ATARI_POKEY"}; }
 
     /**
-     * A second POKEY (stereo upgrade, atari800 STEREO_SOUND) clocked and
-     * mixed by this one: each at half level into this chip's samples. The
-     * second's own tick() then does nothing. Null takes it out.
+     * A second POKEY (stereo upgrade, atari800 STEREO_SOUND) clocked by
+     * this one: this chip on the left, the second on the right. The
+     * second's own tick() then does nothing. Null takes it out (both
+     * sides then carry this chip).
      */
     void setSecond(POKEY* second) {
         if (m_second) m_second->m_slave = false;
@@ -57,6 +58,8 @@ public:
 
     // IAudioOutput
     int nativeSampleRate() const override { return m_sampleRate; }
+    /** Always stereo frames, so a second POKEY fitted later needs no new stream. */
+    int channels() const override { return 2; }
     int pullSamples(float* buffer, int maxSamples) override;
 
     // -----------------------------------------------------------------------
@@ -161,10 +164,10 @@ private:
     uint32_t m_clockHz = 1789773;
     int      m_sampleRate = 44100;
     uint64_t m_sampleFrac = 0;
-    double   m_sampleSum = 0.0;
+    double   m_sampleSum = 0.0, m_sampleSumR = 0.0;
     uint32_t m_sampleCycles = 0;
-    float    m_dcBlock = 0.0f;   // removes POKEY's unipolar output's DC
+    float    m_dcBlock = 0.0f, m_dcBlockR = 0.0f;   // removes POKEY's unipolar output's DC
     static constexpr int AUDIO_BUF = 8192;
-    float    m_audioBuf[AUDIO_BUF] = {};
+    float    m_audioBuf[AUDIO_BUF * 2] = {};      // frames: L, R
     int      m_audioBufRead = 0, m_audioBufWrite = 0, m_audioBufCount = 0;
 };

@@ -552,8 +552,9 @@ are too).
   - **Voices:** BRR decoding with its filters, ADSR and the four GAIN
     modes, Gaussian interpolation, pitch modulation, and noise.
   - **Echo:** the echo buffer with its 8-tap FIR, plus KON/KOFF/ENDX timing.
-  - **Output:** mixed to mono and resampled to 44.1 kHz (a DSP sample
-    that makes two output samples gives the same value to both).
+  - **Output:** stereo, resampled to 44.1 kHz (a DSP sample that makes
+    two output samples gives the same value to both). The MSU-1 and the
+    Super Game Boy's sound are mixed into each side.
 
 ## Input
 

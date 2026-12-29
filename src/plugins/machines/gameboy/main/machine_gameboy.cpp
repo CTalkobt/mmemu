@@ -77,7 +77,7 @@ private:
     Gameboy* m_gb;
 };
 
-/** The sound: the APU's stereo samples mixed to mono, through a DC blocker, for the host. */
+/** The sound: the APU's stereo samples (NR50/NR51 panning), each side through a DC blocker, for the host. */
 class GbAudio : public IOHandler, public IAudioOutput {
 public:
     static constexpr int RATE = 44100;
@@ -91,7 +91,7 @@ public:
     void reset() override {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_count = m_read = m_write = 0;
-        m_dcIn = m_dcOut = 0;
+        m_dcIn[0] = m_dcIn[1] = m_dcOut[0] = m_dcOut[1] = 0;
     }
     void tick(uint64_t) override {}
 
@@ -101,15 +101,15 @@ public:
         auto& q = m_gb->apu().samples();
         std::lock_guard<std::mutex> lock(m_mutex);
         while (q.size() >= 2) {
-            const double l = q.front(); q.pop_front();
-            const double r = q.front(); q.pop_front();
-            const double in = (l + r) * 0.5;
-            const double out = in - m_dcIn + 0.999 * m_dcOut;
-            m_dcIn = in;
-            m_dcOut = out;
-            float f = (float)(out / 12000.0);
-            f = std::max(-1.0f, std::min(1.0f, f));
-            m_buf[m_write] = f;
+            for (int c = 0; c < 2; ++c) {
+                const double in = q.front();
+                q.pop_front();
+                const double out = in - m_dcIn[c] + 0.999 * m_dcOut[c];
+                m_dcIn[c] = in;
+                m_dcOut[c] = out;
+                const float f = (float)(out / 12000.0);
+                m_buf[m_write * 2 + c] = std::max(-1.0f, std::min(1.0f, f));
+            }
             m_write = (m_write + 1) % BUF;
             if (m_count < BUF) ++m_count;
             else m_read = (m_read + 1) % BUF;           // nobody taking them: the oldest go
@@ -117,11 +117,13 @@ public:
     }
 
     int nativeSampleRate() const override { return RATE; }
+    int channels() const override { return 2; }
     int pullSamples(float* buffer, int maxSamples) override {
         std::lock_guard<std::mutex> lock(m_mutex);
         int n = 0;
-        while (n < maxSamples && m_count > 0) {
-            buffer[n++] = m_buf[m_read];
+        while (n + 2 <= maxSamples && m_count > 0) {
+            buffer[n++] = m_buf[m_read * 2];
+            buffer[n++] = m_buf[m_read * 2 + 1];
             m_read = (m_read + 1) % BUF;
             --m_count;
         }
@@ -131,9 +133,9 @@ private:
     static constexpr int BUF = 16384;
     Gameboy* m_gb;
     std::mutex m_mutex;
-    float m_buf[BUF] = {};
+    float m_buf[BUF * 2] = {};                          // frames: L, R
     int m_read = 0, m_write = 0, m_count = 0;
-    double m_dcIn = 0, m_dcOut = 0;
+    double m_dcIn[2] = {}, m_dcOut[2] = {};
 };
 
 /** Everything the machine is: the Game Boy and what surrounds it. */

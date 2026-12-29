@@ -51,7 +51,7 @@ private:
 
 }  // namespace
 
-Apu::Apu() : m_cpu(new Spc700()), m_bus(new ApuBus(this)), m_dsp(m_ram), m_audioBuf(AUDIO_BUF, 0.0f) {
+Apu::Apu() : m_cpu(new Spc700()), m_bus(new ApuBus(this)), m_dsp(m_ram), m_audioBuf(AUDIO_BUF * 2, 0.0f) {
     m_cpu->setDataBus(m_bus);
     m_timers[2].rate = 16;
     reset();
@@ -82,9 +82,9 @@ void Apu::reset() {
     m_cycle = 0;
     m_cpu->reset();
     m_phase = 0;
-    m_acc = 0;
+    m_acc[0] = m_acc[1] = 0;
     m_accCount = 0;
-    m_lastOut = 0;
+    m_lastOut[0] = m_lastOut[1] = 0;
     m_audioRead = m_audioWrite = m_audioCount = 0;
 }
 
@@ -183,19 +183,22 @@ void Apu::drainDsp() {
             l = std::clamp(l, -32768, 32767);
             r = std::clamp(r, -32768, 32767);
         }
-        m_acc += (l + r) / 65536.0;
+        m_acc[0] += l / 32768.0;
+        m_acc[1] += r / 32768.0;
         ++m_accCount;
         m_phase += (uint64_t)m_sampleRate;
         while (m_phase >= DSP_HZ) {
             m_phase -= DSP_HZ;
             // Two outputs from one DSP sample (32 kHz up to 44.1 kHz): the second repeats it, not silence
-            const float v = m_accCount ? (float)(m_acc / m_accCount) : m_lastOut;
-            m_lastOut = v;
             if (m_audioCount == AUDIO_BUF) { m_audioRead = (m_audioRead + 1) % AUDIO_BUF; --m_audioCount; }
-            m_audioBuf[m_audioWrite] = std::max(-1.0f, std::min(1.0f, v));
+            for (int c = 0; c < 2; ++c) {
+                const float v = m_accCount ? (float)(m_acc[c] / m_accCount) : m_lastOut[c];
+                m_lastOut[c] = v;
+                m_audioBuf[(size_t)m_audioWrite * 2 + c] = std::max(-1.0f, std::min(1.0f, v));
+                m_acc[c] = 0;
+            }
             m_audioWrite = (m_audioWrite + 1) % AUDIO_BUF;
             ++m_audioCount;
-            m_acc = 0;
             m_accCount = 0;
         }
     }
@@ -203,13 +206,14 @@ void Apu::drainDsp() {
 }
 
 int Apu::pullSamples(float* buffer, int maxSamples) {
-    const int n = std::min(maxSamples, m_audioCount);
+    const int n = std::min(maxSamples / 2, m_audioCount);
     for (int i = 0; i < n; ++i) {
-        buffer[i] = m_audioBuf[m_audioRead];
+        buffer[i * 2] = m_audioBuf[(size_t)m_audioRead * 2];
+        buffer[i * 2 + 1] = m_audioBuf[(size_t)m_audioRead * 2 + 1];
         m_audioRead = (m_audioRead + 1) % AUDIO_BUF;
     }
     m_audioCount -= n;
-    return n;
+    return n * 2;
 }
 
 }  // namespace snes

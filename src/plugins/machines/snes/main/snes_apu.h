@@ -73,6 +73,8 @@ public:
     // IAudioOutput
     // ------------------------------------------------------------------
     int nativeSampleRate() const override { return m_sampleRate; }
+    /** The DSP's stereo frames (L, R). */
+    int channels() const override { return 2; }
     int pullSamples(float* buffer, int maxSamples) override;
     void setSampleRate(int hz) { m_sampleRate = hz > 0 ? hz : DEFAULT_SAMPLE_RATE; }
     /** Mixed into the DSP's output (the MSU-1); null for nothing. Not owned. */
@@ -143,9 +145,9 @@ private:
     // Output: the DSP's 32 kHz stereo, mixed to mono and resampled
     int m_sampleRate = DEFAULT_SAMPLE_RATE;
     uint64_t m_phase = 0;
-    double m_acc = 0;
+    double m_acc[2] = {};
     int m_accCount = 0;
-    float m_lastOut = 0;
+    float m_lastOut[2] = {};
     static constexpr int AUDIO_BUF = 16384;
     std::vector<float> m_audioBuf;
     int m_audioRead = 0, m_audioWrite = 0, m_audioCount = 0;

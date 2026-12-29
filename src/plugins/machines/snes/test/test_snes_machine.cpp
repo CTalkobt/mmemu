@@ -191,7 +191,7 @@ TEST_CASE(snes_dsp_voice) {
     for (int i = 1; i <= 4; ++i) ram[0x0400 + i] = 0x77;
     for (int i = 5; i <= 8; ++i) ram[0x0400 + i] = 0x99;
     auto& d = apu.dsp();
-    d.write(0x00, 0x7F); d.write(0x01, 0x7F);   // VOL
+    d.write(0x00, 0x7F); d.write(0x01, 0x00);   // VOL: left only
     d.write(0x02, 0x00); d.write(0x03, 0x10);   // PITCH $1000: 32 kHz
     d.write(0x04, 0x00);                        // SRCN
     d.write(0x05, 0x00); d.write(0x07, 0x7F);   // GAIN direct, full
@@ -201,11 +201,17 @@ TEST_CASE(snes_dsp_voice) {
     d.write(0x4C, 0x01);                        // KON voice 0
     apu.runTo(snes::Apu::CLOCK_HZ / 10);           // 100 ms
     std::vector<float> buf(8192);
-    const int n = apu.pullSamples(buf.data(), (int)buf.size());
+    EXPECT_EQ(apu.channels(), 2);
+    const int n = apu.pullSamples(buf.data(), (int)buf.size()) / 2;
     EXPECT_TRUE(n > 3000);
-    float lo = 1, hi = -1;
-    for (int i = n / 2; i < n; ++i) { lo = std::min(lo, buf[i]); hi = std::max(hi, buf[i]); }
+    float lo = 1, hi = -1, right = 0;
+    for (int i = n / 2; i < n; ++i) {
+        lo = std::min(lo, buf[(size_t)i * 2]);
+        hi = std::max(hi, buf[(size_t)i * 2]);
+        right = std::max(right, std::fabs(buf[(size_t)i * 2 + 1]));
+    }
     EXPECT_TRUE(hi - lo > 0.2f);
+    EXPECT_TRUE(right < 0.001f);                // stereo: VOL R = 0 is silent on the right
     EXPECT_TRUE(d.envelope(0) > 0);
 }
 

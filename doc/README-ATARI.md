@@ -71,7 +71,7 @@ expansion pokey2 remove
 
 - **Addresses:** it answers at `$D210-$D21F`. Without it, `$D210` mirrors `$D200`.
 - **Registers:** it takes AUDF1-4, AUDC1-4, AUDCTL, STIMER and SKCTL. Reads from it give 0, and it raises no interrupts.
-- **Sound:** its four voices are mixed with the first POKEY's into the machine's mono output, each chip at half level. True stereo isn't done.
+- **Sound:** stereo: the first POKEY plays on the left and the second on the right, the usual wiring of the upgrades (unchecked against atari800, whose sound source isn't in ../refs). Without a second POKEY both sides carry the first; the output is always two channels, so fitting one doesn't change the audio stream.
 - **Test:** `atari_second_pokey` plays a tone on the second chip alone and hears it.
 
 ## Timing and interrupts

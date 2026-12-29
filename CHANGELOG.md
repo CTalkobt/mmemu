@@ -7,6 +7,15 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### Stereo sound on the Game Boy, SNES, X16 and Atari (#425)
+
+- Game Boy: the APU's stereo output (NR50/NR51) goes to the host as stereo frames, each side through its own DC blocker, instead of being mixed to mono.
+- SNES: the S-DSP's stereo output, with the MSU-1 and the Super Game Boy mixed into each side.
+- X16: VERA's output (the PSG voices' left/right bits, stereo PCM and the YM2151's two outputs) as stereo; it was already mixed in stereo and averaged at the end.
+- Atari: with the `pokey2` slot's second POKEY, the first plays on the left and the second on the right (they were mixed to mono at half level). POKEY always gives stereo frames, so fitting the second chip doesn't change the audio stream.
+- A centred source keeps its old mono level on each side. The GUI plays these in stereo, and `recordaudio` and MCP write stereo WAVs.
+- Tests: panning checks in `gameboy_machine_screen_sound_joypad` (NR51), `snes_dsp_voice` (VOL R = 0), `vera_psg_voice_produces_sound` (left only) and the Atari second-POKEY test (right only).
+
 ### C64 Ultimate: the command interface's network target (#425)
 
 - Target 3 of the command interface is now the Ultimate's network target (`network_target.cc`), on the host's own sockets: identify, interface count, MAC and IP address, OPEN_TCP, OPEN_UDP, OPEN_UDP_LOCAL, CLOSE, READ, WRITE, SEND_TO, RECV_FROM and SET_PEER, with the firmware's replies, statuses and (newlib) error numbers.
