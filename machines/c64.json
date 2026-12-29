@@ -53,8 +53,8 @@
       ],
       "symbolFiles": [ "roms/c64/kernal.sym", "roms/c64/basic.sym" ],
       "signals": [
-        { "name": "irq", "type": "shared", "sources": ["VIC-II", "CIA1"], "lines": ["expansion_irq"] },
-        { "name": "nmi", "type": "sharedNmi", "sources": ["CIA2"], "lines": ["restore", "expansion_nmi"] }
+        { "name": "irq", "type": "shared", "sources": ["VIC-II", "CIA1"], "lines": ["expansion_irq", "cartridge_irq"] },
+        { "name": "nmi", "type": "sharedNmi", "sources": ["CIA2"], "lines": ["restore", "expansion_nmi", "cartridge_nmi"] }
       ],
       "plaWiring": {
         "device": "PLA",
@@ -181,8 +181,8 @@
       ],
       "symbolFiles": [ "roms/c64/kernal.sym", "roms/c64/basic.sym" ],
       "signals": [
-        { "name": "irq", "type": "shared", "sources": ["VIC-II", "CIA1", "UCI"], "lines": ["expansion_irq"] },
-        { "name": "nmi", "type": "sharedNmi", "sources": ["CIA2"], "lines": ["restore", "expansion_nmi"] }
+        { "name": "irq", "type": "shared", "sources": ["VIC-II", "CIA1", "UCI"], "lines": ["expansion_irq", "cartridge_irq"] },
+        { "name": "nmi", "type": "sharedNmi", "sources": ["CIA2"], "lines": ["restore", "expansion_nmi", "cartridge_nmi"] }
       ],
       "plaWiring": {
         "device": "PLA",

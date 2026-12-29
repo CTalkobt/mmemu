@@ -141,6 +141,11 @@ public:
     virtual void setIrqLine(bool asserted) { if (asserted) triggerIrq(); }
     virtual void setNmiLine(bool asserted) { if (asserted) triggerNmi(); }
     virtual void setHaltLine(bool asserted) { (void)asserted; }
+    /** Call `fn` when an interrupt sequence (BRK, IRQ, NMI) has pushed its
+     *  three bytes, before it reads the vector: the 65C02's VPB, and the
+     *  moment a C64 freezer cartridge switches itself in (#425). False if the
+     *  core has no such hook. One hook per core; an empty `fn` removes it. */
+    virtual bool setVectorPullHook(std::function<void()> fn) { (void)fn; return false; }
     /** The video chip's Phi1 bus value (IBaSource::phi1Value): a 6510 write
      *  to $00/$01 puts it in the RAM under the port. Other cores ignore it. */
     virtual void setPhi1Source(std::function<int()> src) { (void)src; }

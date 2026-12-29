@@ -21,6 +21,8 @@ public:
     bool attach(IBus* bus, MachineDescriptor* machine) override;
     void eject(IBus* bus) override;
     CartridgeMetadata metadata() const override;
+    /** The freeze button of a freezer (Action Replay, Final Cartridge III, ...). */
+    bool freeze() override;
     /** The file parsed as a C64 .crt ("C64 CARTRIDGE" header). */
     bool valid() const { return m_valid; }
     /** The plugged-in cartridge, or nullptr (not attached, or as overlays). */

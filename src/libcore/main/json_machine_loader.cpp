@@ -768,6 +768,9 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
         }
     }
 
+    // The named lines, for devices fitted at run time (cartridges)
+    for (const auto& [n, l] : signalMap) desc->signalLines[n] = l;
+
     // -----------------------------------------------------------------------
     // Phase 3 Step 15.5 — Device lines wiring (CA1/CB1/irqA/irqB)
     // -----------------------------------------------------------------------

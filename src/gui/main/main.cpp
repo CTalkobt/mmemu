@@ -141,6 +141,7 @@ private:
     void OnLoadImage(wxCommandEvent& event);
     void OnAttachCart(wxCommandEvent& event);
     void OnEjectCart(wxCommandEvent& event);
+    void OnFreezeCart(wxCommandEvent& event);
     void OnRomSockets(wxCommandEvent& event);
     void OnExpansions(wxCommandEvent& event);
     void OnKbdFocus(const wxCommandEvent& event);
@@ -684,6 +685,7 @@ MmemuFrame::MmemuFrame()
     menuControl->Append(ID_LOAD_IMAGE, "Load Image...\tCtrl-I");
     menuControl->Append(ID_ATTACH_CART, "Attach Cartridge...");
     menuControl->Append(ID_EJECT_CART, "Eject Cartridge");
+    menuControl->Append(ID_FREEZE_CART, "Freeze Cartridge", "Press a freezer cartridge's button (Action Replay, Final Cartridge III, ...)");
     menuControl->Append(ID_ROM_SOCKETS, "ROM Sockets...", "Fit or remove an optional ROM on the board (the C128's internal function ROM)");
     menuControl->Append(ID_EXPANSIONS, "Expansions...", "Fit or remove a device in an expansion slot (the IIe's RamWorks III)");
     menuControl->AppendSeparator();
@@ -944,6 +946,7 @@ MmemuFrame::MmemuFrame()
     Bind(wxEVT_MENU, &MmemuFrame::OnLoadImage, this, ID_LOAD_IMAGE);
     Bind(wxEVT_MENU, &MmemuFrame::OnAttachCart, this, ID_ATTACH_CART);
     Bind(wxEVT_MENU, &MmemuFrame::OnEjectCart, this, ID_EJECT_CART);
+    Bind(wxEVT_MENU, &MmemuFrame::OnFreezeCart, this, ID_FREEZE_CART);
     Bind(wxEVT_MENU, &MmemuFrame::OnRomSockets, this, ID_ROM_SOCKETS);
     Bind(wxEVT_MENU, &MmemuFrame::OnExpansions, this, ID_EXPANSIONS);
     Bind(wxEVT_MENU, &MmemuFrame::OnKbdFocus,   this, ID_KBD_FOCUS);
@@ -1448,6 +1451,7 @@ void MmemuFrame::loadMachineById(const std::string& id) {
         if (auto* mb = GetMenuBar()) {
             mb->Enable(ID_ATTACH_CART, carts);
             mb->Enable(ID_EJECT_CART, carts);
+            mb->Enable(ID_FREEZE_CART, carts);
             mb->Enable(ID_ROM_SOCKETS, !m_machine->romSockets.empty());
             mb->Enable(ID_EXPANSIONS, !m_machine->expansionSlots.empty());
         }
@@ -2265,6 +2269,14 @@ void MmemuFrame::OnEjectCart(wxCommandEvent&) {
         for (auto* p : m_memPanes) p->RefreshValues();
         SetStatusText("Cartridge ejected.");
     }
+}
+
+void MmemuFrame::OnFreezeCart(wxCommandEvent&) {
+    if (!m_bus) return;
+    auto* cart = ImageLoaderRegistry::instance().getActiveCartridge(m_bus);
+    if (!cart) SetStatusText("No cartridge attached.");
+    else if (cart->freeze()) SetStatusText("Freeze button pressed.");
+    else SetStatusText("This cartridge has no freeze button.");
 }
 
 void MmemuFrame::OnRomSockets(wxCommandEvent&) {

@@ -50,7 +50,9 @@ bool C64PLA::read(uint32_t addr, uint8_t* val, bool peek) {
     }
     if (addr < 0xA000) {
         if (in(ROML, c)) { *val = cartRoml(m_cart, addr, peek); return true; }
-        return ram();
+        const bool r = ram();
+        if (r && m_cart) m_cart->ramRead((uint16_t)addr, *val);
+        return r;
     }
     if (addr < 0xC000) {
         if (in(BASIC, c))  { *val = romByte(m_basicRom, m_basicSize, addr - 0xA000); return true; }
@@ -87,9 +89,10 @@ bool C64PLA::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
         return !(addr >= 0xD000 && addr < 0xE000);
     }
     // $8000-$BFFF: the cartridge sees the write whatever is mapped (it
-    // decodes the address itself), and the RAM takes it too
-    if (m_cart && addr >= 0x8000 && addr < 0xC000)
-        m_cart->romWrite((uint16_t)addr, val);
+    // decodes the address itself), and the RAM takes it too unless the
+    // cartridge goes Ultimax for the write
+    if (m_cart && addr >= 0x8000 && addr < 0xC000 && m_cart->romWrite((uint16_t)addr, val))
+        return true;
     if (addr >= 0xD000 && addr < 0xE000 && !in(IO, c) && m_ram) {
         m_ram[addr] = val;                                  // RAM under the character ROM
         return true;

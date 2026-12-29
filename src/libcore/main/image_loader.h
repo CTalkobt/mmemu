@@ -43,6 +43,12 @@ public:
      * Get metadata for display in the UI.
      */
     virtual CartridgeMetadata metadata() const = 0;
+
+    /**
+     * Press the cartridge's freeze button (Action Replay, Final Cartridge
+     * III, ...). False if it has none or can't interrupt this machine.
+     */
+    virtual bool freeze() { return false; }
 };
 
 /**
