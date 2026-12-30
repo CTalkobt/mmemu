@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### C64 Ultimate: HTTPS in the HTTP target (#425)
+
+- Built with OpenSSL (found with `pkg-config openssl`; optional), the HTTP target speaks TLS for `https://` URLs: TLS 1.2 or later, the server's certificate checked against the host's trusted ones and the URL's host name or address. A failed handshake or certificate answers `503 SERVICE UNAVAILABLE`. This goes beyond the firmware, which sends plain HTTP to port 443; without OpenSSL, mmsim does the same.
+- Test: `u64_cmdif_http_tls` (a TLS server on the loopback with a certificate made by the test).
+
 ### C64 Ultimate: the command interface's HTTP target (#425)
 
 - Command target 6 is the HTTP target (`http_target.cc`): 16 header and 16 body handles, headers from URLs, the JSON body builder (ints, booleans, strings, objects, arrays, encoded values, paths with `%n`/`[n]` indexes, query, move, remove), binary and URL encoded bodies, and object and raw exchanges, with the firmware's statuses.

@@ -125,6 +125,8 @@ public:
     /** The bus DMA goes through; without one, the bus the C64's own
      *  accesses come in on (the C64's address space, as the Ultimate's
      *  cartridge-port DMA sees it, and as the REU's slot gives it). */
+    /** Target 6, for tests (its certificate file). */
+    HttpTarget* httpTarget() const { return m_http; }
     void setDmaBus(IBus* b) override { m_host.dma = b; m_dmaGiven = b != nullptr; }
     bool setOption(const std::string& key, const std::string& value, std::string& err) override;
     bool deviceCommand(const std::string& verb, const std::vector<std::string>& args, std::string& out) override;
