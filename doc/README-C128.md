@@ -264,6 +264,13 @@ held through a reset stay down). As in VICE (`c128mem.c`, `c128mmu.c`):
 - Colour RAM is the first 1 KB for both CPU and VIC-II; the VIC-II sees the
   C64 character set at $1000 and $9000 (banks 0 and 2), as on the C64.
 
+### The light pen
+
+CIA1 PB4 driven low (control port 1's light pen line) reaches the VIC-IIe
+and the VDC. The VDC latches R16 (the character row the beam is on, from the
+first displayed row) and R17 ((x - left border) / character width + 22, as
+VICE's `vdc_lightpen_timing`), and sets status bit 6 until R16 or R17 is read.
+
 ### C64 cartridges
 
 A C64 `.crt` (`cart file.crt`, any type the C64 takes) plugs into the
@@ -351,7 +358,7 @@ An RS-232 cartridge (SwiftLink, Turbo232) fits the `rs232` slot, beside the RAM 
 ## Not yet emulated
 
 - VDC changes within a line (a raster line uses the registers as they are
-  when it is drawn), the light pen (#542)
+  when it is drawn, as in VICE) (#542)
 - The VIC-IIe's Ultimax fetches from a C64 cartridge's ROMH
 - Raw MFM images of other geometries (Osborne's 5 x 1024, 80 tracks): they
   need an ImageDisk file

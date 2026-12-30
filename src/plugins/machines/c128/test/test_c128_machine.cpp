@@ -816,3 +816,35 @@ TEST_CASE(c128_c64_mode_page_pointers) {
     EXPECT_EQ(bus->read8(0x0010), 0xCD);
     delete m;
 }
+
+// #542: the light pen. CIA1 PB4 driven low latches the VDC's R16/R17 (the
+// beam's character row and column) and sets status bit 6 until R16 or R17
+// is read; the VIC-IIe latches its own and flags the interrupt
+TEST_CASE(c128_light_pen_vdc_and_vic) {
+    std::string err;
+    MachineDescriptor* m = c128::create(false, &err);
+    if (!m) { printf("  (skipped: %s)\n", err.c_str()); return; }
+    IBus* bus = m->buses[0].bus;
+    m->onReset(*m);
+    for (uint64_t c = 0; c < 3000000;) c += (uint64_t)m->schedulerStep(*m);   // booted
+    EXPECT_EQ(bus->peek8(0xD600) & 0x40, 0);
+    bus->write8(0xDC03, 0x10);                                       // PB4 out
+    bus->write8(0xDC01, 0x00);                                       // low: the pen sees the beam
+    EXPECT_EQ(bus->peek8(0xD600) & 0x40, 0x40);
+    for (int i = 0; i < 100; ++i) m->schedulerStep(*m);              // the VIC-IIe latches on its cycle
+    ASSERT(bus->peek8(0xD019) & 0x08);                               // its light pen flag
+    bus->write8(0xD600, 4);
+    const int rows = bus->read8(0xD601) + 1;
+    bus->write8(0xD600, 16);
+    const int row = bus->read8(0xD601);
+    ASSERT(row >= 0 && row < rows);
+    EXPECT_EQ(bus->peek8(0xD600) & 0x40, 0);                         // read: cleared
+    bus->write8(0xD601, 0x99);                                       // read only
+    EXPECT_EQ(bus->read8(0xD601), row);
+    // Another fall latches again
+    bus->write8(0xDC01, 0x10);
+    for (int i = 0; i < 5000; ++i) m->schedulerStep(*m);
+    bus->write8(0xDC01, 0x00);
+    EXPECT_EQ(bus->peek8(0xD600) & 0x40, 0x40);
+    delete m;
+}

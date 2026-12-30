@@ -980,6 +980,13 @@ MachineDescriptor* create(bool ntsc, std::string* err) {
     // CIA1: keyboard and joysticks; CIA2: VIC bank, serial bus
     cia1->setPortADevice(kbd->portA());
     cia1->setPortBDevice(kbd->portB());
+    // CIA1 PB4 driven low: the light pen line, to the VIC-IIe and the VDC
+    // (control port 1's pin 6; VICE c128cia1.c / c128.c lightpen)
+    cia1->setPortBWriteCallback([vic, vdc](uint8_t prb, uint8_t ddrb) {
+        const bool low = (ddrb & 0x10) && !(prb & 0x10);
+        vic->setLightPen(low);
+        vdc->setLightPen(low);
+    });
     cia2->setPortAWriteCallback([vic](uint8_t pra, uint8_t ddra) {
         uint8_t eff = (pra & ddra) | (uint8_t)~ddra;
         vic->setBankBase((uint32_t)(~eff & 0x03) * 0x4000);

@@ -7,8 +7,9 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
-### C128: C64 cartridges in C64 mode, page pointers in C64 mode (#543)
+### C128: C64 cartridges, page pointers in C64 mode (#543), the light pen (#542)
 
+- The light pen (#542): CIA1 PB4 low latches the VDC's R16/R17 and sets its status bit 6 (cleared by reading R16/R17), and the VIC-IIe's light pen.
 - A C64 `.crt` plugs into the C128: EXROM/GAME show in MCR `$D505` (the KERNAL starts C64 mode at reset), C64 mode maps ROML/ROMH with the C64 PLA's 32 configurations, and I/O1/I/O2 reach the cartridge.
 - In C64 mode the MMU's P0/P1 still move pages 0 and 1 (VICE `c128_mem_mmu_wrap_read`/`_store`).
 
