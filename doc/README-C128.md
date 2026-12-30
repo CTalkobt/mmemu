@@ -126,7 +126,14 @@ machines, through the burst commands; the C128's CP/M recognises Epson
 QX10, IBM-8 SS/DS, KayPro II/IV, Osborne DD, Slicer and Epson Euro disks
 (its `MFM$table`). They come as **ImageDisk** files (`.imd`, Dave
 Dunfield's format: each track's cylinder, head, sector size, sector numbers
-and data), mounted like any disk image (`disk mount 8 disk.imd`):
+and data; a track whose size code is `$FF` gives each sector its own size),
+mounted like any disk image (`disk mount 8 disk.imd`), or as **raw sector
+images** (`.img`, `.dsk`: the sectors one after another, track by track and
+side by side), whose geometry comes from their size: 160 KB / 180 KB IBM
+(8 or 9 sectors numbered from 1, one side), 200 KB Kaypro II (10 sectors,
+0-9), 320 KB / 360 KB IBM double sided, 400 KB Kaypro 4 (side 1 numbered
+10-19); 40 cylinders of 512-byte sectors, interleave 1. A raw image is
+written back raw.
 
 - **inquire disk**: status `$80` + the sector size in bits 5-4 (`$A0` for
   512-byte sectors);
@@ -331,5 +338,5 @@ An RS-232 cartridge (SwiftLink, Turbo232) fits the `rs232` slot, beside the RAM 
   when it is drawn), the light pen (#542)
 - Cartridges in C64 mode (EXROM/GAME), the C64 mode page 0/1 relocation
   corner cases (#543)
-- MFM disks in other image formats (raw `.img`, `.dsk`); ImageDisk tracks
-  with mixed sector sizes (#544)
+- Raw MFM images of other geometries (Osborne's 5 x 1024, 80 tracks): they
+  need an ImageDisk file

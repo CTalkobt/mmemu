@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### C128/1571: raw MFM images and variable sector sizes (#544)
+
+- Raw `.img`/`.dsk` sector images of MFM disks, their geometry from their size (IBM 160/180/320/360 KB, Kaypro II/4), read and written back raw.
+- ImageDisk tracks with variable sector sizes (size code `$FF` and its table).
+
 ### C64 and VIC-20: paddles (#553)
 
 - A `paddles` device (the host mouse turns them) in the C64's `control1` and new `control2` slots and the VIC-20's new `control` slot; fire buttons on the joystick's left and right lines.
