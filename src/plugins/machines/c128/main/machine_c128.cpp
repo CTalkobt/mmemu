@@ -747,6 +747,11 @@ std::string cartridgeInfo(MachineDescriptor* m) {
     return bus ? bus->cartridgeLabel() : "";
 }
 
+C128Cart* cartridge(MachineDescriptor* m) {
+    auto* bus = c128Bus(m);
+    return bus ? bus->cartridge() : nullptr;
+}
+
 bool setInternalFunctionRom(MachineDescriptor* m, const std::vector<uint8_t>& image, std::string& err,
                             const std::string& label) {
     auto* bus = c128Bus(m);

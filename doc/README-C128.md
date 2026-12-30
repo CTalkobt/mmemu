@@ -173,7 +173,7 @@ skipped) is taken by its size:
 | Partner 128 (2) | `.crt`, one 16 KB CHIP at `$8000` | mirrored; 8 KB RAM as 64 banks of 128 bytes at `$DE00-$DE7F`, `$DE80-$DEFF` the ROM's `$9E80-$9EFF` and the bank register (bit 6 ends a freeze); writes to `$D600-$D60F` also go to the RAM. The **FREEZE** screen button (`key freeze`) raises NMI with the KERNAL's NMI vector forced to `$DEDE` |
 | Comal 80 (3) | raw 96 KB, or six 16 KB CHIPs at `$C000` | 16 KB at `$C000`; `$DE00` bits 6-5 pick the chip, bit 4 its half; `$DF00` reads the ROM |
 | Magic Desk 128 (4) | raw 64 KB-1 MB (a power of two), or up to 64 16 KB CHIPs at `$8000` | 16 KB at `$8000`; `$DE00` bits 0-5 pick the bank |
-| GMod2-C128 (5) | `.crt`, 16 KB CHIPs by bank (0-31) | 512 KB of AM29F040 flash, the bank at `$8000` and `$C000`; `$DE00` bits 0-4 the bank, bits 4-6 the M93C86 EEPROM's data in, clock and select, bit 7 (read) its data out. Flash programming and erase work (the image file is not written back); the EEPROM starts blank |
+| GMod2-C128 (5) | `.crt`, 16 KB CHIPs by bank (0-31) | 512 KB of AM29F040 flash, the bank at `$8000` and `$C000`; `$DE00` bits 0-4 the bank, bits 4-6 the M93C86 EEPROM's data in, clock and select, bit 7 (read) its data out. Flash programming and erase work. `cartsave [file]` (CLI), Control > Save Cartridge... (GUI) or MCP `save_cartridge` writes the flash back as a type 5 `.crt` (erased banks left out) and the EEPROM beside it as `NAME.eeprom`, which is read back when the cartridge is plugged in (blank without it) |
 
 VICE takes a raw image's type from its command line; here 96 KB means
 Comal 80 and 64 KB or more Magic Desk 128 (GMod2 needs its `.crt`).
@@ -333,4 +333,3 @@ An RS-232 cartridge (SwiftLink, Turbo232) fits the `rs232` slot, beside the RAM 
   corner cases (#543)
 - MFM disks in other image formats (raw `.img`, `.dsk`); ImageDisk tracks
   with mixed sector sizes (#544)
-- Saving a GMod2's flash and EEPROM (#545)

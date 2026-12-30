@@ -1,5 +1,6 @@
 #include "test_harness.h"
 #include "plugins/machines/c128/main/machine_c128.h"
+#include "plugins/machines/c128/main/c128_carts.h"
 #include "plugins/devices/vdc8563/main/vdc8563.h"
 #include "plugins/devices/reu/main/reu.h"
 #include "plugins/devices/georam/main/georam.h"
@@ -526,6 +527,35 @@ TEST_CASE(c128_gmod2) {
     }
     deselect();
     EXPECT_EQ(word, 0x1234u);
+    // Saving (#545): the flash as a type 5 .crt, the EEPROM beside it;
+    // plugged in again they hold what the program wrote
+    auto* cart = c128::cartridge(m);
+    ASSERT(cart != nullptr);
+    EXPECT_TRUE(cart->unsaved());
+    std::vector<uint8_t> crt, eeprom;
+    ASSERT(cart->saveImage(crt, eeprom));
+    cart->markSaved();
+    EXPECT_TRUE(!cart->unsaved());
+    EXPECT_EQ((int)crt[0x17], 5);
+    EXPECT_EQ((int)crt.size(), 0x40 + 2 * (16 + 0x4000));   // banks 0 and 3; the erased ones left out
+    EXPECT_EQ((int)eeprom.size(), 2048);
+    EXPECT_EQ((int)eeprom[10], 0x12);                       // word 5, high byte first
+    EXPECT_EQ((int)eeprom[11], 0x34);
+    ASSERT(c128::insertCartridge(m, crt, "g.crt", err));
+    c128::cartridge(m)->loadEeprom(eeprom);
+    bus->write8(0xFF00, 0x28);
+    bus->write8(0xDE00, 3);
+    EXPECT_EQ(bus->read8(0x8010), 0x12);
+    EXPECT_EQ(bus->read8(0x8000), 0x33);
+    deselect(); send((0x6u << 10) | 5u, 13);
+    word = 0;
+    for (int i = 0; i < 16; ++i) {
+        clockBit(0);
+        word = (word << 1) | ((bus->read8(0xDE00) >> 7) & 1);
+    }
+    deselect();
+    EXPECT_EQ(word, 0x1234u);
+    EXPECT_TRUE(!c128::cartridge(m)->unsaved());
     delete m;
 }
 

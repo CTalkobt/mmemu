@@ -190,6 +190,7 @@ private:
 class Flash040 {
 public:
     std::vector<uint8_t> data = std::vector<uint8_t>(0x80000, 0xFF);
+    bool dirty = false;                                     // programmed or erased since saved
     void reset() { m_state = m_base = READ; m_program = 0; }
     uint8_t read(uint32_t a) {
         uint8_t v;
@@ -225,14 +226,15 @@ public:
             case PROGRAM: {
                 m_program = b;
                 data[a] &= b;
+                dirty = true;
                 m_state = data[a] == b ? m_base : PROGRAM_ERROR;
                 break;
             }
             case ERASE1: m_state = (m1 && b == 0xAA) ? ERASE2 : m_base; break;
             case ERASE2: m_state = (m2 && b == 0x55) ? ERASE_SELECT : m_base; break;
             case ERASE_SELECT:
-                if (m1 && b == 0x10) std::fill(data.begin(), data.end(), 0xFF);
-                else if (b == 0x30) std::fill(data.begin() + (a & 0x70000), data.begin() + (a & 0x70000) + 0x10000, 0xFF);
+                if (m1 && b == 0x10) { std::fill(data.begin(), data.end(), 0xFF); dirty = true; }
+                else if (b == 0x30) { std::fill(data.begin() + (a & 0x70000), data.begin() + (a & 0x70000) + 0x10000, 0xFF); dirty = true; }
                 m_state = m_base;
                 break;
             case PROGRAM_ERROR:
@@ -252,6 +254,7 @@ private:
 class M93C86 {
 public:
     std::vector<uint8_t> data = std::vector<uint8_t>(2048, 0xFF);
+    bool dirty = false;                                     // written since saved
     uint8_t readData() {
         if (!m_cs) return 0;
         if (m_cmd == ISBUSY) { m_cmd = ISREADY; return 0; }
@@ -321,12 +324,12 @@ private:
                     case WDS: m_wen = false; resetInput(); m_cmd = 0; break;
                     case WEN: m_wen = true; resetInput(); m_cmd = 0; break;
                     case ERASE:
-                        if (m_wen) { m_addr = m_inReg & 0x3FF; data[m_addr << 1] = 0xFF; data[(m_addr << 1) + 1] = 0xFF; }
+                        if (m_wen) { m_addr = m_inReg & 0x3FF; data[m_addr << 1] = 0xFF; data[(m_addr << 1) + 1] = 0xFF; dirty = true; }
                         else m_cmd = 0;
                         resetInput();
                         break;
                     case ERAL:
-                        if (m_wen) std::fill(data.begin(), data.end(), 0xFF);
+                        if (m_wen) { std::fill(data.begin(), data.end(), 0xFF); dirty = true; }
                         else m_cmd = 0;
                         resetInput();
                         break;
@@ -341,8 +344,10 @@ private:
                             m_addr = (m_inReg >> 16) & 0x3FF;
                             data[m_addr << 1] = d0;
                             data[(m_addr << 1) + 1] = d1;
+                            dirty = true;
                         } else {
                             for (size_t i = 0; i < data.size(); i += 2) { data[i] = d0; data[i + 1] = d1; }
+                            dirty = true;
                         }
                     } else {
                         m_cmd = 0;
@@ -364,7 +369,34 @@ private:
 // selected
 class GMod2C128Cart : public C128Cart {
 public:
-    explicit GMod2C128Cart(const std::vector<uint8_t>& flash) { std::copy(flash.begin(), flash.end(), m_flash.data.begin()); }
+    GMod2C128Cart(const std::vector<uint8_t>& flash, std::string name) : m_name(std::move(name)) {
+        std::copy(flash.begin(), flash.end(), m_flash.data.begin());
+    }
+    bool unsaved() const override { return m_flash.dirty || m_eeprom.dirty; }
+    void markSaved() override { m_flash.dirty = m_eeprom.dirty = false; }
+    bool hasEeprom() const override { return true; }
+    void loadEeprom(const std::vector<uint8_t>& d) override {
+        if (d.size() == m_eeprom.data.size()) m_eeprom.data = d;
+    }
+    // The flash as a type 5 .crt: a 16 KB flash CHIP for each bank that
+    // isn't erased (bank 0 always), and the EEPROM beside it
+    bool saveImage(std::vector<uint8_t>& crt, std::vector<uint8_t>& eeprom) const override {
+        crt.assign(0x40, 0);
+        std::memcpy(crt.data(), "C128 CARTRIDGE  ", 16);
+        crt[0x13] = 0x40;                                   // header length
+        crt[0x14] = 1;                                      // version 1.0
+        crt[0x17] = 5;                                      // GMod2-C128
+        for (size_t i = 0; i < m_name.size() && i < 32; ++i) crt[0x20 + i] = (uint8_t)m_name[i];
+        for (int bank = 0; bank < 32; ++bank) {
+            const auto first = m_flash.data.begin() + bank * 0x4000;
+            if (bank && std::all_of(first, first + 0x4000, [](uint8_t b) { return b == 0xFF; })) continue;
+            const uint8_t chip[16] = {'C', 'H', 'I', 'P', 0, 0, 0x40, 0x10, 0, 2, 0, (uint8_t)bank, 0x80, 0, 0x40, 0};
+            crt.insert(crt.end(), chip, chip + 16);
+            crt.insert(crt.end(), first, first + 0x4000);
+        }
+        eeprom = m_eeprom.data;
+        return true;
+    }
     std::string type() const override { return "Gmod2-C128"; }
     uint8_t romRead(uint16_t a, bool peek) override {
         const uint32_t at = (a & 0x3FFFu) + ((uint32_t)m_bank << 14);
@@ -395,6 +427,7 @@ public:
     // for tests
     M93C86& eeprom() { return m_eeprom; }
 private:
+    std::string m_name;
     Flash040 m_flash;
     M93C86 m_eeprom;
     int m_bank = 0;
@@ -502,7 +535,7 @@ std::unique_ptr<C128Cart> makeCart(const std::vector<uint8_t>& img, std::string&
                 if (c.bank > 31 || c.size != 0x4000) { err = "expected 16 KB CHIPs, banks 0-31"; return nullptr; }
                 std::copy(img.begin() + (long)c.data, img.begin() + (long)c.data + 0x4000, raw.begin() + (long)c.bank * 0x4000);
             }
-            return std::make_unique<GMod2C128Cart>(raw);
+            return std::make_unique<GMod2C128Cart>(raw, name);
         }
         default:
             err = "unsupported C128 .crt hardware type " + std::to_string(hw);

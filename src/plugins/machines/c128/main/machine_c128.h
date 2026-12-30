@@ -52,6 +52,8 @@ bool insertCartridge(MachineDescriptor* m, const std::vector<uint8_t>& image,
 void removeCartridge(MachineDescriptor* m);
 /** "<label> (<type>)", or "" with no cartridge. */
 std::string cartridgeInfo(MachineDescriptor* m);
+/** The plugged-in cartridge, or nullptr (to save a GMod2-C128's flash and EEPROM). */
+class C128Cart* cartridge(MachineDescriptor* m);
 /** Fit (or with an empty image, remove) the internal function ROM, the
  *  socket on the board (same formats as a cartridge); the machine's
  *  "function" ROM socket. */
