@@ -8,6 +8,7 @@
 #include "libcore/main/machine_desc.h"
 #include "libdevices/main/io_registry.h"
 #include "libdevices/main/io_handler.h"
+#include "libdevices/main/c64_cartridge.h"
 #include "libdevices/main/ikeyboard_matrix.h"
 #include "libdevices/main/iport_device.h"
 #include "libdevices/main/isignal_line.h"
@@ -63,6 +64,20 @@ private:
 // The bus: MMU and memory map (c128mem.c, c128meminit.c, c128mmu.c)
 // ---------------------------------------------------------------------------
 
+// C64 mode's map: each of the C64 PLA's 32 configurations (LORAM | HIRAM << 1
+// | CHAREN << 2 | EXROM << 3 | GAME << 4, a line pulled low counting 1), one
+// bit per configuration (VICE c64meminit.c, as the c64_pla device has them)
+namespace pla64 {
+constexpr uint32_t KERNAL  = 0xCC00CCCC;
+constexpr uint32_t BASIC   = 0x00008888;
+constexpr uint32_t CHARROM = 0x0C000E0E;
+constexpr uint32_t IO      = 0xE0FFE0E0;
+constexpr uint32_t ROML    = 0x88FF8800;
+constexpr uint32_t ROMH_A  = 0xCC000000;
+constexpr uint32_t ULTIMAX = 0x00FF0000;
+inline bool in(uint32_t set, int config) { return (set >> config) & 1; }
+}  // namespace pla64
+
 class C128Bus : public IBus {
 public:
     C128Bus(Rom basic, Rom kernal, Rom chargen, Rom c64)
@@ -107,6 +122,20 @@ public:
         m_cartLabel = m_cart ? std::move(label) : "";
     }
     c128::C128Cart* cartridge() const { return m_cart.get(); }
+    /**
+     * A C64 cartridge at the expansion port (cbm-loader's c64cart, plugged
+     * through the C64Port device): its EXROM/GAME lines go to the MMU
+     * ($D505 bits 5/4, which the KERNAL reads at reset to start C64 mode)
+     * and the C64 mode map; its I/O1/I/O2 answer at $DE00/$DF00. Called
+     * again when its lines change.
+     */
+    void setC64Cartridge(IC64Cartridge* cart) {
+        m_c64cart = cart;
+        m_c64cartIo = dynamic_cast<IOHandler*>(cart);
+        m_exrom = cart && cart->exrom();
+        m_game = cart && cart->game();
+        m_dynUltimax = cart && cart->dynamicUltimax();
+    }
     /** Devices on the expansion port beside the cartridge (through an
      *  expander): 0 a RAM expansion (an REU, a GeoRAM), 1 an RS-232
      *  cartridge (a SwiftLink). They see I/O1, I/O2, $D700 and writes to
@@ -279,24 +308,85 @@ private:
     // the C64 character set; RAM is the bank CR had, shared areas from bank
     // 0 (mem_initialize_go64_memory_bank); no MMU, the VDC stays at $D600.
     bool c64Mode() const { return m_mmu[5] & 0x40; }
-    uint32_t c64RamAddr(uint16_t a) const {
-        if (bank() && (bottomShared(a) || topShared(a))) return a;
-        return (uint32_t)(bank() << 16) + a;
-    }
-    bool c64Io() const { return portBit(2) && (portBit(0) || portBit(1)); }
-    uint8_t readC64(uint16_t addr, bool peek) {
-        const bool lo = portBit(0), hi = portBit(1);
-        if (addr >= 0xA000 && addr < 0xC000 && lo && hi) return m_c64[addr - 0xA000];
-        if (addr >= 0xD000 && addr < 0xE000 && (lo || hi)) {
-            if (portBit(2)) return io(addr, nullptr, peek);
-            return m_chargen[addr & 0x0FFF];
+    /** The RAM a C64-mode access reaches: the bank CR had, shared areas
+     *  from bank 0, and pages 0/1 as the MMU's P0/P1 still move them
+     *  (c128_mem_mmu_wrap_read/_store with in_c64_mode): in bank 0 when
+     *  the bottom is shared, else the C64's bank, swapped when P1 points
+     *  at page 0; the pages P0/P1 point at show pages 0/1 of their banks
+     *  (reads only when that is the C64's bank). */
+    uint32_t c64RamAddr(uint16_t a, bool write = false) const {
+        const uint8_t page = a >> 8, pos = a & 0xFF;
+        const uint8_t p0 = m_mmu[7], p1 = m_mmu[9];
+        const int p0b = m_mmu[8] & 1, p1b = m_mmu[10] & 1, b = bank();
+        if (page < 2) {
+            if (m_mmu[6] & 4) return a;                     // shared: bank 0
+            if (page == 0 && p1 == 0) return (uint32_t)(b << 16 | 0x100 | pos);
+            if (page == 1 && p1 == 0 && p0 == 1) return (uint32_t)(b << 16 | pos);
+            return (uint32_t)(b << 16) + a;
         }
-        if (addr >= 0xE000 && hi) return m_c64[0x2000 + (addr - 0xE000)];
+        if (!(p0 == 0 && p1 == 1 && p0b == 0 && p1b == 0)) {
+            if (page == p1 && (write || p1b == b)) return (uint32_t)(p1b << 16 | 0x100 | pos);
+            if (page == p0 && (write || p0b == b)) return (uint32_t)(p0b << 16 | pos);
+        }
+        if (b && (bottomShared(a) || topShared(a))) return a;
+        return (uint32_t)(b << 16) + a;
+    }
+    /** The C64 PLA's configuration for a CPU access at `addr`. */
+    int c64Config(uint16_t addr) const {
+        const int port = (portBit(0) ? 1 : 0) | (portBit(1) ? 2 : 0) | (portBit(2) ? 4 : 0);
+        if (m_dynUltimax && m_c64cart->ultimaxAt(addr)) return 16 | port;
+        return port | (m_exrom ? 8 : 0) | (m_game ? 16 : 0);
+    }
+    uint8_t readC64(uint16_t addr, bool peek) {
+        using namespace pla64;
+        const int c = c64Config(addr);
+        const bool ultimax = in(ULTIMAX, c);
+        auto open = [&]() {                                 // Ultimax: open, unless the cartridge drives it
+            uint8_t v = 0xFF;
+            if (m_c64cart) m_c64cart->ultimaxRead(addr, v);
+            return v;
+        };
+        if (addr < 0x1000) return m_ram[c64RamAddr(addr)];
+        if (addr < 0x8000) return ultimax ? open() : m_ram[c64RamAddr(addr)];
+        if (addr < 0xA000) {
+            if (in(ROML, c)) return m_c64cart ? m_c64cart->romlRead(addr, peek) : 0xFF;
+            uint8_t v = m_ram[c64RamAddr(addr)];
+            if (m_c64cart) m_c64cart->ramRead(addr, v);
+            return v;
+        }
+        if (addr < 0xC000) {
+            if (in(BASIC, c)) return m_c64[addr - 0xA000];
+            if (in(ROMH_A, c)) return m_c64cart ? m_c64cart->romhRead(addr, peek) : 0xFF;
+            return ultimax ? open() : m_ram[c64RamAddr(addr)];
+        }
+        if (addr < 0xD000) return ultimax ? open() : m_ram[c64RamAddr(addr)];
+        if (addr < 0xE000) {
+            if (in(IO, c)) return io(addr, nullptr, peek);
+            if (in(CHARROM, c)) return m_chargen[addr & 0x0FFF];
+            return m_ram[c64RamAddr(addr)];
+        }
+        if (in(KERNAL, c)) {
+            uint8_t v;
+            if (m_c64cart && m_c64cart->kernalRead(addr, v)) return v;
+            return m_c64[0x2000 + (addr - 0xE000)];
+        }
+        if (ultimax) return m_c64cart ? m_c64cart->romhRead(addr, peek) : 0xFF;
         return m_ram[c64RamAddr(addr)];
     }
     void writeC64(uint16_t addr, uint8_t val) {
-        if (addr >= 0xD000 && addr < 0xE000 && c64Io()) { io(addr, &val, false); return; }
-        m_ram[c64RamAddr(addr)] = val;
+        using namespace pla64;
+        const int c = c64Config(addr);
+        if (addr >= 0xD000 && addr < 0xE000 && in(IO, c)) { io(addr, &val, false); return; }
+        if (in(ULTIMAX, c)) {
+            // Only $0000-$0FFF and the I/O are there; ROML/ROMH writes go to the cartridge
+            if (m_c64cart && ((addr >= 0x8000 && addr < 0xA000) || addr >= 0xE000)) m_c64cart->romWrite(addr, val);
+            if (addr < 0x1000) m_ram[c64RamAddr(addr, true)] = val;
+            return;
+        }
+        // $8000-$BFFF: the cartridge sees it whatever is mapped, and the RAM
+        // takes it unless the cartridge goes Ultimax for the write
+        if (m_c64cart && addr >= 0x8000 && addr < 0xC000 && m_c64cart->romWrite(addr, val)) return;
+        m_ram[c64RamAddr(addr, true)] = val;
     }
 
     uint8_t read(uint16_t addr, bool peek) {
@@ -382,6 +472,14 @@ private:
                     uint8_t dv = 0xFF;
                     if (peek ? d->ioPeek(this, addr, &dv) : d->ioRead(this, addr, &dv)) { bus &= dv; driven = true; }
                 }
+                if (m_c64cartIo) {                          // a C64 cartridge's I/O1/I/O2
+                    uint8_t cv = 0xFF;
+                    if (wr) m_c64cartIo->ioWrite(this, addr, *wr);
+                    else if (peek ? m_c64cartIo->ioPeek(this, addr, &cv) : m_c64cartIo->ioRead(this, addr, &cv)) {
+                        bus &= cv;
+                        driven = true;
+                    }
+                }
                 if (m_cart && !c64Mode()) {
                     uint8_t cv = 0xFF;
                     const bool drives = (addr & 0xFF00) == 0xDE00 ? m_cart->io1(addr, wr, peek, cv)
@@ -401,8 +499,9 @@ private:
     uint8_t mmuPeek(uint8_t r) const {
         if (r >= 0x0C) return 0xFF;
         switch (r) {
-            case 5:                                         // 40/80 up, no GAME/EXROM
-                return (uint8_t)((m_mmu[5] & 0x0F) | (m_key4080Down ? 0 : 0x80) | 0x30);
+            case 5:                                         // 40/80 up; GAME bit 4, EXROM bit 5 (low = pulled)
+                return (uint8_t)((m_mmu[5] & 0x0F) | (m_key4080Down ? 0 : 0x80) |
+                                 (m_game ? 0 : 0x10) | (m_exrom ? 0 : 0x20));
             case 8: case 10: return m_mmu[r] | 0xF0;
             case 11: return 0x20;                           // version / 128 KB
             default: return m_mmu[r];
@@ -428,6 +527,9 @@ private:
     Rom m_intFunc;
     std::unique_ptr<c128::C128Cart> m_cart;
     IOHandler* m_port[2] = {nullptr, nullptr};
+    IC64Cartridge* m_c64cart = nullptr;
+    IOHandler* m_c64cartIo = nullptr;
+    bool m_exrom = false, m_game = false, m_dynUltimax = false;
     /** The port devices' turn at an I/O access: true if one answered. */
     bool portIo(uint16_t addr, const uint8_t* wr, bool peek, uint8_t& v) {
         for (IOHandler* d : m_port) {
@@ -448,6 +550,25 @@ private:
     IOHandler* m_cia1 = nullptr;
     IOHandler* m_cia2 = nullptr;
     Vdc8563* m_vdc = nullptr;
+};
+
+/** The expansion port for C64 cartridges: cbm-loader's c64cart plugs into
+ *  whatever IOHandler takes setCartridge (the C64's PLA); here it hands
+ *  the cartridge to the bus. */
+class C64Port : public IOHandler {
+public:
+    explicit C64Port(C128Bus* bus) : m_bus(bus) {}
+    const char* name() const override { return "C64Port"; }
+    void setName(const std::string&) override {}
+    uint32_t baseAddr() const override { return 0; }
+    uint32_t addrMask() const override { return 0; }
+    bool ioRead(IBus*, uint32_t, uint8_t*) override { return false; }
+    bool ioWrite(IBus*, uint32_t, uint8_t) override { return false; }
+    void reset() override {}
+    void tick(uint64_t) override {}
+    bool setCartridge(IC64Cartridge* cart) override { m_bus->setC64Cartridge(cart); return true; }
+private:
+    C128Bus* m_bus;
 };
 
 /** The VIC-II's view of memory (its DMA bus). */
@@ -859,6 +980,13 @@ MachineDescriptor* create(bool ntsc, std::string* err) {
     // CIA1: keyboard and joysticks; CIA2: VIC bank, serial bus
     cia1->setPortADevice(kbd->portA());
     cia1->setPortBDevice(kbd->portB());
+    // CIA1 PB4 driven low: the light pen line, to the VIC-IIe and the VDC
+    // (control port 1's pin 6; VICE c128cia1.c / c128.c lightpen)
+    cia1->setPortBWriteCallback([vic, vdc](uint8_t prb, uint8_t ddrb) {
+        const bool low = (ddrb & 0x10) && !(prb & 0x10);
+        vic->setLightPen(low);
+        vdc->setLightPen(low);
+    });
     cia2->setPortAWriteCallback([vic](uint8_t pra, uint8_t ddra) {
         uint8_t eff = (pra & ddra) | (uint8_t)~ddra;
         vic->setBankBase((uint32_t)(~eff & 0x03) * 0x4000);
@@ -881,7 +1009,8 @@ MachineDescriptor* create(bool ntsc, std::string* err) {
 
     // The display first: the frontends show the first video output
     auto* display = new C128Display(vic, vdc, bus);
-    for (IOHandler* h : std::initializer_list<IOHandler*>{display, vic, sid, cia1, cia2, vdc, kbd, drive, tape})
+    auto* c64Port = new C64Port(bus);
+    for (IOHandler* h : std::initializer_list<IOHandler*>{display, vic, sid, cia1, cia2, vdc, kbd, drive, tape, c64Port})
         io->registerHandler(h);
 
     // /IRQ goes to both CPUs

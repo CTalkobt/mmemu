@@ -42,6 +42,7 @@ void Vdc8563::reset() {
     m_charwidth = 8;
     m_attributeOffset = 0;
     m_rowCounter = m_rowCounterY = 0;
+    m_lpTriggered = false;
     m_rowCounterLatch = m_vertFineAdj = m_displayEnable = m_vsync = false;
     m_vsyncCounter = 0;
     m_primeDraw = m_drawActive = m_drawFinished = m_drawCounterLatch = false;
@@ -99,7 +100,22 @@ void Vdc8563::fillCopy() {
 
 // Vertical blank (VICE: !display_enable)
 uint8_t Vdc8563::status() const {
-    return 0x80 | (m_displayEnable ? 0 : 0x20) | REVISION;
+    return 0x80 | (m_lpTriggered ? 0x40 : 0) | (m_displayEnable ? 0 : 0x20) | REVISION;
+}
+
+void Vdc8563::setLightPen(bool low) {
+    if (low && !m_lpLow) {
+        const int rows = m_regs[4] + 1;
+        int y = (int)m_rowCounter - 1;                      // display rows start at row counter 1
+        if (y < 0) y += rows;
+        const uint64_t inc = (uint64_t)m_xcharsTotal * 8 * 65536 * m_clockHz / 16000000;
+        const int x = inc ? (int)(m_acc * CANVAS_W / inc) : 0;
+        const int col = (x - m_borderWidth) / std::max(1, (m_regs[22] >> 4) + 1) + 22;
+        m_regs[16] = (uint8_t)y;
+        m_regs[17] = (uint8_t)std::clamp(col, 0, 255);
+        m_lpTriggered = true;
+    }
+    m_lpLow = low;
 }
 
 // vdc_calculate_xsync: a line is xchars_total * 8 dots at 16 MHz, counted
@@ -495,6 +511,7 @@ bool Vdc8563::ioPeek(IBus*, uint32_t addr, uint8_t* val) {
 }
 
 bool Vdc8563::ioRead(IBus* bus, uint32_t addr, uint8_t* val) {
+    if ((addr & 1) && (m_index == 16 || m_index == 17)) m_lpTriggered = false;   // read: the flag clears
     if ((addr & 1) && m_index == 31) {                     // RAM, then advance
         uint16_t ptr = (uint16_t)(m_regs[18] << 8 | m_regs[19]);
         *val = m_ram[map(ptr)];

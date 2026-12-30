@@ -40,6 +40,13 @@
  * position (R2). VICE's 856 x 288 (PAL; NTSC 240) picture is shown as
  * 768 x 272 lines, each drawn twice (or the two interlace fields).
  * A line lasts (R0 + 1) * 8 dots at 16 MHz.
+ *
+ * The light pen (VICE vdc.c vdc_lightpen_timing / vdc_trigger_light_pen):
+ * when the input goes low, R16 latches the character row the beam is on
+ * (counted from the first displayed row, the rows above it wrapping to the
+ * end) and R17 the column ((x - left border) / character width + 22, the
+ * beam's x from how far through the line it is); status bit 6 sets until
+ * R16 or R17 is read.
  */
 class Vdc8563 : public IOHandler, public IVideoOutput {
 public:
@@ -56,6 +63,9 @@ public:
     bool ioWrite(IBus* bus, uint32_t addr, uint8_t val) override;
     void reset() override;
     void tick(uint64_t cycles) override;
+    /** The light pen input: true while it is low (latches on the fall). */
+    void setLightPen(bool low) override;
+    bool lightPenTriggered() const { return m_lpTriggered; }
 
     /** A VDC register (0-37) as stored. */
     uint8_t reg(int r) const { return r >= 0 && r < 38 ? m_regs[r] : 0xFF; }
@@ -117,6 +127,7 @@ private:
     uint8_t m_scrnbuf[0x200] = {}, m_attrbuf[0x200] = {};
     unsigned m_bufDraw = 0;                                 // 0 or 0x100: the half being drawn
     bool m_attributeBlink = false;
+    bool m_lpLow = false, m_lpTriggered = false;
     // Geometry (vdc_update_geometry) and the horizontal layout
     bool m_updateGeometry = true;
     int m_screenTextCols = 80, m_borderWidth = 112, m_charwidth = 8, m_xsmooth = 7;
