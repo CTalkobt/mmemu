@@ -285,3 +285,80 @@ TEST_CASE(image_dos_mfm_imd) {
     EXPECT_EQ(q[1], 0xE5);
     std::remove(path.c_str());
 }
+
+// Raw MFM sector images (#544): a 400 KB .img is a Kaypro 4 (40 cylinders,
+// 2 sides, 10 x 512, side 1 numbered 10-19); burst reads find its sectors
+// and a write goes back into the raw file in place
+TEST_CASE(image_dos_mfm_raw_image) {
+    const std::string path = "/tmp/mmemu_test_mfm_raw_" + std::to_string(getpid()) + ".img";
+    {
+        std::vector<uint8_t> d(409600);
+        for (size_t i = 0; i < d.size(); i += 512) { d[i] = (uint8_t)(i / 512 / 20); d[i + 1] = (uint8_t)(i / 512 % 20); }
+        std::ofstream(path, std::ios::binary).write((const char*)d.data(), (std::streamsize)d.size());
+    }
+    CbmImageDos dos;
+    ASSERT(dos.open(path));
+    auto cmd = [&](std::string bytes) { send(dos, 0xFF, std::string("U0") + bytes); };
+    auto& q = dos.burstOut();
+    cmd(std::string("\x04", 1));                                   // inquire: MFM, 512
+    ASSERT(q.size() == 1 && q.front() == 0xA0);
+    cmd(std::string("\x10\x05\x0C\x01", 4));                       // side 1, cylinder 5, sector 12
+    ASSERT_EQ((int)q.size(), 513);
+    EXPECT_EQ(q[1], 5); EXPECT_EQ(q[2], 12);                       // the 12th of cylinder 5's 20
+    cmd(std::string("\x02\x05\x03\x01", 4));                       // write 5/3 side 0
+    for (int i = 0; i < 511; ++i) ASSERT(!dos.burstWriteByte(0x77));
+    ASSERT(dos.burstWriteByte(0x78));
+    dos.burstFinishSector();
+    {
+        std::ifstream f(path, std::ios::binary);
+        std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        ASSERT_EQ((int)d.size(), 409600);
+        const size_t at = (5 * 20 + 3) * 512;
+        EXPECT_EQ(d[at], 0x77);
+        EXPECT_EQ(d[at + 511], 0x78);
+        EXPECT_EQ(d[at + 512], 5);                                 // the next sector untouched
+    }
+    std::remove(path.c_str());
+    std::vector<uint8_t> odd(1000);
+    const std::string bad = path + ".dsk";
+    std::ofstream(bad, std::ios::binary).write((const char*)odd.data(), (std::streamsize)odd.size());
+    CbmImageDos none;
+    ASSERT(!none.open(bad));                                       // no format that size
+    std::remove(bad.c_str());
+}
+
+// An .imd track of variable sector sizes (size code $FF and its table)
+TEST_CASE(image_dos_mfm_imd_variable_sizes) {
+    const std::string path = "/tmp/mmemu_test_mfm_var_" + std::to_string(getpid()) + ".imd";
+    std::string hdr = "IMD 1.18: 06/11/2026 12:00:00\r\n\x1a";
+    std::vector<uint8_t> d(hdr.begin(), hdr.end());
+    const uint8_t t[5] = {5, 0, 0, 2, 0xFF};
+    d.insert(d.end(), t, t + 5);
+    d.push_back(1); d.push_back(2);                                // sector numbers
+    d.push_back(0x00); d.push_back(0x01);                          // 256 bytes
+    d.push_back(0x00); d.push_back(0x02);                          // 512 bytes
+    d.push_back(2); d.push_back(0x11);                             // sector 1: all $11
+    d.push_back(1); for (int i = 0; i < 512; ++i) d.push_back((uint8_t)i);
+    std::ofstream(path, std::ios::binary).write((const char*)d.data(), (std::streamsize)d.size());
+    CbmImageDos dos;
+    ASSERT(dos.open(path));
+    auto cmd = [&](std::string bytes) { send(dos, 0xFF, std::string("U0") + bytes); };
+    auto& q = dos.burstOut();
+    cmd(std::string("\x04", 1));
+    cmd(std::string("\x00\x00\x01\x02", 4));                       // both sectors
+    ASSERT_EQ((int)q.size(), 1 + 256 + 1 + 512);
+    EXPECT_EQ(q[1], 0x11);
+    EXPECT_EQ(q[258 + 3], 3);
+    // Written back with its table
+    cmd(std::string("\x02\x00\x02\x01", 4));
+    for (int i = 0; i < 511; ++i) ASSERT(!dos.burstWriteByte(0x42));
+    ASSERT(dos.burstWriteByte(0x43));
+    dos.burstFinishSector();
+    CbmImageDos again;
+    ASSERT(again.open(path));
+    send(again, 0xFF, std::string("U0\x04", 3));
+    send(again, 0xFF, std::string("U0\x00\x00\x02\x01", 6));
+    ASSERT_EQ((int)again.burstOut().size(), 513);
+    EXPECT_EQ(again.burstOut()[512], 0x43);
+    std::remove(path.c_str());
+}

@@ -1646,6 +1646,11 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
                     m_output("Usage: tape save <path>\n");
                 }
             } else {
+                if (sub == "wobble") {              // the rest of the line: <percent> [hz] | off
+                    std::string rest;
+                    std::getline(ss, rest);
+                    sub += rest;
+                }
                 tape->controlTape(sub);
                 m_output("Tape: " + sub + "\n");
             }
@@ -3804,7 +3809,10 @@ void CliInterpreter::printHelpCategory(const std::string& category) {
                  "  tape mount <path>   - Mount a .tap file for playback\n"
                  "  tape play           - Start/resume tape playback\n"
                  "  tape stop           - Release all tape buttons\n"
-                 "  tape rewind         - Rewind tape to start\n"
+                 "  tape rewind         - Rewind (Commodore: winds while the motor runs, stops at the start)\n"
+                 "  tape ff             - Fast forward (Commodore datasette)\n"
+                 "  tape start          - Back to the start of the tape at once\n"
+                 "  tape wobble <percent> [hz] | off - Commodore datasette speed wobble (default 0.5% at 3 Hz)\n"
                  "  tape record         - Press Record button\n"
                  "  tape stoprecord     - Release Record button\n"
                  "  tape save <path>    - Write captured buffer to .tap file\n"

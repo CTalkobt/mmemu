@@ -50,7 +50,10 @@ Each pulse data byte encodes the time between leading edges in units of **8 CPU 
 bool mountTape(const std::string& path);   // load a .tap file; asserts sense line
 void play();                               // start playback (motor must be on)
 void stop();                               // pause playback
-void rewind();                             // seek to beginning
+void rewind();                             // wind back (takes time, see below)
+void fastForward();                        // wind on
+void toStart();                            // back to the start at once
+void setWobble(double amplitude, double hz); // speed wobble (0.005, 3 Hz)
 
 // --- Recording ---
 bool startRecord();                        // arm recording; asserts sense line
@@ -62,7 +65,19 @@ void setSignalLine(const char* name, ISignalLine* line);
 // Recognised names: "motor", "write", "readPulse", "sense"
 ```
 
-The motor signal is sampled each `tick()`. Recording captures the `write` line level on every transition detected during ticking. Playback drives `readPulse` with a falling-then-rising edge for each stored pulse, at the timing encoded in the tape file.
+The motor signal is sampled each `tick()`. As in VICE's `datasette.c`, the
+tape starts moving 32000 cycles after the motor line turns on and runs down
+for 32000 cycles after it turns off (`tapeMoving()`). Rewind and fast
+forward wind only while the motor runs (the computer powers the deck's
+motor; the C64 KERNAL turns it on while a button is down), at the reels'
+speed: the driven reel turns 4 times a second through a 0.525 gear and its
+radius grows with the tape on it, so winding runs at 11 to 21 times playing
+speed. They stop at the end and release the button. Playing speed wobbles by
++/- 0.5% at 3 Hz (VICE's defaults; `setWobble(0, 0)` turns it off). Speeds
+count the clock `tick()` runs at: 985248 Hz unless `setClockHz` says
+otherwise (the Plus/4 and C16 use the TED's).
+
+Recording captures the `write` line level on every transition detected during ticking. Playback drives `readPulse` with a falling-then-rising edge for each stored pulse, at the timing encoded in the tape file.
 
 ---
 
@@ -74,7 +89,10 @@ The motor signal is sampled each `tick()`. Recording captures the `write` line l
 tape mount <path>       Mount a .tap file for playback.
 tape play               Start playback (motor must be enabled by the machine).
 tape stop               Pause playback.
-tape rewind             Seek to the beginning.
+tape rewind             Rewind: winds while the motor runs, stops at the start.
+tape ff                 Fast forward: winds to the end.
+tape start              Back to the start of the tape at once.
+tape wobble <percent> [hz] | off   Speed wobble (default 0.5 at 3 Hz).
 tape record             Arm recording; asserts the sense line.
 tape stoprecord         Stop capturing the write line.
 tape save <path>        Write the captured buffer to a .tap file.
@@ -95,7 +113,7 @@ The Tape Pane provides buttons for **Mount**, **Play**, **Stop**, **Rewind**, **
 ### MCP (`mmemu-mcp`)
 
 - `mount_tape(machine_id, path)` — mount a `.tap` file.
-- `control_tape(machine_id, operation)` — `"play"`, `"stop"`, `"rewind"`, `"record"`, `"stoprecord"`.
+- `control_tape(machine_id, operation)` — `"play"`, `"stop"`, `"rewind"`, `"ff"`, `"start"`.
 - `save_tape_recording(machine_id, path)` — save the captured buffer.
 
 ---

@@ -16,9 +16,9 @@ CbmImageDos::~CbmImageDos() = default;
 
 bool CbmImageDos::open(const std::string& path) {
     const std::string ext = diskfile::imageExt(path);   // x.d64.gz, a zip holding a .d81, ...
-    if (ext == "imd") {                          // an MFM disk
+    if (ext == "imd" || ext == "img" || ext == "dsk") {   // an MFM disk: ImageDisk, or raw sectors
         auto m = std::make_unique<ImdDisk>();
-        if (!m->open(path)) return false;
+        if (!(ext == "imd" ? m->open(path) : m->openRaw(path))) return false;
         m_mfm = std::move(m);
         m_disk.reset();
         m_path = path;
@@ -454,7 +454,7 @@ void CbmImageDos::burstUtility(const std::string& a) {
 uint8_t CbmImageDos::mfmStatus(int cyl, int side, int controller) {
     ImdDisk::Track* t = m_mfm->track(cyl, side);
     if (!t && !controller) controller = 0x03;                    // nothing there: no address mark
-    return (uint8_t)(0x80 | ((t ? t->sizeCode & 3 : 1) << 4) | (controller & 0x0F));
+    return (uint8_t)(0x80 | ((t ? ImdDisk::sizeCodeOf(*t) & 3 : 1) << 4) | (controller & 0x0F));
 }
 
 bool CbmImageDos::mfmBurst(const std::string& b) {
@@ -483,7 +483,8 @@ bool CbmImageDos::mfmBurst(const std::string& b) {
             m_bwSector = at(2, 1);
             m_bwLeft = at(3, 1);
             m_bwSide = side;
-            const int size = m_mfm->sectorSize(m_bwTrack, side);
+            int size = m_mfm->sectorSize(m_bwTrack, side, m_bwSector);   // a variable-size track: this sector's
+            if (!size) size = m_mfm->sectorSize(m_bwTrack, side);
             m_bwSize = size ? (size_t)size : 256;
             m_bwBuf.clear();
             return true;
@@ -563,6 +564,7 @@ void CbmImageDos::burstFinishSector() {
         m_burstOut.push_back(m_burstLast = mfmStatus(m_bwTrack, m_bwSide, status));
         m_bwBuf.clear();
         ++m_bwSector;
+        if (const int next = m_mfm->sectorSize(m_bwTrack, m_bwSide, m_bwSector)) m_bwSize = (size_t)next;
         if (--m_bwLeft < 0 || status) m_bwLeft = 0;
         return;
     }

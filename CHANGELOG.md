@@ -7,6 +7,17 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### Commodore datasette: winding, wobble and the motor (#549)
+
+- Rewind and the new fast forward take time, at VICE's reel speeds (11-21 times playing speed), while the motor runs; `tape start` goes back at once.
+- The motor takes 32000 cycles to start the tape and runs down for 32000 after the line drops (VICE `MOTOR_DELAY`).
+- Playing speed wobbles by +/- 0.5% at 3 Hz (VICE's defaults; `tape wobble <percent> [hz]|off`).
+
+### C128/1571: raw MFM images and variable sector sizes (#544)
+
+- Raw `.img`/`.dsk` sector images of MFM disks, their geometry from their size (IBM 160/180/320/360 KB, Kaypro II/4), read and written back raw.
+- ImageDisk tracks with variable sector sizes (size code `$FF` and its table).
+
 ### C64 and VIC-20: paddles (#553)
 
 - A `paddles` device (the host mouse turns them) in the C64's `control1` and new `control2` slots and the VIC-20's new `control` slot; fire buttons on the joystick's left and right lines.
