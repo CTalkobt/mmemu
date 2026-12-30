@@ -152,8 +152,25 @@ The plugin is built as `lib/mmemu-plugin-virtual-iec.so` and loaded automaticall
 
 ---
 
-## 8. Limitations
+## 8. File types in host folders
+
+**CBM file types in a host folder** (`CbmHostDos::setCbmTypes`, on for the PET's drive and every `IecDrive`; the X16's CMDR-DOS keeps raw names):
+
+| Host file | On the bus |
+|-----------|------------|
+| `NAME.prg`, `NAME.seq`, `NAME.usr` (any case) | `NAME`, PRG / SEQ / USR |
+| `*.P00`, `*.S00`, `*.U00`, `*.R00` with VICE's `C64File` header | the header's name and type (a REL file's record length is in it) |
+| anything else | the host name, PRG |
+
+- A read with no type finds any of them but a REL (`NAME`, then `NAME.prg`/`.seq`/`.usr`, then a container); `,P`/`,S`/`,U` take only that type, and a file of another type gives `64,FILE TYPE MISMATCH`.
+- A write with no type is a PRG on channels 0 and 1 (SAVE) and a SEQ on the others, as on a 1541. PRGs are written under the name as given (as before), SEQ and USR files as `NAME.seq`/`NAME.usr` (a name that already ends so keeps it). A name is taken by any type: `63,FILE EXISTS` unless `@0:` replaces a file of the same type. `,A` appends, `S0:` scratches and `R0:new=old` renames by the CBM name (an extension goes with the file; a container's header takes the new name).
+- REL files: `OPEN 2,8,2,"NAME,L,"+CHR$(n)` makes `NAME.r00` with records of n bytes (an existing one keeps its length). `PRINT#` fills the current record (the rest `$00`) and moves to the next; `P` + `CHR$(96+sa)` + record low/high + byte (from 1) picks one (`50,RECORD NOT PRESENT` past the end, where a write adds records: `$FF` then `$00`s); a read gives a record up to its last non-zero byte, with EOI on it.
+- Block counts in the listing are 254 data bytes a block, as on a disk.
+- The Ultimate's own firmware names PRGs `NAME.prg` too and lists unknown host files as SEQ; mmsim keeps writing PRGs under the plain name and lists unknown files as PRG, as VICE's file-system device does.
+
+---
+
+## 9. Limitations
 
 - `VirtualIECBus` is one device (unit 8). Several `IecDrive`s share a bus through `"devices"` (section 4), with the KERNAL's timing, EOI included.
 - `IecDrive`'s DOS mode answers the KERNAL's protocol only: fast-loaders and drive code (`M-E`/`M-W`) need a true drive (`mode true`, doc/README-1541.md), which runs the drive's own CPU and DOS ROM.
-- Host folders list every file as PRG (#551).

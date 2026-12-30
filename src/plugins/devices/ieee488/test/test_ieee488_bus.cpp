@@ -378,3 +378,205 @@ TEST_CASE(ieee488_disk_image_writes_files) {
     pet.bus.ejectDisk(8);
     fs::remove(img);
 }
+
+// ---------------------------------------------------------------------------
+// CBM file types in a host folder (#551)
+// ---------------------------------------------------------------------------
+
+namespace {
+void writeHost(const std::string& path, const std::string& bytes) {
+    std::ofstream(path, std::ios::binary) << bytes;
+}
+std::string x00(const std::string& name, uint8_t recLen, const std::string& data) {
+    std::string h("C64File\0", 8);
+    std::string n = name;
+    n.resize(16, '\0');
+    return h + n + std::string(1, '\0') + std::string(1, (char)recLen) + data;
+}
+std::string readHost(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+std::string directory(Pet& pet, const std::string& spec = "$") {
+    pet.open(0, spec);
+    pet.talk(0);
+    auto dir = pet.receiveAll();
+    pet.untalk();
+    pet.close(0);
+    return std::string(dir.begin(), dir.end());
+}
+std::vector<uint8_t> bytes(const std::string& s) { return std::vector<uint8_t>(s.begin(), s.end()); }
+} // namespace
+
+// A host file's type: .prg/.seq/.usr (listed without it), a P00/S00/U00
+// container (its header's name), else PRG; a read takes any type, a typed
+// one only that type
+TEST_CASE(ieee488_host_folder_file_types) {
+    std::string dir = tempFolder("types");
+    writeHost(dir + "/PROG", std::string("\x01\x04\x60", 3));
+    writeHost(dir + "/DATA.SEQ", "AB\r");
+    writeHost(dir + "/notes.usr", "U");
+    writeHost(dir + "/GAME.P00", x00("GAME LOADER", 0, std::string("\x01\x08\xAA", 3)));
+    writeHost(dir + "/LOG.S00", x00("LOG", 0, "XY"));
+    writeHost(dir + "/FAKE.S01", "not a container");
+    Pet pet(dir);
+    std::string text = directory(pet);
+    ASSERT(text.find("\"PROG\"             PRG") != std::string::npos);
+    ASSERT(text.find("\"DATA\"             SEQ") != std::string::npos);
+    ASSERT(text.find("\"notes\"            USR") != std::string::npos);
+    ASSERT(text.find("\"GAME LOADER\"      PRG") != std::string::npos);
+    ASSERT(text.find("\"LOG\"              SEQ") != std::string::npos);
+    ASSERT(text.find("\"FAKE.S01\"         PRG") != std::string::npos);
+    ASSERT(loadFile(pet, "GAME LOADER") == bytes(std::string("\x01\x08\xAA", 3)));
+    ASSERT(loadFile(pet, "DATA") == bytes("AB\r"));
+    ASSERT(loadFile(pet, "LOG") == bytes("XY"));
+    ASSERT(loadFile(pet, "DATA,S,R") == bytes("AB\r"));
+    ASSERT(loadFile(pet, "DATA,P,R").empty());
+    ASSERT_EQ(errorChannel(pet), std::string("64,FILE TYPE MISMATCH,00,00\r"));
+    ASSERT(loadFile(pet, "PROG,P") == bytes(std::string("\x01\x04\x60", 3)));
+    ASSERT(loadFile(pet, "GAME*") == bytes(std::string("\x01\x08\xAA", 3)));
+    // A type filter: $:*=S
+    text = directory(pet, "$:*=S");
+    ASSERT(text.find("DATA") != std::string::npos && text.find("LOG") != std::string::npos);
+    ASSERT(text.find("PROG") == std::string::npos && text.find("notes") == std::string::npos);
+    fs::remove_all(dir);
+}
+
+// Writes: no type is a PRG on channels 0/1 (the name as given) and a SEQ
+// on the others (name.seq; OPEN with no mode reads); ,U makes name.usr; a name is taken by any type;
+// @: replaces, ,A appends, S: scratches and R: renames by CBM name
+TEST_CASE(ieee488_host_folder_typed_writes) {
+    std::string dir = tempFolder("typedw");
+    Pet pet(dir);
+    saveFile(pet, 1, "P1", bytes("\x01\x04"));
+    ASSERT_EQ(readHost(dir + "/P1"), std::string("\x01\x04"));
+    saveFile(pet, 2, "OUT,W", bytes("HI"));             // no type: SEQ
+    ASSERT_EQ(readHost(dir + "/OUT.seq"), std::string("HI"));
+    saveFile(pet, 2, "U1,U,W", bytes("UU"));
+    ASSERT_EQ(readHost(dir + "/U1.usr"), std::string("UU"));
+    saveFile(pet, 2, "NOTE.SEQ,S,W", bytes("N"));        // its extension already there
+    ASSERT(fs::exists(dir + "/NOTE.SEQ"));
+    saveFile(pet, 2, "OUT,P,W", bytes("X"));            // the name is taken
+    ASSERT_EQ(errorChannel(pet), std::string("63,FILE EXISTS,00,00\r"));
+    saveFile(pet, 2, "@0:OUT,S,W", bytes("NEW"));
+    ASSERT_EQ(errorChannel(pet), std::string("00, OK,00,00\r"));
+    saveFile(pet, 2, "OUT,A", bytes("+"));
+    ASSERT_EQ(readHost(dir + "/OUT.seq"), std::string("NEW+"));
+    pet.open(15, "R0:RENAMED=U1");
+    ASSERT_EQ(errorChannel(pet), std::string("00, OK,00,00\r"));
+    ASSERT(fs::exists(dir + "/RENAMED.usr") && !fs::exists(dir + "/U1.usr"));
+    pet.open(15, "S0:OUT");
+    ASSERT_EQ(errorChannel(pet), std::string("01, FILES SCRATCHED,00,00\r"));
+    ASSERT(!fs::exists(dir + "/OUT.seq"));
+    // A container is replaced, renamed and scratched in place
+    writeHost(dir + "/C.S00", x00("CONT", 0, "old"));
+    saveFile(pet, 2, "@0:CONT,S,W", bytes("new"));
+    ASSERT_EQ(readHost(dir + "/C.S00"), x00("CONT", 0, "new"));
+    pet.open(15, "R0:CNT=CONT");
+    ASSERT(loadFile(pet, "CNT") == bytes("new"));
+    pet.open(15, "S0:CNT");
+    ASSERT(!fs::exists(dir + "/C.S00"));
+    fs::remove_all(dir);
+}
+
+// REL files: an R00 container keeps the record length; a PRINT# fills a
+// record (the rest $00) and moves on; P chr$(96+sa) lo hi byte picks a
+// record; a read gives a record up to its last non-zero byte with EOI
+TEST_CASE(ieee488_host_folder_rel_files) {
+    std::string dir = tempFolder("rel");
+    Pet pet(dir);
+    auto print = [&](int sa, const std::string& s) {
+        pet.command({0x28, (uint8_t)(0x60 | sa)});
+        pet.atn(false);
+        for (size_t i = 0; i < s.size(); ++i) pet.send((uint8_t)s[i], i + 1 == s.size());
+        pet.command({0x3F});
+        pet.atn(false);
+    };
+    auto position = [&](int sa, int record, int byte) {
+        pet.open(15, std::string("P") + (char)(0x60 | sa) + (char)(record & 0xFF) + (char)(record >> 8) + (char)byte);
+    };
+    auto readRecord = [&](int sa) {
+        pet.talk(sa);
+        auto b = pet.receiveAll();
+        pet.untalk();
+        return std::string(b.begin(), b.end());
+    };
+    pet.open(2, std::string("REC,L,") + (char)10);
+    ASSERT_EQ(errorChannel(pet), std::string("00, OK,00,00\r"));
+    print(2, "ABC");
+    print(2, "HELLO");
+    position(2, 4, 1);                                  // past the end: 50, but a write makes it
+    ASSERT_EQ(errorChannel(pet), std::string("50,RECORD NOT PRESENT,00,00\r"));
+    print(2, "FOUR");
+    position(2, 1, 1);
+    ASSERT_EQ(readRecord(2), std::string("ABC"));
+    ASSERT_EQ(readRecord(2), std::string("HELLO"));       // the next record
+    ASSERT_EQ(readRecord(2), std::string("\xFF", 1));     // made by the write to 4
+    position(2, 2, 3);
+    ASSERT_EQ(readRecord(2), std::string("LLO"));
+    pet.close(2);
+    const std::string host = readHost(dir + "/REC.r00");
+    ASSERT_EQ((int)host.size(), 26 + 40);
+    ASSERT_EQ((int)(uint8_t)host[25], 10);
+    ASSERT_EQ(host.substr(26, 10), std::string("ABC\0\0\0\0\0\0\0", 10));
+    // Opened again: the length comes from the container; listed as REL
+    pet.open(3, "REC,L");
+    position(3, 4, 1);
+    ASSERT_EQ(readRecord(3), std::string("FOUR"));
+    pet.close(3);
+    ASSERT(directory(pet).find("\"REC\"              REL") != std::string::npos);
+    ASSERT(loadFile(pet, "REC").empty());               // not without ,L
+    ASSERT_EQ(errorChannel(pet), std::string("64,FILE TYPE MISMATCH,00,00\r"));
+    fs::remove_all(dir);
+}
+
+// Units 9-15 (#550): on the bus once something is mounted there, each with
+// its own folder or image and channels; ejected, off the bus again
+TEST_CASE(ieee488_second_drive_unit) {
+    std::string a = tempFolder("unit8"), b = tempFolder("unit9");
+    writeHost(a + "/FILE", "EIGHT");
+    writeHost(b + "/FILE", "NINE");
+    Pet pet(a);
+    ASSERT(pet.bus.mountDisk(9, b));
+    int t, s; bool led;
+    ASSERT(pet.bus.getDiskStatus(9, t, s, led));
+    ASSERT(!pet.bus.getMountedDiskPath(9).empty());
+    auto loadFrom = [&](int unit, const std::string& name) {
+        pet.command({(uint8_t)(0x20 | unit), 0xF0});        // LISTEN, OPEN 0
+        pet.atn(false);
+        for (size_t i = 0; i < name.size(); i++) pet.send((uint8_t)name[i], i + 1 == name.size());
+        pet.command({0x3F});
+        pet.atn(false);
+        pet.command({(uint8_t)(0x40 | unit), 0x60});        // TALK, channel 0
+        pet.turnAround();
+        auto got = pet.receiveAll();
+        pet.untalk();
+        pet.command({(uint8_t)(0x20 | unit), 0xE0, 0x3F});  // CLOSE 0
+        pet.atn(false);
+        return std::string(got.begin(), got.end());
+    };
+    ASSERT_EQ(loadFrom(9, "FILE"), std::string("NINE"));
+    ASSERT_EQ(loadFrom(8, "FILE"), std::string("EIGHT"));
+    // A save to unit 9 lands in its folder
+    pet.command({0x29, 0xF1});
+    pet.atn(false);
+    pet.send('O'); pet.send('U', true);
+    pet.command({0x3F});
+    pet.atn(false);
+    pet.command({0x29, 0x61});
+    pet.atn(false);
+    pet.send(0x01); pet.send(0x04, true);
+    pet.command({0x3F, 0x29, 0xE1, 0x3F});
+    pet.atn(false);
+    ASSERT_EQ(readHost(b + "/OU"), std::string("\x01\x04", 2));
+    ASSERT(!fs::exists(a + "/OU"));
+    // A unit 10 image
+    std::string img = makeD64("unit10");
+    ASSERT(pet.bus.mountDisk(10, img));
+    ASSERT(loadFrom(10, "HELLO") == std::string("\x01\x04\xEA\x60", 4));
+    pet.bus.ejectDisk(9);
+    ASSERT(!pet.bus.getDiskStatus(9, t, s, led));
+    ASSERT(loadFrom(9, "FILE").empty());                    // nobody answers
+    ASSERT(!pet.bus.mountDisk(16, b));
+    fs::remove_all(a); fs::remove_all(b); fs::remove(img);
+}
