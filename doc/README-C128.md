@@ -247,15 +247,31 @@ display-enable window (R2, R3, R7, R34, R35).
 C128 becomes a C64 until the next reset (which returns to C128 mode; keys
 held through a reset stay down). As in VICE (`c128mem.c`, `c128mmu.c`):
 
-- The memory map is the C64's, from the 8502 port's LORAM/HIRAM/CHAREN
-  (VICE's configurations 0-7; no cartridge): BASIC 64 at $A000, KERNAL 64 at
-  $E000, I/O or the C64 character set at $D000, RAM elsewhere.
+- The memory map is the C64's, from the 8502 port's LORAM/HIRAM/CHAREN and
+  a C64 cartridge's EXROM/GAME (the C64 PLA's 32 configurations, VICE
+  `c64meminit.c`): BASIC 64 at $A000, KERNAL 64 at $E000, I/O or the C64
+  character set at $D000, a cartridge's ROML/ROMH (8 KB, 16 KB, Ultimax),
+  RAM elsewhere.
 - RAM is the bank CR held at the switch; RCR's shared areas come from bank 0.
+- The MMU's page pointers still move pages 0 and 1 (VICE
+  `c128_mem_mmu_wrap_read`/`_store` in C64 mode): they are in bank 0 when the
+  bottom of RAM is shared, otherwise in the C64's bank, swapped when P1
+  points at page 0. The pages P0/P1 point at show pages 0/1 of their banks
+  (for reads only when that is the C64's bank).
 - There is no MMU: `$D500-$D5FF` read open bus and `$FF00` is plain ROM/RAM.
   The VDC stays at `$D600`, and the VIC-IIe keeps `$D02F`/`$D030` (2 MHz
   works in C64 mode).
 - Colour RAM is the first 1 KB for both CPU and VIC-II; the VIC-II sees the
   C64 character set at $1000 and $9000 (banks 0 and 2), as on the C64.
+
+### C64 cartridges
+
+A C64 `.crt` (`cart file.crt`, any type the C64 takes) plugs into the
+expansion port. Its EXROM/GAME lines show in MCR `$D505` bits 5/4 (low =
+pulled), so the C128 KERNAL starts C64 mode at reset, as the real machine
+does. C64 mode then maps it, and its I/O1/I/O2 answer at `$DE00`/`$DF00` (in
+C128 mode too) beside an REU. The VIC-IIe doesn't fetch an Ultimax
+cartridge's ROMH (its graphics in Ultimax mode come from RAM).
 
 ## Memory map (C128 mode)
 
@@ -336,7 +352,6 @@ An RS-232 cartridge (SwiftLink, Turbo232) fits the `rs232` slot, beside the RAM 
 
 - VDC changes within a line (a raster line uses the registers as they are
   when it is drawn), the light pen (#542)
-- Cartridges in C64 mode (EXROM/GAME), the C64 mode page 0/1 relocation
-  corner cases (#543)
+- The VIC-IIe's Ultimax fetches from a C64 cartridge's ROMH
 - Raw MFM images of other geometries (Osborne's 5 x 1024, 80 tracks): they
   need an ImageDisk file

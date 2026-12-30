@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### C128: C64 cartridges in C64 mode, page pointers in C64 mode (#543)
+
+- A C64 `.crt` plugs into the C128: EXROM/GAME show in MCR `$D505` (the KERNAL starts C64 mode at reset), C64 mode maps ROML/ROMH with the C64 PLA's 32 configurations, and I/O1/I/O2 reach the cartridge.
+- In C64 mode the MMU's P0/P1 still move pages 0 and 1 (VICE `c128_mem_mmu_wrap_read`/`_store`).
+
 ### Commodore datasette: winding, wobble and the motor (#549)
 
 - Rewind and the new fast forward take time, at VICE's reel speeds (11-21 times playing speed), while the motor runs; `tape start` goes back at once.

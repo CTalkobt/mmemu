@@ -8,8 +8,10 @@
 #include "libdevices/main/io_registry.h"
 #include "libdevices/main/ikeyboard_matrix.h"
 #include "libmem/main/ibus.h"
+#include "plugins/cbm-loader/main/cbm_cart_handler.h"
 #include "libdevices/main/ivideo_output.h"
 #include <cstdio>
+#include <functional>
 #include <cstring>
 #include <tuple>
 #include <filesystem>
@@ -734,5 +736,83 @@ TEST_CASE(c128_second_sid) {
     EXPECT_TRUE(loud > quiet + 0.05f);
     ASSERT(slot->install("", "", err));
     EXPECT_TRUE(m->ioRegistry->findHandler("SID2") == nullptr);
+    delete m;
+}
+
+namespace {
+// A C64 .crt (type 0) with its EXROM/GAME header lines (0 = pulled low)
+std::string c64Crt(const std::string& tag, uint8_t exrom, uint8_t game, uint16_t load, const std::vector<uint8_t>& rom) {
+    const std::string path = "/tmp/mmemu_test_c128_" + tag + "_" + std::to_string((long)getpid()) + ".crt";
+    std::vector<uint8_t> f(0x40, 0);
+    memcpy(f.data(), "C64 CARTRIDGE   ", 16);
+    f[0x13] = 0x40; f[0x14] = 1;
+    f[0x18] = exrom; f[0x19] = game;
+    const uint32_t n = (uint32_t)rom.size(), len = n + 0x10;
+    const uint8_t h[16] = {'C', 'H', 'I', 'P', 0, (uint8_t)(len >> 16), (uint8_t)(len >> 8), (uint8_t)len,
+                           0, 0, 0, 0, (uint8_t)(load >> 8), (uint8_t)load, (uint8_t)(n >> 8), (uint8_t)n};
+    f.insert(f.end(), h, h + 16);
+    f.insert(f.end(), rom.begin(), rom.end());
+    std::ofstream(path, std::ios::binary).write((const char*)f.data(), (std::streamsize)f.size());
+    return path;
+}
+
+// Plug it in, reset, run until $0400 = want
+bool bootC64Cart(const std::string& path, uint8_t want, const std::function<void(IBus*)>& check) {
+    std::string err;
+    MachineDescriptor* m = c128::create(false, &err);
+    if (!m) { printf("  (skipped: %s)\n", err.c_str()); return true; }
+    IBus* bus = m->buses[0].bus;
+    CbmCartridgeHandler cart(path);
+    if (!cart.attach(bus, m)) { delete m; return false; }
+    m->onReset(*m);
+    for (uint64_t c = 0; c < 3000000 && bus->peek8(0x0400) != want;) c += (uint64_t)m->schedulerStep(*m);
+    const bool ok = bus->peek8(0x0400) == want;
+    if (ok) check(bus);
+    cart.eject(bus);
+    delete m;
+    std::remove(path.c_str());
+    return ok;
+}
+}  // namespace
+
+// #543: C64 cartridges on the C128. Their EXROM/GAME lines reach the MMU
+// ($D505 bits 5/4), the C128 KERNAL goes to C64 mode at reset, and C64
+// mode maps the cartridge as the C64's PLA does: an 8 KB cartridge's ROML
+// with its CBM80 start, an Ultimax one's ROMH with the reset vector
+TEST_CASE(c128_c64_cartridges) {
+    std::vector<uint8_t> roml(0x2000, 0xEA);
+    const uint8_t cbm80[] = {0x09, 0x80, 0x09, 0x80, 0xC3, 0xC2, 0xCD, 0x38, 0x30,
+                             0x78, 0xA9, 0x42, 0x8D, 0x00, 0x04, 0x4C, 0x0F, 0x80};   // SEI LDA #$42 STA $0400 JMP *
+    memcpy(roml.data(), cbm80, sizeof cbm80);
+    ASSERT(bootC64Cart(c64Crt("8k", 0, 1, 0x8000, roml), 0x42, [](IBus* bus) {
+        EXPECT_EQ(bus->peek8(0x8004), 0xC3);                         // ROML in the C64 map
+        EXPECT_EQ(bus->peek8(0xA000), 0x94);                         // BASIC 64 (its cold start $E394)
+    }));
+    std::vector<uint8_t> romh(0x2000, 0xEA);
+    const uint8_t e[] = {0x78, 0xA9, 0x43, 0x8D, 0x00, 0x04, 0x4C, 0x06, 0xE0};     // SEI LDA #$43 STA $0400 JMP *
+    memcpy(romh.data(), e, sizeof e);
+    romh[0x1FFC] = 0x00; romh[0x1FFD] = 0xE0;
+    ASSERT(bootC64Cart(c64Crt("ultimax", 1, 0, 0xE000, romh), 0x43, [](IBus* bus) {
+        EXPECT_EQ(bus->peek8(0xE000), 0x78);                         // ROMH at $E000
+        EXPECT_EQ(bus->peek8(0xA000), 0xFF);                         // open
+    }));
+}
+
+// #543: in C64 mode the MMU's page pointers still move pages 0 and 1
+// (VICE c128_mem_mmu_wrap_read/_store with in_c64_mode): P1 at page 0
+// sends page 0 to page 1
+TEST_CASE(c128_c64_mode_page_pointers) {
+    std::string err;
+    MachineDescriptor* m = c128::create(false, &err);
+    if (!m) { printf("  (skipped: %s)\n", err.c_str()); return; }
+    IBus* bus = m->buses[0].bus;
+    m->onReset(*m);
+    bus->write8(0xD50A, 0x00);                                       // P1H
+    bus->write8(0xD509, 0x00);                                       // P1L: page 1 at page 0
+    bus->write8(0xD505, 0xF7);                                       // C64 mode
+    bus->write8(0x0010, 0xAB);
+    EXPECT_EQ(bus->read8(0x0110), 0xAB);                             // page 0 went to page 1
+    bus->write8(0x0110, 0xCD);
+    EXPECT_EQ(bus->read8(0x0010), 0xCD);
     delete m;
 }
