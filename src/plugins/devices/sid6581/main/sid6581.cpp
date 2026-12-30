@@ -541,6 +541,21 @@ bool SID6581::voiceInfo(int chip, int voice, VoiceInfo& out) const {
     return true;
 }
 
+bool SID6581::filterInfo(int chip, FilterInfo& out) const {
+    if (chip != 0) return false;
+    out = FilterInfo{};
+    out.cutoff    = (uint16_t)((m_regs[FC_HI] << 3) | (m_regs[FC_LO] & 0x07));
+    out.resonance = m_regs[RES_FILT] >> 4;
+    out.routing   = m_regs[RES_FILT] & 0x0F;
+    out.lowPass   = m_regs[MODE_VOL] & MV_LP;
+    out.bandPass  = m_regs[MODE_VOL] & MV_BP;
+    out.highPass  = m_regs[MODE_VOL] & MV_HP;
+    out.volume    = m_regs[MODE_VOL] & 0x0F;
+    out.voice3Off = m_regs[MODE_VOL] & MV_3OFF;
+    out.model     = m_filterVariant == 0 ? 6581 : 8580;
+    return true;
+}
+
 int SID6581::scopeSamples(int chip, int channel, float* out, int n) const {
     if (chip != 0 || channel < 0 || channel > 3 || n <= 0 || !out) return 0;
     if (n > m_scopeCount) n = m_scopeCount;

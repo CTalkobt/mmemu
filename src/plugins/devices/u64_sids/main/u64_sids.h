@@ -87,6 +87,7 @@ public:
     std::string chipName(int chip) const override;
     int  voiceCount(int) const override { return 3; }
     bool voiceInfo(int chip, int voice, VoiceInfo& out) const override;
+    bool filterInfo(int chip, FilterInfo& out) const override;
     int  scopeSampleRate() const override { return m_sids[0][0].scopeSampleRate(); }
     int  scopeCapacity() const override { return m_sids[0][0].scopeCapacity(); }
     int  scopeSamples(int chip, int channel, float* out, int n) const override;
