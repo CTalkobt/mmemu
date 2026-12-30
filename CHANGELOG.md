@@ -7,6 +7,15 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### C64 Ultimate: the Software IEC drive and target (#425)
+
+- The `c64u` machine has the Ultimate's Software IEC drive: a third serial-bus drive (`SoftIEC`) serving a host folder, in the firmware's three modes: UCI only (the default), on (on the bus too, unit 11) and off. `uci softiec uci|on|off`, `uci softiec folder <dir>`, `uci softiec unit <8-30>`.
+- `$DF1B` gives the drive's number (31 with it off), as `announce_kernal_device` does.
+- Command target 5 is the Software IEC target (`softiec_target.cc`): IDENTIFY, LOAD_SU and LOAD_EX (with verify) into the C64's memory, SAVE, OPEN, CLOSE, CHKIN (read ahead in parts, the unread bytes kept after an abort) and CHKOUT, with the firmware's one-byte statuses.
+- The command interface tells a target how many reply bytes the C64 read when it aborts (`abort_offset`), and moves DMA bytes through the bus the C64's own accesses use.
+- `IecDrive`'s unit goes up to 30 in dos mode (8-11 for a true drive).
+- Tests: `u64_cmdif_softiec`, `c64u_software_iec`.
+
 ### Stereo sound on the Game Boy, SNES, X16 and Atari (#425)
 
 - Game Boy: the APU's stereo output (NR50/NR51) goes to the host as stereo frames, each side through its own DC blocker, instead of being mixed to mono.

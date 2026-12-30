@@ -1494,6 +1494,63 @@ TEST_CASE(c64u_drives_a_and_b) {
     ::rmdir(dir.c_str());
 }
 
+// The C64U's Software IEC drive (#425): UCI only by default (the command
+// interface's target 5 reaches it, the bus doesn't), then on the bus too
+TEST_CASE(c64u_software_iec) {
+    ensureRegistriesAndLoad();
+    const std::string dir = "/tmp/mmemu_test_c64u_softiec_" + std::to_string((long)getpid());
+    ASSERT(::mkdir(dir.c_str(), 0700) == 0 || errno == EEXIST);
+    {
+        std::ofstream f(dir + "/hello.prg", std::ios::binary);
+        const uint8_t prg[] = {0x00, 0xC0, 0xDE, 0xAD, 0xBE, 0xEF};
+        f.write((const char*)prg, sizeof prg);
+    }
+    auto* desc = MachineRegistry::instance().createMachine("c64u");
+    ASSERT(desc != nullptr);
+    IOHandler* uci = desc->ioRegistry->findHandler("UCI");
+    ASSERT(uci != nullptr);
+    std::string err;
+    ASSERT(uci->setOption("enabled", "on", err));
+    ASSERT(uci->setOption("softiecFolder", dir, err));
+    desc->onReset(*desc);
+    IBus* bus = desc->buses[0].bus;
+    EXPECT_EQ(bus->peek8(0xDF1B), 11);
+    uint64_t cycles = 0;
+    while (cycles < 2500000) cycles += (uint64_t)desc->schedulerStep(*desc);
+    // Target 5 LOADs into RAM by DMA: LOAD_SU, then LOAD_EX
+    auto command = [&](std::initializer_list<uint8_t> head, const std::string& tail) {
+        for (uint8_t v : head) bus->write8(0xDF1D, v);
+        for (char c : tail) bus->write8(0xDF1D, (uint8_t)c);
+        bus->write8(0xDF1C, 0x01);
+        std::string st;
+        while (bus->read8(0xDF1C) & 0x80) bus->read8(0xDF1E);
+        while (bus->read8(0xDF1C) & 0x40) st += (char)bus->read8(0xDF1F);
+        bus->write8(0xDF1C, 0x02);
+        return st;
+    };
+    EXPECT_EQ(command({0x05, 0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00}, "HELLO"), std::string("\x00", 1));
+    EXPECT_EQ(command({0x05, 0x11, 0x01, 0x00}, ""), std::string("\x00\x04\xC0", 3));
+    EXPECT_EQ(bus->peek8(0xC000), 0xDE);
+    EXPECT_EQ(bus->peek8(0xC003), 0xEF);
+    // The KERNAL's LOAD from unit 11 once the drive is on the bus too (UCI
+    // only, it isn't: a LOAD from it waits as for any absent unit while
+    // drive A acknowledges the ATN bytes)
+    IOHandler* soft = desc->ioRegistry->findHandler("SoftIEC");
+    ASSERT(soft != nullptr);
+    EXPECT_EQ(soft->defaultDiskUnit(), -1);                 // powered off: not on the bus
+    bus->write8(0xC000, 0x00);
+    ASSERT(uci->setOption("softiec", "on", err));
+    EXPECT_EQ(soft->defaultDiskUnit(), 11);
+    int ready = readyCount(bus);
+    typeKeys(desc, bus, "LOAD\"HELLO\",11,1\r", cycles);
+    while (readyCount(bus) <= ready && cycles < 40000000) cycles += (uint64_t)desc->schedulerStep(*desc);
+    EXPECT_EQ(bus->peek8(0xC000), 0xDE);
+    EXPECT_EQ(bus->peek8(0xC003), 0xEF);
+    delete desc;
+    std::remove((dir + "/hello.prg").c_str());
+    ::rmdir(dir.c_str());
+}
+
 // A true 1541 (#341): the C64's KERNAL LOADs a file over the serial bus from
 // the drive's own DOS ROM, reading GCR sectors off a D64 built here
 // A D64: BAM (18/0) with ID "AB", one directory entry (18/1) for "HELLO",

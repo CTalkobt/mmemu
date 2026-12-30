@@ -38,6 +38,9 @@ struct UciHost {
     int64_t rtcOffset = 0;          // seconds added to the host's clock (DOS_CMD_SET_TIME)
     std::function<std::vector<uint8_t>*()> reuRam;   // the fitted REU's RAM, or null
     IecDrive* drives[2] = {nullptr, nullptr};        // drives A and B
+    IecDrive* softIec = nullptr;                     // the Software IEC drive
+    int softIecMode = 0;                             // the menu's "IEC Drive": 0 UCI only, 1 enabled, 2 disabled
+    IBus* dma = nullptr;                             // the C64's memory as a DMA transfer sees it
     int lastMounted = -1;                            // C1541::last_mounted_drive
     time_t now() const { return time(nullptr) + (time_t)rtcOffset; }
 };
@@ -56,7 +59,9 @@ public:
     virtual void more(UciReply& r) { r.status = "00,OK"; }
     /** A deferred command's reply (deferred_reply): false while it runs. */
     virtual bool poll(UciReply&) { return false; }
-    virtual void abort() {}
+    /** The C64 aborted; `taken` is how many reply bytes it had read
+     *  (command_intf.cc's abort_offset, the response pointer). */
+    virtual void abort(int /*taken*/) {}
     /** The C64 was reset: the program talking to the target is gone. */
     virtual void c64Reset() {}
 };
@@ -115,6 +120,10 @@ public:
     void tick(uint64_t) override { finishDeferred(); }
     void setIrqLine(ISignalLine* l) override { m_irq = l; updateIrq(); }
     void setLinkedDevice(const char* as, IOHandler* dev) override;
+    /** The bus DMA goes through; without one, the bus the C64's own
+     *  accesses come in on (the C64's address space, as the Ultimate's
+     *  cartridge-port DMA sees it, and as the REU's slot gives it). */
+    void setDmaBus(IBus* b) override { m_host.dma = b; m_dmaGiven = b != nullptr; }
     bool setOption(const std::string& key, const std::string& value, std::string& err) override;
     bool deviceCommand(const std::string& verb, const std::vector<std::string>& args, std::string& out) override;
     void getDeviceInfo(DeviceInfo& out) const override;
@@ -138,6 +147,8 @@ private:
     void copyResult(const UciReply& r);      // the reply into the queues, state 1x
     void handshakeReset();                   // HANDSHAKE_RESET
     void finishDeferred();                   // a deferred reply, once its target has it
+    uint8_t softIecId() const;               // $DF1B: the Software IEC drive's number, 31 for none
+    bool setSoftIec(const std::string& mode, std::string& err);
     void updateIrq();
     bool dataState() const { return (m_state & 2) != 0; }
     bool responseValid() const { return dataState() && !m_hsAbort && m_respPtr < m_respLen; }
@@ -165,6 +176,7 @@ private:
     UciHost m_host;
     std::array<std::unique_ptr<UciTarget>, 16> m_targets;
     NetworkTarget* m_net = nullptr;                // target 3
+    bool m_dmaGiven = false;
     int m_target = -1;
     uint64_t m_commands = 0;
     bool m_deferred = false, m_deferredNoReply = false;   // a command its target answers later

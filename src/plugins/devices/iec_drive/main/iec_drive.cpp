@@ -108,6 +108,7 @@ void IecDrive::restartDos() {
 
 bool IecDrive::setMode(bool on, std::string& err) {
     if (on == m_trueOn) return true;
+    if (on && m_dos->unit() > 11) { err = "a true drive's unit is 8-11"; return false; }
     if (on) {
         if (!m_true) {
             auto d = std::make_unique<Drive1541>(m_dos->unit(), m_type);
@@ -560,10 +561,12 @@ std::string IecDrive::getMountedDiskPath(int unit) {
 bool IecDrive::setOption(const std::string& key, const std::string& value, std::string& err) {
     if (key == "unit" || key == "id") {
         const int u = atoi(value.c_str());
-        if (u < 8 || u > 11) { err = "a drive's unit is 8-11"; return false; }
+        // 8-11 on a real drive's jumpers; the DOS serves up to 30 (the
+        // C64 Ultimate's Software IEC drive: "Soft Drive Bus ID" 8-30)
+        if (u < 8 || u > 30 || (u > 11 && m_trueOn)) { err = m_trueOn ? "a true drive's unit is 8-11" : "a drive's unit is 8-30"; return false; }
         m_host.setUnit(u);
         m_image.setUnit(u);
-        if (m_true) { m_true->setUnit(u); if (m_trueOn) m_true->reset(); }   // jumpers: read at reset
+        if (m_true && u <= 11) { m_true->setUnit(u); if (m_trueOn) m_true->reset(); }   // jumpers: read at reset
         return true;
     }
     if (key == "power") {
