@@ -81,6 +81,12 @@ Transfers run at the speed of the serial protocol (about 1.4 ms per byte as
 the drive sends), so a 10 KB program takes some 14 s of emulated time;
 `--speed max` runs that in about a second.
 
+`drives Drive8 mode true` puts a true 1541 on the same lines: its own 6502,
+VIAs and DOS ROM (`roms/c64/dos1541.bin`) run with the D64 mounted, so
+fast-loaders and drive code (`M-W`/`M-E`) work as on the hardware. The
+7501 port reaches it as a C64's CIA2 port A would, and its clock follows the
+TED's. `drives Drive8 mode dos` goes back to mmsim's drive with the image.
+
 Units 9 and up go to the `kernal-fileio` intercept
 (`intercept set kernal-fileio path DIR`). BASIC 3.5 keeps its strings in the
 RAM under the ROM, so the machine supplies `MachineDescriptor::readRam` and
@@ -167,6 +173,5 @@ Multi Cart, the 1 MB cartridge, Speedy) are refused.
 ## Not yet emulated
 
 - Tape fast-forward/rewind timing, wobble and the motor's run-down delay (#549)
-- Fast-loaders and drive code (`M-E`/`M-W`): the drive is a DOS. `drives Drive8 mode true` is accepted but the true 1541 doesn't answer the Plus/4 yet (#546)
 - Bank-switching cartridges (Magic Cart, Multi Cart, 1 MB, Speedy) and the internal C2 ROMs (#547)
 - The 4 KB / 32 KB RAM variants (#548)
