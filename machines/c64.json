@@ -159,9 +159,11 @@
           "options": { "unit": "8", "power": "on", "type": "1541", "mode": "dos" } },
         { "type": "iec_drive",        "name": "DriveB",   "baseAddr": null,
           "options": { "unit": "9", "power": "off", "type": "1541", "mode": "dos" } },
+        { "type": "iec_drive",        "name": "SoftIEC",  "baseAddr": null,
+          "options": { "unit": "11", "power": "off", "type": "1541", "mode": "dos" } },
         { "type": "u64_cmdif",        "name": "UCI",      "baseAddr": null,
-          "options": { "enabled": "off", "root": "", "volume": "Usb0", "home": "/Usb0/" },
-          "linkedDevices": { "driveA": "DriveA", "driveB": "DriveB" } }
+          "options": { "enabled": "off", "root": "", "volume": "Usb0", "home": "/Usb0/", "softiec": "uci" },
+          "linkedDevices": { "driveA": "DriveA", "driveB": "DriveB", "softiec": "SoftIEC" } }
       ],
       "roms": [
         { "label": "basic",  "path": "roms/c64/basic.bin",  "size": 8192,
@@ -208,7 +210,7 @@
         "restore": { "line": "restore" }
       },
       "iecWiring": {
-        "devices": ["DriveA", "DriveB"],
+        "devices": ["DriveA", "DriveB", "SoftIEC"],
         "busPort": { "device": "CIA2", "port": "A" }
       },
       "expansions": [

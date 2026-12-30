@@ -264,7 +264,7 @@ void NetworkTarget::more(UciReply& r) {
 
 // cancel_job: a command that still runs or waits is cancelled; one that is
 // done but was never delivered and opened a socket leaves an orphan to close
-void NetworkTarget::abort() {
+void NetworkTarget::abort(int) {
     m_blocks.clear();
     m_nextBlock = 0;
     bool wake = false;

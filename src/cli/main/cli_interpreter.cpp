@@ -3827,6 +3827,7 @@ void CliInterpreter::printHelpCategory(const std::string& category) {
                  "  uci [...]           - The C64 Ultimate's command interface ($DF1C-$DF1F): uci on|off\n"
                  "                        | root <host dir> (Ultimate DOS's /Usb0/) | volume <name> | home <path>\n"
                  "                        | network on|off (target 3 on the host's network)\n"
+                 "                        | softiec uci|on|off | softiec folder <host dir> | softiec unit <8-30>\n"
                  "  sid load <path>     - Load a SID music file (C64)\n"
                  "  sid voices [chip]   - Show each SID voice: waveform, frequency/note, PW, ADSR, envelope\n"
                  "  sid scope <file>    - Save the SID oscilloscope as .png, or .gif with 'frames N'\n"

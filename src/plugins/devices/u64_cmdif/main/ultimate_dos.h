@@ -47,7 +47,7 @@ public:
 
     void command(const std::vector<uint8_t>& cmd, UciReply& r) override;
     void more(UciReply& r) override;
-    void abort() override { m_state = IDLE; }
+    void abort(int) override { m_state = IDLE; }
     void c64Reset() override;
 
     std::string path() const;

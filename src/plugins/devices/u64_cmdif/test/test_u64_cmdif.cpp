@@ -5,6 +5,7 @@
 #include "plugins/devices/u64_cmdif/main/cbm_image_dir.h"
 #include "plugins/cbm-loader/main/d64_parser.h"
 #include "libdevices/main/simple_signal_line.h"
+#include "libmem/main/memory_bus.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -94,7 +95,7 @@ TEST_CASE(u64_cmdif_protocol) {
     EXPECT_TRUE(!off.ioRead(nullptr, 0xDF1D, &v));          // the menu's setting: off by default
     EXPECT_EQ(t.r(0xDF1D), 0xC9);
     EXPECT_EQ(t.r(0xDF1C), 0x00);
-    EXPECT_EQ(t.r(0xDF1B), 0x00);                           // SoftIEC off
+    EXPECT_EQ(t.r(0xDF1B), 31);                             // no Software IEC drive (KERNAL_DEVICE_NONE)
     EXPECT_EQ(t.r(0xDF18), 0xFF);
     EXPECT_EQ(t.r(0xDF1E), 0x00);                           // nothing to read
     // DOS identify: data last, data and status there
@@ -125,7 +126,7 @@ TEST_CASE(u64_cmdif_protocol) {
     EXPECT_EQ(t.all, std::string("CONTROL TARGET V1.1"));
     t.run(Rig::cmd({0x04, 0x28, 0x00}));
     EXPECT_EQ(t.all, std::string("Ultimate 64-II"));
-    t.run(Rig::cmd({0x05, 0x01}));
+    t.run(Rig::cmd({0x0E, 0x01}));
     EXPECT_EQ(t.all, std::string("NO TARGET"));
     t.run(Rig::cmd({0x01, 0x77}));
     EXPECT_EQ(t.status, std::string("21,UNKNOWN COMMAND"));
@@ -779,4 +780,128 @@ TEST_CASE(u64_cmdif_network_udp) {
     EXPECT_EQ(t.status, std::string("00,OK"));
     close(a);
     close(b);
+}
+
+// The Software IEC target (target 5, softiec_target.cc) on an IecDrive
+// serving a host folder, with the C64's RAM behind the DMA bus
+TEST_CASE(u64_cmdif_softiec) {
+    Rig t;
+    const std::string root = tempDir();
+    ASSERT(!root.empty());
+    IecDrive soft(11);
+    FlatMemoryBus mem("system", 16);
+    t.uci.setDmaBus(&mem);
+    t.uci.setLinkedDevice("softiec", &soft);
+    ASSERT(soft.mountDisk(11, root));
+    {
+        std::ofstream f(root + "/HELLO.PRG", std::ios::binary);
+        f << std::string("\x01\x08" "ABCDEF", 8);
+        std::ofstream g(root + "/DATA.SEQ", std::ios::binary);
+        for (int i = 0; i < 300; ++i) g.put((char)i);
+    }
+    auto sic = [](uint8_t op, std::initializer_list<uint8_t> args, const std::string& tail = "") {
+        std::vector<uint8_t> v{0x05, op};
+        v.insert(v.end(), args);
+        v.insert(v.end(), tail.begin(), tail.end());
+        return v;
+    };
+    // UCI only by default: the target serves it; $DF1B has its number
+    EXPECT_EQ(t.r(0xDF1B), 11);
+    EXPECT_TRUE(!soft.powered());                           // not on the bus
+    t.run(sic(0x01, {}));
+    EXPECT_EQ(t.all, std::string("SOFTWARE IEC TARGET V1.0"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    EXPECT_TRUE(t.uci.setOption("softiec", "off", t.err));
+    EXPECT_EQ(t.r(0xDF1B), 31);
+    t.run(sic(0x01, {}));
+    EXPECT_EQ(t.status, std::string("\x05", 1));            // the drive isn't there
+    EXPECT_TRUE(t.uci.setOption("softiec", "on", t.err));
+    EXPECT_TRUE(soft.powered());
+    EXPECT_TRUE(t.uci.setOption("softiec", "uci", t.err));
+
+    // LOAD: the file's address, then the rest into RAM; the end address
+    t.run(sic(0x10, {1, 0, 0, 0, 0, 0}, "HELLO"));
+    EXPECT_EQ(t.all, std::string("\x01\x08", 2));
+    EXPECT_EQ(t.status, std::string("\x00", 1));
+    t.run(sic(0x11, {1, 0}));
+    EXPECT_EQ(t.status, std::string("\x00\x07\x08", 3));
+    EXPECT_EQ(mem.read8(0x0801), 'A');
+    EXPECT_EQ(mem.read8(0x0806), 'F');
+    // LOAD ...,8,0: at the address given
+    t.run(sic(0x10, {0, 0, 0x00, 0xC0, 0, 0}, "HELLO"));
+    EXPECT_EQ(t.all, std::string("\x01\x08", 2));           // still the file's own
+    t.run(sic(0x11, {0, 0}));
+    EXPECT_EQ(t.status, std::string("\x00\x06\xC0", 3));
+    EXPECT_EQ(mem.read8(0xC000), 'A');
+    // VERIFY
+    t.run(sic(0x10, {1, 1, 0, 0, 0, 0}, "HELLO"));
+    t.run(sic(0x11, {1, 1}));
+    EXPECT_EQ(t.status, std::string("\x00", 1));
+    mem.write8(0x0803, 'x');
+    t.run(sic(0x10, {1, 1, 0, 0, 0, 0}, "HELLO"));
+    t.run(sic(0x11, {1, 1}));
+    EXPECT_EQ(t.status, std::string("\x80", 1));
+    t.run(sic(0x10, {1, 0, 0, 0, 0, 0}, "NOPE"));
+    EXPECT_EQ(t.status, std::string("\x01", 1));
+
+    // SAVE: the address, then the memory; a second SAVE without @ fails
+    for (int i = 0; i < 4; ++i) mem.write8((uint32_t)(0x1000 + i), (uint8_t)(i + 1));
+    t.run(sic(0x12, {0, 1, 0x00, 0x10, 0x04, 0x10}, "OUT.PRG"));
+    EXPECT_EQ(t.status, std::string("\x00", 1));
+    {
+        std::ifstream f(root + "/OUT.PRG", std::ios::binary);
+        std::string got((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        EXPECT_EQ(got, std::string("\x00\x10\x01\x02\x03\x04", 6));
+    }
+    t.run(sic(0x12, {0, 1, 0x00, 0x10, 0x04, 0x10}, "OUT.PRG"));
+    EXPECT_EQ(t.status, std::string("\x02", 1));
+
+    // CHKIN: 32 bytes first; an abort after 10 leaves the rest for the next CHKIN
+    t.run(sic(0x13, {2, 0}, "DATA.SEQ"));
+    EXPECT_EQ(t.status, std::string(""));
+    t.push(sic(0x15, {2}));
+    EXPECT_EQ(t.r(0xDF1C) & 0x30, 0x30);                    // more to come
+    std::string got;
+    for (int i = 0; i < 10; ++i) got += (char)t.r(0xDF1E);
+    t.w(0xDF1C, 0x04);                                      // abort: 10 taken
+    EXPECT_EQ(t.r(0xDF1C) & 0x30, 0x00);
+    t.push(sic(0x15, {2}));
+    t.readPart();
+    EXPECT_EQ(t.data.size(), 32u);
+    EXPECT_EQ((uint8_t)t.data[0], 10);                      // byte 10 next
+    EXPECT_EQ(t.status, std::string(""));
+    t.w(0xDF1C, 0x02);                                      // accepted: the next 256
+    t.readPart();
+    EXPECT_EQ(t.data.size(), 256u);
+    EXPECT_EQ((uint8_t)t.data[0], 42);
+    EXPECT_EQ(t.status, std::string("\x00", 1));
+    t.w(0xDF1C, 0x02);
+    t.readPart();                                           // the last 2 (298, 299)
+    EXPECT_EQ(t.data, std::string("\x2A\x2B", 2));
+    EXPECT_EQ(t.r(0xDF1C) & 0x30, 0x20);                    // the last part
+    t.w(0xDF1C, 0x04);                                      // ended by an abort, all taken
+    t.run(sic(0x14, {2}));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+
+    // CHKOUT: open a SEQ for writing on 3, data, close
+    t.run(sic(0x16, {0xF3, 0}, "NOTE.SEQ,S,W"));
+    t.run(sic(0x16, {3, 0}, "HI THERE"));
+    EXPECT_EQ(t.status, std::string("00,OK"));
+    t.run(sic(0x16, {0xE3, 0}));
+    {
+        std::ifstream f(root + "/NOTE.SEQ", std::ios::binary);
+        std::string note((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        EXPECT_EQ(note, std::string("HI THERE"));
+    }
+    // The command channel: a scratch, then its status by CHKIN 15
+    t.run(sic(0x16, {15, 0}, "S:NOTE.SEQ"));
+    t.push(sic(0x15, {15}));
+    t.readPart();
+    EXPECT_EQ(t.data.substr(0, 3), std::string("01,"));      // FILES SCRATCHED
+    t.w(0xDF1C, 0x04);
+    EXPECT_TRUE(!fs::exists(root + "/NOTE.SEQ"));
+    // Not modelled: the partition and name commands
+    t.run(sic(0x20, {3}, "GAMES:/Usb0/games"));
+    EXPECT_EQ(t.status, std::string("\x04", 1));
+    fs::remove_all(root);
 }

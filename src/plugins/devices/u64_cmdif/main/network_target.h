@@ -58,7 +58,7 @@ public:
     void command(const std::vector<uint8_t>& cmd, UciReply& r) override;
     void more(UciReply& r) override;
     bool poll(UciReply& r) override;
-    void abort() override;
+    void abort(int taken = 0) override;
     void c64Reset() override;
 
     void setEnabled(bool on) { m_enabled = on; }

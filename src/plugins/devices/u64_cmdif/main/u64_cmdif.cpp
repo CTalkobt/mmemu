@@ -1,6 +1,7 @@
 #include "u64_cmdif.h"
 #include "ultimate_dos.h"
 #include "network_target.h"
+#include "softiec_target.h"
 #include "plugins/devices/reu/main/reu.h"
 #include "plugins/devices/iec_drive/main/iec_drive.h"
 #include <cstdio>
@@ -53,6 +54,7 @@ U64CommandInterface::U64CommandInterface() {
     m_net = net.get();
     m_targets[3] = std::move(net);
     m_targets[4] = std::make_unique<ControlTarget>();
+    m_targets[5] = std::make_unique<SoftIecTarget>(m_host);
     m_host.reuRam = [this]() -> std::vector<uint8_t>* {
         auto* reu = dynamic_cast<Reu*>(m_reu);
         return reu ? &reu->ram() : nullptr;
@@ -66,6 +68,11 @@ void U64CommandInterface::setLinkedDevice(const char* as, IOHandler* dev) {
     if (a == "reu") m_reu = dev;
     else if (a == "driveA") m_host.drives[0] = dynamic_cast<IecDrive*>(dev);
     else if (a == "driveB") m_host.drives[1] = dynamic_cast<IecDrive*>(dev);
+    else if (a == "softiec") {
+        m_host.softIec = dynamic_cast<IecDrive*>(dev);
+        std::string err;
+        setSoftIec(m_host.softIecMode == 1 ? "on" : m_host.softIecMode == 2 ? "off" : "uci", err);
+    }
 }
 
 // command_protocol.vhd's reset; the menu's setting stays (the firmware
@@ -90,7 +97,7 @@ uint8_t U64CommandInterface::statusRegister() const {
 bool U64CommandInterface::ioPeek(IBus*, uint32_t addr, uint8_t* val) {
     if (!active() || (addr & 0xFFF8) != m_base) return false;
     switch (addr & 7) {
-        case 3: *val = 0x00; break;                                         // SoftIEC bus ID (off)
+        case 3: *val = softIecId(); break;                                  // the Software IEC drive's number
         case 4: *val = statusRegister(); break;
         case 5: *val = irqActive() ? 0x49 : 0xC9; break;
         case 6: *val = responseValid() ? m_resp[(size_t)m_respPtr] : 0x00; break;
@@ -116,8 +123,9 @@ bool U64CommandInterface::ioRead(IBus* bus, uint32_t addr, uint8_t* val) {
     return true;
 }
 
-bool U64CommandInterface::ioWrite(IBus*, uint32_t addr, uint8_t v) {
+bool U64CommandInterface::ioWrite(IBus* bus, uint32_t addr, uint8_t v) {
     if (!active() || (addr & 0xFFF8) != m_base) return false;
+    if (bus && !m_dmaGiven) m_host.dma = bus;
     switch (addr & 7) {
         case 4:
             control(v);
@@ -179,10 +187,11 @@ void U64CommandInterface::copyResult(const UciReply& r) {
 // CommandInterface::handle_event: an abort, then data accepted, then a new command
 void U64CommandInterface::service() {
     if (m_hsAbort) {
+        const int taken = m_respPtr;                        // read before the reset rewinds it
         handshakeReset();
         m_deferred = false;
         setTickNeeded(false);
-        if (m_target >= 0) m_targets[(size_t)m_target]->abort();
+        if (m_target >= 0) m_targets[(size_t)m_target]->abort(taken);
     }
     if (m_hsAcc) {
         if (m_target >= 0) {
@@ -235,6 +244,26 @@ void U64CommandInterface::finishDeferred() {
     updateIrq();
 }
 
+// announce_kernal_device: the drive's number while the command interface
+// serves it (UCI only or enabled), else 31 (KERNAL_DEVICE_NONE)
+uint8_t U64CommandInterface::softIecId() const {
+    if (!m_host.softIec || m_host.softIecMode == 2) return 31;
+    return (uint8_t)(m_host.softIec->unit() & 0x1F);
+}
+
+// The menu's "IEC Drive": UCI only (the target serves the drive, the bus
+// doesn't see it), enabled (on the bus too) or disabled
+bool U64CommandInterface::setSoftIec(const std::string& mode, std::string& err) {
+    int m;
+    if (mode == "uci") m = 0;
+    else if (mode == "on" || mode == "enabled") m = 1;
+    else if (mode == "off" || mode == "disabled") m = 2;
+    else { err = "the Software IEC drive is uci (UCI only), on or off"; return false; }
+    m_host.softIecMode = m;
+    if (m_host.softIec) m_host.softIec->setOption("power", m == 1 ? "on" : "off", err);
+    return true;
+}
+
 bool U64CommandInterface::setCartridge(IC64Cartridge* cart) {
     using namespace c64cart_io;
     const uint16_t require = cart ? cart->ioRequire() : 0, prohibit = cart ? cart->ioProhibit() : 0;
@@ -277,7 +306,16 @@ bool U64CommandInterface::setOption(const std::string& key, const std::string& v
         else { err = "the network target is on or off"; return false; }
         return true;
     }
-    err = "the command interface's options are enabled (on, off), root (a host directory), volume, home and network (on, off)";
+    if (key == "softiec") return setSoftIec(value, err);
+    if (key == "softiecFolder" || key == "softiecUnit") {
+        if (!m_host.softIec) { err = "this machine has no Software IEC drive"; return false; }
+        if (key == "softiecUnit") return m_host.softIec->setOption("unit", value, err);
+        const char* home = getenv("HOME");
+        const std::string dir = (value.rfind("~/", 0) == 0 && home) ? std::string(home) + value.substr(1) : value;
+        if (!m_host.softIec->mountDisk(m_host.softIec->unit(), dir)) { err = "no such folder: " + dir; return false; }
+        return true;
+    }
+    err = "the command interface's options are enabled (on, off), root (a host directory), volume, home, network (on, off), softiec (uci, on, off), softiecFolder and softiecUnit";
     return false;
 }
 
@@ -297,6 +335,11 @@ std::string U64CommandInterface::summary() const {
         if (d) s += "  DOS " + std::to_string(t) + " path: " + d->path() + "\n";
     }
     s += "  Network: " + m_net->summary() + "\n";
+    if (m_host.softIec) {
+        static const char* const MODES[3] = {"UCI only", "on (and on the bus)", "off"};
+        s += std::string("  Software IEC: ") + MODES[m_host.softIecMode] + ", unit " + std::to_string(m_host.softIec->unit()) +
+             ", " + m_host.softIec->getMountedDiskPath(m_host.softIec->unit()) + "\n";
+    }
     s += std::string("  REU: ") + (m_reu ? "fitted" : "none") + "\n";
     for (int i = 0; i < 2; ++i)
         if (m_host.drives[i]) s += "  " + m_host.drives[i]->statusLine();
@@ -311,11 +354,18 @@ bool U64CommandInterface::deviceCommand(const std::string& verb, const std::vect
     } else if (args.size() == 1 && (args[0] == "on" || args[0] == "off")) {
         setOption("enabled", args[0], err);
         out = summary();
+    } else if (args.size() == 2 && args[0] == "softiec") {
+        if (setSoftIec(args[1], err)) out = summary();
+        else out = "Error: " + err + "\n";
+    } else if (args.size() == 3 && args[0] == "softiec" && (args[1] == "folder" || args[1] == "unit")) {
+        if (setOption(args[1] == "folder" ? "softiecFolder" : "softiecUnit", args[2], err)) out = summary();
+        else out = "Error: " + err + "\n";
     } else if (args.size() == 2 && (args[0] == "root" || args[0] == "volume" || args[0] == "home" || args[0] == "network")) {
         if (setOption(args[0], args[1], err)) out = summary();
         else out = "Error: " + err + "\n";
     } else {
-        out = "Usage: uci [on|off] | uci root <host directory> | uci volume <name> | uci home <path> | uci network on|off\n";
+        out = "Usage: uci [on|off] | uci root <host directory> | uci volume <name> | uci home <path> | uci network on|off\n"
+              "       uci softiec uci|on|off | uci softiec folder <host dir> | uci softiec unit <8-30>\n";
     }
     return true;
 }

@@ -70,6 +70,9 @@ public:
     /** CLI "drives": no arguments, a line about this drive; "<name> <option> <value>" sets one. */
     bool deviceCommand(const std::string& verb, const std::vector<std::string>& args, std::string& out) override;
     int unit() const { return m_dos->unit(); }
+    /** The DOS answering in dos mode (a host folder or the mounted image), for
+     *  the C64 Ultimate's Software IEC target, which bypasses the bus. */
+    ICbmDos& dos() { return *m_dos; }
     bool powered() const { return m_powered; }
     int driveType() const { return m_type; }
     bool imageMounted() const;

@@ -136,16 +136,19 @@ uci root ~/c64files     the host directory Ultimate DOS sees as /Usb0/
 uci volume Usb1         the volume's name (default Usb0)
 uci home /Usb0/games/   the home directory (DOS_CMD_COPY_HOME_PATH)
 uci network on          the network target on the host's network (off by default)
+uci softiec on          the Software IEC drive: uci (UCI only, the default), on (on the bus too), off
+uci softiec folder ~/c64   the host folder it serves (default: the folder mmemu runs in)
+uci softiec unit 10     its device number, 8-30 (default 11)
 uci                     the state, the DOS paths, the volume and the network
 ```
 
-The machine JSON sets the same options on the `UCI` device (`enabled`, `root`, `volume`, `home`, `network`).
+The machine JSON sets the same options on the `UCI` device (`enabled`, `root`, `volume`, `home`, `network`, `softiec`, `softiecFolder`, `softiecUnit`).
 
 **Registers** (`command_protocol.vhd`):
 
 | Addr | Read | Write |
 |------|------|-------|
-| `$DF1B` | SoftIEC bus ID (`$00`: SoftIEC off) | - |
+| `$DF1B` | the Software IEC drive's device number (31 with the drive off) | - |
 | `$DF1C` | status: 7 data, 6 status, 5-4 state, 3 error, 2 abort, 1 accepted, 0 new command | control: 7 DMA, 6 trigger, 5 IRQ, 3 clear error, 2 abort, 1 data accepted, 0 push command |
 | `$DF1D` | `$C9` (`$49` with the IRQ on) | command byte |
 | `$DF1E` | response data (`$00` when empty) | - |
@@ -169,7 +172,8 @@ The machine JSON sets the same options on the `UCI` device (`enabled`, `root`, `
   - Not modelled: creating REL or GEOS files in an image, and GEOS files as CVT (they read as their block chain); D81 partitions and subdirectories; directories created in an image (`ACCESS DENIED`); an image open in a drive and changed here at the same time; the RAM disk commands, which answer `21,UNKNOWN COMMAND`.
 - **4: Control** (`control_target.cc`): identify (`CONTROL TARGET V1.1`) and the hardware info's product, `Ultimate 64-II` (the Elite-II board's name; unverified on a C64U). Its other commands act on the Ultimate's own hardware and answer `21,UNKNOWN COMMAND`.
 - **3: Network** (`network_target.cc`): TCP and UDP sockets, on the host's own network stack. Off until `uci network on`, because a program then reaches the host's network. See Network below.
-- **Others** (SoftIEC, HTTP) answer as an absent target does: identify gives `NO TARGET`.
+- **5: Software IEC** (`softiec_target.cc`): LOAD, SAVE and the channel calls straight into the Software IEC drive, bypassing the serial bus. See Software IEC below.
+- **Others** (HTTP) answer as an absent target does: identify gives `NO TARGET`.
 
 Network commands that use a socket run in order on a worker thread, as on the Ultimate, and the state reads busy until each finishes. The rest answer at once. The DMA and trigger bits (the Ultimate holding the C64 while it works) do nothing.
 
@@ -201,6 +205,33 @@ The network target's commands (the command's second byte):
 - **With the network off** there is no interface: a name doesn't resolve (`84,UNRESOLVED HOST`) and a connect to an address fails as with no route (`11,ERROR ON CONNECT: 118`).
 - **A C64 reset** closes every socket the program opened. An aborted command is cancelled; a socket it opened is closed.
 - Not modelled: the firmware's limit of 8 queued UDP datagrams over all sockets (the host's kernel keeps its own queue), its four job slots, and multicast.
+
+### Software IEC
+
+The Ultimate's Software IEC drive is a drive of its firmware's own that serves files from its storage. mmsim's is a third serial-bus drive, `SoftIEC`, serving a host folder through the same DOS as drives A and B in dos mode. As in the firmware's menu ("IEC Drive"), it is in one of three modes:
+
+- **UCI only** (the default): the command interface's target 5 reaches it; the serial bus doesn't see it.
+- **On**: on the serial bus as well, at its device number (default 11, "Soft Drive Bus ID").
+- **Off**: neither. Every target 5 command answers `$05`.
+
+`$DF1B` gives its device number while the command interface serves it, and 31 when it is off (`announce_kernal_device`). The Ultimate's HyperSpeed KERNAL reads it to send that device's calls through target 5.
+
+Target 5's commands (the second byte; `doc/uci_softiec_target` v1.0). Its statuses are single bytes:
+
+| Cmd | Name | Command | Reply | Status |
+|-----|------|---------|-------|--------|
+| `$01` | IDENTIFY | | `SOFTWARE IEC TARGET V1.0` | `00,OK` |
+| `$10` | LOAD_SU | sa, verify, address LE, end LE, name | the file's address LE | `$00`, `$01` not found |
+| `$11` | LOAD_EX | sa, verify | | `$00` + the end address LE; verify: `$00` or `$80` |
+| `$12` | SAVE | verify, sa, start LE, end LE, name | | `$00`, `$02` save error |
+| `$13` | OPEN | sa, -, name | | none |
+| `$14` | CLOSE | sa | | `00,OK` |
+| `$15` | CHKIN | sa | the channel's data | none, then `$00` |
+| `$16` | CHKOUT | sa (`$Fx` open, `$Ex` close), -, data | | `00,OK` |
+
+- LOAD_SU opens the file on channel 0 and gives its address. With secondary address 0 the load goes to the address given instead. LOAD_EX then loads the rest into memory (or compares it), up to `$FFFF`, and closes the file. SAVE writes the address and the memory from start up to end. Both move bytes through the C64's address space as the Ultimate's DMA does.
+- CHKIN reads ahead: the first part has up to 32 bytes, each later part (data more) up to 256. A program ends a CHKIN by aborting it, and the bytes it didn't read stay for the next CHKIN: the abort tells the target how many it read (the response pointer).
+- Not modelled: the firmware's partition and name commands (`$20`-`$23`: add and delete partition, FAT name, IEC name), which aren't in the v1.0 document; they answer `$04`, the target's unknown command.
 
 ---
 
@@ -254,4 +285,4 @@ The freezers (Action Replay, Atomic Power, Retro Replay, Final Cartridge I and I
 
 ## Still to do (#425)
 
-- The command interface's SoftIEC and HTTP targets.
+- The command interface's HTTP target.
