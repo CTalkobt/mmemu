@@ -103,6 +103,13 @@ The CIA's IRQ reaches the CPU, as on the real board (the 1571 DOS's IRQ handler 
 
 The DOS starts in 1541 mode, as on a C64. `U0>M1` puts it in 1571 mode, reading both sides; so does a C128's fast serial byte. Images: D64, G64 and P64 (side 1 has no flux), D71 (35 tracks a side; side 1's headers carry track numbers 36-70, in tracks 1-35's speed zones and skew), G71 (`GCR-1571`: side 0's 84 half-tracks, then side 1's). A D71's tracks go back to the file as a D64's do.
 
+**MFM disks** (#552) go to the WD1770: IMG (a raw dump of 512-byte sectors, its geometry from its size: IBM PC 160, 180, 320 and 360 KB, Kaypro II 200 KB and Kaypro 4 400 KB with side 1 numbered 10-19, as the IEEE-488 drives' `openRaw`) and DMK. The WD1770 shares the head:
+- The 6522's stepper moves it, since the WD's step outputs aren't wired.
+- VIA1 PA2 picks the side.
+- VIA2 PB2 turns the motor.
+
+The GCR circuit reads noise from such a disk. Sectors the WD1770 writes go back into the file half a second after it settles, or on eject. Mounting one on a true drive makes it a 1571. The DOS reaches them through its burst commands (C128 CP/M).
+
 ## The 1581
 
 `roms/c64/dos1581.bin`: 318045-02 (the C64 Ultimate's `roms/1581.bin`; the CBM archive's `1581-rom.318045-02.bin`). The 1581 runs at 2 MHz.
@@ -146,7 +153,7 @@ The head turns the track's 1 cells into flux reversals at the density the track 
 
 ## Not yet
 
-- Fast serial at the bit level; the 1571's MFM disks (its WD1770 never has a disk); the 1581's raw tracks beyond what FloppyDisk holds (no G81/MFM G64 images).
+- Fast serial at the bit level; IMD images on the 1571; the 1581's raw tracks beyond what FloppyDisk holds (no G81/MFM G64 images).
 - Parallel cables.
 
 ## Tests

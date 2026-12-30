@@ -31,7 +31,9 @@
  */
 
 /** Disk image file formats. */
-enum class FloppyFormat { Auto, JVC, VDK, DMK, JV1, JV3, D81 };
+/** IMG: a raw MFM sector dump, its geometry from its size (IBM PC 160-360
+ *  KB, Kaypro II and 4): asked for by name only, never detected. */
+enum class FloppyFormat { Auto, JVC, VDK, DMK, JV1, JV3, D81, IMG };
 
 /** One raw track. */
 struct FloppyTrack {
@@ -160,4 +162,5 @@ private:
     std::vector<uint8_t> m_vdkHeader;       // VDK header bytes as loaded
     bool m_dmkSingleDensity = false;        // DMK flag $40: FM bytes not doubled
     std::vector<uint8_t> m_d81Errors;       // a D81's error bytes as loaded
+    int m_imgSide1First = 1;                // IMG: side 1's first sector ID
 };

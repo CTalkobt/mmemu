@@ -1,6 +1,7 @@
 #include "test_harness.h"
 #include "plugins/devices/drive1541/main/gcr.h"
 #include <cstdlib>
+#include <unistd.h>
 #include <vector>
 
 // GCR (#341): a track encoded as the 1541 formats it decodes back to its
@@ -168,6 +169,75 @@ TEST_CASE(drive1541_ii_model) {
     two.tick(2000000);
     ASSERT_EQ(runJob(two, 0xB0, 18, 0), 1);
     ASSERT_EQ(runJob(two, 0x80, 1, 3, 4), 1);
+    std::remove(path.c_str());
+}
+
+// A 1571's MFM disk (#552): a 360 KB IMG goes to its WD1770, which reads
+// under the head the 6522's stepper moves, on the side VIA1 PA2 picks, with
+// VIA2 PB2's motor; a sector written goes back into the file
+TEST_CASE(drive1571_mfm_img) {
+    Drive1541 d(8, 1571);
+    if (!d.romLoaded()) return;
+    const char* tmp = std::getenv("TMPDIR");
+    const std::string path = std::string(tmp ? tmp : "/tmp") + "/mmemu_1571_mfm_" + std::to_string((long)getpid()) + ".img";
+    std::vector<uint8_t> img(368640);
+    for (size_t i = 0; i < img.size(); ++i) img[i] = (uint8_t)((i / 512) * 3 + (i % 512));
+    { std::ofstream o(path, std::ios::binary); o.write((const char*)img.data(), (std::streamsize)img.size()); }
+    ASSERT(!Drive1541(8, 1541).mountDisk(8, path));   // a 1541 has no MFM
+    ASSERT(d.mountDisk(8, path));
+    d.reset();
+    d.setDdr(0x3F);
+    d.writePort(0x00);
+    d.tick(2000000);
+    IBus* b = d.bus();
+    b->write8(0x1C00, (uint8_t)(b->peek8(0x1C00) | 0x04));      // the motor
+    // Down to cylinder 3 (half-track 6, which the drive shows as track 4)
+    auto trackNow = [&] { int t, s; bool l; d.getDiskStatus(8, t, s, l); return t; };
+    for (int i = 0; i < 100 && trackNow() != 4; ++i) {
+        const uint8_t pb = b->peek8(0x1C00);
+        b->write8(0x1C00, (uint8_t)((pb & ~3) | ((pb - 1) & 3)));
+        d.tick(3000);
+    }
+    ASSERT_EQ(trackNow(), 4);
+    auto readSector = [&](int cyl, int side, int id) {
+        b->write8(0x1803, (uint8_t)(b->peek8(0x1803) | 0x04));
+        b->write8(0x1801, (uint8_t)((b->peek8(0x1801) & ~0x04) | (side << 2)));
+        b->write8(0x2001, (uint8_t)cyl);
+        b->write8(0x2002, (uint8_t)id);
+        b->write8(0x2000, 0x88);                          // READ SECTOR, no spin-up
+        std::vector<uint8_t> got;
+        for (int i = 0; i < 400000 && got.size() < 600; ++i) {
+            d.tick(1);
+            const uint8_t st = b->peek8(0x2000);
+            if (st & 0x02) got.push_back(b->read8(0x2003));
+            else if (i > 100 && !(st & 0x01)) break;
+        }
+        return got;
+    };
+    auto expect = [&](int cyl, int side, int id) {
+        const size_t lba = (size_t)(cyl * 2 + side) * 9 + (size_t)(id - 1);
+        return std::vector<uint8_t>(img.begin() + (std::ptrdiff_t)(lba * 512), img.begin() + (std::ptrdiff_t)(lba * 512 + 512));
+    };
+    ASSERT(readSector(3, 0, 5) == expect(3, 0, 5));
+    ASSERT(readSector(3, 1, 9) == expect(3, 1, 9));
+    // WRITE SECTOR: cylinder 3, side 1, sector 2, back into the IMG on eject
+    b->write8(0x2001, 3);
+    b->write8(0x2002, 2);
+    b->write8(0x2000, 0xA8);
+    int n = 0;
+    for (int i = 0; i < 400000 && n < 512; ++i) {
+        d.tick(1);
+        if (b->peek8(0x2000) & 0x02) { b->write8(0x2003, (uint8_t)(0xA5 ^ n)); ++n; }
+    }
+    ASSERT_EQ(n, 512);
+    d.tick(20000);
+    d.ejectDisk(8);
+    std::ifstream f(path, std::ios::binary);
+    std::vector<uint8_t> back((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    ASSERT_EQ(back.size(), img.size());
+    const size_t at = (size_t)((3 * 2 + 1) * 9 + 1) * 512;
+    for (int i = 0; i < 512; ++i) ASSERT_EQ((int)back[at + (size_t)i], (0xA5 ^ i) & 0xFF);
+    ASSERT_EQ((int)back[at - 1], (int)img[at - 1]);
     std::remove(path.c_str());
 }
 

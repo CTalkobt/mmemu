@@ -238,7 +238,7 @@ private:
 
     // The disk
     std::string m_path;
-    enum class Image { None, Gcr, D64, D71, D81 };
+    enum class Image { None, Gcr, D64, D71, D81, Mfm };   // Mfm: a 1571's IMG or DMK
     Image m_kind = Image::None;
     bool m_d64Errors = false;
     int m_d64Tracks = 0;                       // tracks a side of the D64/D71
@@ -283,5 +283,8 @@ private:
     bool m_byteReady = false;                  // 1571: VIA1 PA7's latch (true = a byte)
     // 1581
     bool m_diskChanged = true;                 // CIA PA7 low
-    uint64_t m_d81FlushAt = 0;                 // drive units: write the D81 back
+    uint64_t m_d81FlushAt = 0;                 // drive units: write the D81 (or 1571 MFM image) back
+    int m_wdCyl = -1;                          // 1571: the cylinder the WD1770's head was put on
+    bool m_wdMotor = false;                    // 1571: VIA2 PB2 as the WD1770's drive motor
+    bool mountMfm(const std::string& ext, std::vector<uint8_t>& data);
 };

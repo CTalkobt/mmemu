@@ -507,7 +507,7 @@ bool IecDrive::mountDisk(int unit, const std::string& path) {
         const std::string ext = diskfile::imageExt(path);
         int model = m_true->model();
         if (ext == "d81") model = 1581;
-        else if (ext == "d71" || ext == "g71") model = 1571;
+        else if (ext == "d71" || ext == "g71" || ext == "img" || ext == "dmk") model = 1571;   // MFM: the 1571's WD1770
         else if ((ext == "d64" || ext == "g64" || ext == "p64") && model == 1581) model = 1541;
         if (!Drive1541::takesImage(model, ext)) return false;
         std::string err;

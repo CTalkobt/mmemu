@@ -289,7 +289,7 @@ int Drive1541::parseModel(const std::string& s) {
 bool Drive1541::takesImage(int model, const std::string& ext) {
     if (model == 1581) return ext == "d81";
     if (ext == "d64" || ext == "g64" || ext == "p64") return true;
-    return model == 1571 && (ext == "d71" || ext == "g71");
+    return model == 1571 && (ext == "d71" || ext == "g71" || ext == "img" || ext == "dmk");
 }
 
 bool Drive1541::loadRom(const std::string& path) {
@@ -386,8 +386,9 @@ void Drive1541::tick(uint64_t cycles) {
     // The drive stays up to an instruction behind; the computer's accesses
     // to the port bring it up to their time
     while (m_clock + 16 <= m_target) stepCpu();
-    // A D81 the controller wrote goes back half a second after it settles
-    if (m_model == 1581) {
+    // A D81 (or a 1571's MFM disk) the controller wrote goes back half a
+    // second after it settles
+    if (m_model == 1581 || m_kind == Image::Mfm) {
         FloppyDisk* d = m_wd->disk(0);
         if (!d || !d->dirty() || m_wd->busy()) m_d81FlushAt = 0;
         else if (!m_d81FlushAt) m_d81FlushAt = m_devClock + 1000000;
@@ -421,7 +422,18 @@ void Drive1541::runDevicesTo(uint64_t t) {
         } else {
             m_via1->tick(1);
             m_via2->tick(1);
-            if (m_model == 1571) { m_cia->tick(1); m_wd->tick(u); }
+            if (m_model == 1571) {
+                // The WD1770 shares the head: the 6522's stepper moves it
+                // (the WD's step outputs aren't wired) and VIA2 PB2 turns
+                // the motor
+                const int cyl = m_halfTrack / 2;
+                if (cyl != m_wdCyl) { m_wd->setDriveCylinder(0, cyl); m_wdCyl = cyl; }
+                const bool mo = (m_via2B->effective() & 0x04) != 0;
+                if (mo != m_wdMotor) { m_wd->setMotor(mo); m_wdMotor = mo; }
+                m_wd->setSide(m_side);
+                m_cia->tick(1);
+                m_wd->tick(u);
+            }
             diskStep(u);
         }
         m_devClock += u;
@@ -683,7 +695,8 @@ bool Drive1541::mountDisk(int unit, const std::string& path) {
     if (!diskfile::read(path, data)) return false;
     ejectDisk(unit);
     bool protect = false;
-    if (ext == "d81" ? !mountD81(data) : !mountGcr(ext, data, protect)) {
+    const bool mfm = ext == "img" || ext == "dmk";
+    if (ext == "d81" ? !mountD81(data) : mfm ? !mountMfm(ext, data) : !mountGcr(ext, data, protect)) {
         m_tracks.assign(168, {});
         m_kind = Image::None;
         return false;
@@ -702,6 +715,20 @@ bool Drive1541::mountD81(std::vector<uint8_t>& data) {
     if (!disk) return false;
     m_wd->insertDisk(0, std::move(disk));
     m_kind = Image::D81;
+    return true;
+}
+
+// A 1571's MFM disk (#552): the WD1770 reads it; the GCR circuit sees no
+// tracks (noise)
+bool Drive1541::mountMfm(const std::string& ext, std::vector<uint8_t>& data) {
+    std::string err;
+    auto disk = FloppyDisk::fromBytes(data, ext == "dmk" ? FloppyFormat::DMK : FloppyFormat::IMG, &err);
+    if (!disk) return false;
+    m_tracks.assign(168, {});
+    m_dirty.assign(168, false);
+    m_wd->insertDisk(0, std::move(disk));
+    m_wdCyl = -1;
+    m_kind = Image::Mfm;
     return true;
 }
 
@@ -803,8 +830,8 @@ void Drive1541::flushTrack() {
 void Drive1541::flushD81() {
     FloppyDisk* d = m_wd->disk(0);
     m_d81FlushAt = 0;
-    if (m_kind != Image::D81 || !d || !d->dirty() || m_path.empty()) return;
-    const std::vector<uint8_t> bytes = d->toBytes(FloppyFormat::D81);
+    if ((m_kind != Image::D81 && m_kind != Image::Mfm) || !d || !d->dirty() || m_path.empty()) return;
+    const std::vector<uint8_t> bytes = d->toBytes(FloppyFormat::Auto);
     if (diskfile::patch(m_path, bytes, 0, bytes.size())) d->clearDirty();
 }
 
