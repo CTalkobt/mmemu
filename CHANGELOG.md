@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### Serial monitor: runs the machine and reports stops (#571), 28-bit addresses (#570)
+
+- The serial monitor server runs the machine while the client lets it, as the MEGA65's monitor does: `T0` runs it (in real time unless `--speed max`), `T1`/`T2` stop it, a bare `T` steps one instruction. A breakpoint or write watch hit stops it and prints `!` and the registers, unprompted. `!` resets the machine. Each client starts with it stopped.
+- An address with more than 4 hex digits is a 28-bit address on the machine's widest bus: on the MEGA65, `$FFD3xxx` reaches the I/O registers and `$0000D000` bank 0's RAM, as on the hardware's monitor. Four digits or fewer stay the CPU's view.
+
 ### C128: C64 cartridges, page pointers in C64 mode (#543), the light pen (#542)
 
 - The light pen (#542): CIA1 PB4 low latches the VDC's R16/R17 and sets its status bit 6 (cleared by reading R16/R17), and the VIC-IIe's light pen.

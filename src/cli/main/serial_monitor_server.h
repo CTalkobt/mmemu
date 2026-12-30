@@ -4,6 +4,8 @@
 #include <thread>
 #include <atomic>
 #include <memory>
+#include <sstream>
+#include "libcore/main/machine_speed.h"
 
 class ICore;
 class IBus;
@@ -72,6 +74,17 @@ private:
     std::unique_ptr<std::thread> m_listenerThread;
     int m_listenSocket = -1;
 
+    // Running (#571): the server runs the machine while the client hasn't
+    // stopped it (`T0` runs, `T1`/`T2` stop, as the MEGA65's monitor does).
+    // It starts stopped. A breakpoint or watch hit stops it and announces
+    // itself unprompted: "!" and the registers.
+    std::atomic<bool> m_cpuRunning{false};
+    machine_speed::RealTimePacer m_pacer;
+    /** Runs the machine for a few milliseconds; a stop's notice, or "". */
+    std::string runSlice();
+    /** Starts or stops the machine. */
+    std::string setRunning(bool run);
+
     // Current UART divisor (affects baud rate simulation)
     uint32_t m_uartDivisor = 20; // Default 2,000,000 bps
 
@@ -102,6 +115,15 @@ private:
     std::string cmd_flagwatch(const std::string& flag);          // E
     std::string cmd_interrupts(const std::string& cmd);          // I
     std::string cmd_cpu_memory();                                // @
+    std::string cmd_reset();                                     // !
+
+    // Addresses (#570): typed with more than 4 hex digits, a 28-bit address
+    // on the machine's widest bus (the MEGA65's physical bus, where
+    // $FFD3xxx is I/O, as on the hardware's monitor); else the CPU's view
+    bool parseAddr(std::istringstream& ss, uint32_t& addr);
+    IBus* busFor(uint32_t addr) const;
+    bool m_lastWide = false;              // the last parsed address was 28-bit
+    bool m_memWide = false;               // M's continuation address is
 
     // Helper: format address for 28-bit display
     std::string formatAddr(uint32_t addr);
