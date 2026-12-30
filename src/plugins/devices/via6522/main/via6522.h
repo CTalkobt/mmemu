@@ -21,6 +21,8 @@ public:
     }
     VIA6522(const std::string& name, uint32_t baseAddr);
     virtual ~VIA6522() = default;
+    /** CA1's level as a peripheral holds it at power-on: no edge, no flag. */
+    void setCa1Level(bool level) { m_ca1Conduit.m_level = level; m_ca1Prev = level; }
     ISignalLine* getSignalLine(const char* name) override {
         std::string n(name);
         if (n == "ca1") return &m_ca1Conduit;

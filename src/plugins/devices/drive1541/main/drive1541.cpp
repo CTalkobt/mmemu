@@ -339,6 +339,11 @@ void Drive1541::reset() {
     m_driveEvents.clear();
     m_hostSeen = m_host;
     m_driveSeen = m_drive;
+    // ATN as it is now, through the 7406 to VIA1 CA1 (asserted = high) and
+    // the 1571/1581's CIA FLAG: without an edge, so the first ATN after
+    // power-on is one even if the computer never asserted it before
+    m_atnSeen = m_hostSeen.atn;
+    m_via1->setCa1Level(m_atnSeen);
 }
 
 // ---------------------------------------------------------------------------

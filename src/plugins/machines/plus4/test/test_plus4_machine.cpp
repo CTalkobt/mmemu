@@ -8,6 +8,7 @@
 #include "libdebug/main/gfx_view.h"
 #include "libdevices/main/ivideo_inspect.h"
 #include <set>
+#include "plugins/devices/iec_drive/main/iec_drive.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -413,5 +414,35 @@ TEST_CASE(plus4_cartridge_formats) {
     crt[0x17] = 1;                                 // hardware type 1 (Magic Cart)
     ASSERT(!plus4::insertCartridge(m, crt, "magic.crt", err));
     ASSERT(err.find("hardware type 1") != std::string::npos);
+    delete m;
+}
+
+// The true 1541 on the Plus/4's serial port (#546): LOAD"$",8 through the
+// drive's own CPU and DOS ROM, as in DOS mode. The 7501 port's lines reach
+// it as a C64's CIA2 port A would, and its first ATN after power-on counts
+// though the Plus/4 never asserted ATN before
+TEST_CASE(plus4_true_1541_loads) {
+    std::string err;
+    MachineDescriptor* m = plus4::create(plus4::Model::Plus4, false, &err);
+    if (!m) { printf("  (skipped: %s)\n", err.c_str()); return; }
+    auto* drive = dynamic_cast<IecDrive*>(m->ioRegistry->findHandler("Drive8"));
+    ASSERT(drive != nullptr);
+    std::string e;
+    if (!drive->setOption("mode", "true", e)) { printf("  (skipped: %s)\n", e.c_str()); delete m; return; }
+    ASSERT(drive->trueDrive());
+    ASSERT(drive->mountDisk(8, "tests/resources/1541-demo.d64"));
+    m->onReset(*m);
+    run(m, 6000000);
+    keyboard(m)->enqueueText("LOAD\"$\",8\n");
+    IBus* bus = m->cpus[0].dataBus;
+    for (int i = 0; i < 60 && (bus->peek8(0x2D) | bus->peek8(0x2E) << 8) == 0x1003; ++i) run(m, 1000000);
+    run(m, 2000000);
+    // The directory's first line: link, line 0, reversed quote, "1541..."
+    ASSERT_EQ((int)bus->peek8(0x1001), 0x1F);
+    ASSERT_EQ((int)bus->peek8(0x1002), 0x10);
+    ASSERT_EQ((int)bus->peek8(0x1005), 0x12);
+    ASSERT_EQ((int)bus->peek8(0x1006), 0x22);
+    ASSERT_EQ((int)bus->peek8(0x1007), '1');
+    ASSERT(screenHas(m, "READY."));
     delete m;
 }

@@ -12,6 +12,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 - The PET's drive and every `IecDrive` (C64, C128, VIC-20, Plus/4, C64U) read types from a host folder: `.prg`/`.seq`/`.usr` names (listed without the extension) and VICE's P00/S00/U00/R00 containers; other files stay PRG.
 - OPEN's type letter picks among them (`64,FILE TYPE MISMATCH`); a write with no type is a SEQ on channels 2-14 (`NAME.seq`), a PRG on 0/1 (the plain name, as before). Scratch and rename go by CBM name.
 - REL files as R00 containers: records written by `PRINT#`, positioned with `P`, read a record at a time; `50,RECORD NOT PRESENT`, `51,OVERFLOW IN RECORD`.
+### Plus/4: the true 1541 answers (#546)
+
+- The Plus/4's 7501 port drives the serial bus through the drive's CIA-port interface, so `drives Drive8 mode true` reaches the true 1541 as well as mmsim's DOS-level drive: `LOAD"$",8` and fast-loaders work through its own DOS ROM.
+- 1541: VIA1 CA1 starts at the bus's ATN level at reset (`VIA6522::setCa1Level`), so the first ATN after power-on interrupts the drive even when the computer never asserted it before (the Plus/4; the C64 got away with it because its CIA starts with every line asserted).
 
 ### MEGA65: Amiga mouse, paddles, GeoRAM far writes, Ethernet debug (#558)
 
