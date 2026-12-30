@@ -67,7 +67,8 @@ The bus is wired to the PIAs and VIA as on the real board (from VICE's `petpia1.
 - Choose the folder with `disk mount 8 <folder>` (CLI or MCP; the GUI's Drive Status pane mounts images); the default is the folder mmemu runs in.
 - A missing file: the drive stays silent, as Commodore's drives do, and the PET's read times out. BASIC 4 reports `?FILE NOT FOUND ERROR`; BASIC 2's LOAD (2001) keeps retrying the timed-out read until STOP is pressed (its ROM retries timeouts).
 - A byte the PET cuts off before UNTALK (it releases NDAC with NRFD high and takes ATN) is sent again at the next TALK, as Commodore's drives do. BASIC 4's `DIRECTORY` reads two bytes per TALK this way.
-- Not yet: units other than 8 (#550), CBM file types in a host folder (a host file has none: every file lists as PRG; #551).
+- File types in a host folder: `.prg`/`.seq`/`.usr` names and P00/S00/U00/R00 containers, typed OPENs, REL files with `P` (README-IEC.md, "File types in host folders").
+- Not yet: units other than 8 (#550).
 - Tests: `test_ieee488_bus.cpp` (host folder: load, save, a cut-off byte, a missing file and the error channel, another unit not present; image: load with a wildcard, a SEQ file, the directory bytes, write protection and errors); checked from BASIC on the 2001 and 4032, and on the 4032 with a D64 and a D80 image (`DIRECTORY`, `LOAD"$",8`, `DLOAD`, `RUN`, `INPUT#` from a SEQ file, `DSAVE` giving `26,WRITE PROTECT ON`).
 
 The VIA's PB5 is the vertical retrace: low for the last 4000 cycles of each 20000-cycle frame (`frameAccumulator.retraceSignal`). The 2001's screen editor waits for it before writing to the screen.

@@ -7,6 +7,12 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### Commodore host folders: CBM file types (#551)
+
+- The PET's drive and every `IecDrive` (C64, C128, VIC-20, Plus/4, C64U) read types from a host folder: `.prg`/`.seq`/`.usr` names (listed without the extension) and VICE's P00/S00/U00/R00 containers; other files stay PRG.
+- OPEN's type letter picks among them (`64,FILE TYPE MISMATCH`); a write with no type is a SEQ on channels 2-14 (`NAME.seq`), a PRG on 0/1 (the plain name, as before). Scratch and rename go by CBM name.
+- REL files as R00 containers: records written by `PRINT#`, positioned with `P`, read a record at a time; `50,RECORD NOT PRESENT`, `51,OVERFLOW IN RECORD`.
+
 ### MEGA65: Amiga mouse, paddles, GeoRAM far writes, Ethernet debug (#558)
 
 - The control ports pass through the core's input stage (`mouse_input.vhdl`, `Mega65MouseInput`): pots sampled every 514 NTSC phi and de-jittered; `$D61B` enables or assumes Amiga mouse translation per port (quadrature counted into 1351-style pots, the right button on POTX as up, the 6 s release timeout) and reads back `mouse_debug`.

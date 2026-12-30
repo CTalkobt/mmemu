@@ -7,6 +7,7 @@ Ieee488Bus::Ieee488Bus()
     : m_ndacOut(this, &Lines::ndac), m_davOut(this, &Lines::dav), m_eoiOut(this, &Lines::eoi),
       m_atnLine(this), m_dataIn(this), m_dataOut(this), m_via(this), m_eoiIn(this) {
     m_host.setDirectoryLoadAddress(0x0401);     // a Commodore drive's directory (PET BASIC start)
+    m_host.setCbmTypes(true);                   // .seq/.usr, x00 containers, REL
 }
 
 void Ieee488Bus::reset() {
