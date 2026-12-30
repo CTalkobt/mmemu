@@ -328,9 +328,9 @@ An RS-232 cartridge (SwiftLink, Turbo232) fits the `rs232` slot, beside the RAM 
 ## Not yet emulated
 
 - VDC changes within a line (a raster line uses the registers as they are
-  when it is drawn), the light pen
+  when it is drawn), the light pen (#542)
 - Cartridges in C64 mode (EXROM/GAME), the C64 mode page 0/1 relocation
-  corner cases
+  corner cases (#543)
 - MFM disks in other image formats (raw `.img`, `.dsk`); ImageDisk tracks
-  with mixed sector sizes; cartridges in C64 mode; saving a GMod2's flash
-  and EEPROM
+  with mixed sector sizes (#544)
+- Saving a GMod2's flash and EEPROM (#545)
