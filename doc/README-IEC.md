@@ -154,7 +154,6 @@ The plugin is built as `lib/mmemu-plugin-virtual-iec.so` and loaded automaticall
 
 ## 8. Limitations
 
-- EOI (End-Or-Identify) signalling is currently simplified.
-- `VirtualIECBus` is one device (unit 8); several `IecDrive`s share a bus through `"devices"` (section 4).
-- Fast-loaders that bit-bang the bus without using standard KERNAL timing may require further refinement.
-- **Note**: Recent updates have added support for bit-streaming from `.d64` disk images (Phase 15.3 partially integrated).
+- `VirtualIECBus` is one device (unit 8). Several `IecDrive`s share a bus through `"devices"` (section 4), with the KERNAL's timing, EOI included.
+- `IecDrive`'s DOS mode answers the KERNAL's protocol only: fast-loaders and drive code (`M-E`/`M-W`) need a true drive (`mode true`, doc/README-1541.md), which runs the drive's own CPU and DOS ROM.
+- Host folders list every file as PRG (#551).

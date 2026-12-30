@@ -166,7 +166,7 @@ Multi Cart, the 1 MB cartridge, Speedy) are refused.
 
 ## Not yet emulated
 
-- Tape fast-forward/rewind timing, wobble and the motor's run-down delay
-- Fast-loaders and drive code (`M-E`/`M-W`): the drive is a DOS, not an emulated 1541 CPU
-- Bank-switching cartridges (Magic Cart, Multi Cart, 1 MB, Speedy) and the internal C2 ROMs
-- C116 and the 4 KB / 32 KB RAM variants
+- Tape fast-forward/rewind timing, wobble and the motor's run-down delay (#549)
+- Fast-loaders and drive code (`M-E`/`M-W`): the drive is a DOS. `drives Drive8 mode true` is accepted but the true 1541 doesn't answer the Plus/4 yet (#546)
+- Bank-switching cartridges (Magic Cart, Multi Cart, 1 MB, Speedy) and the internal C2 ROMs (#547)
+- The 4 KB / 32 KB RAM variants (#548)
