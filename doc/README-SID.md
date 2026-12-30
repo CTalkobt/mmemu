@@ -128,8 +128,8 @@ Because the master volume multiplies the DC as well, writing `$D418` changes the
 
 | Offset | Register | Description |
 |--------|----------|-------------|
-| $19 | POTX | Pot X: a 1351 mouse's X (C64, `expansion mouse 1351`), else $FF; no paddles (#553) |
-| $1A | POTY | Pot Y: the mouse's Y, else $FF |
+| $19 | POTX | Pot X: the selected control port's paddle or 1351 mouse (C64: CIA1 PA6 port 1, PA7 port 2, `namedPort("potSelect")`), else $FF |
+| $1A | POTY | Pot Y: likewise |
 | $1B | OSC3 | Upper 8 bits of voice 3's waveform output (or the floating DAC input) |
 | $1C | ENV3 | Voice 3 envelope level, a cycle late |
 

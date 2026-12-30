@@ -7,6 +7,16 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### C64 and VIC-20: paddles (#553)
+
+- A `paddles` device (the host mouse turns them) in the C64's `control1` and new `control2` slots and the VIC-20's new `control` slot; fire buttons on the joystick's left and right lines.
+- C64: CIA1 PA6/PA7 choose which control port's pots the SID reads, as the 4066 switches do (both: the smaller count; neither: `$FF`); a 1351 mouse fits in port 2 too.
+- VIC-20: the VIC's `$9008`/`$9009` read the paddles, `$FF` without.
+
+### C64 and VIC-20: joysticks on the keyboard's column lines (#554)
+
+- A joystick sharing the keyboard's column lines selects the columns it holds low (C64 port 2 on CIA1 port A; VIC-20 right on VIA2 PB7): keys held there show though the program selects none. `IPortDevice::addPull` gives a port device the other devices on its lines.
+
 ### Plus/4: the true 1541 answers (#546)
 
 - The Plus/4's 7501 port drives the serial bus through the drive's CIA-port interface, so `drives Drive8 mode true` reaches the true 1541 as well as mmsim's DOS-level drive: `LOAD"$",8` and fast-loaders work through its own DOS ROM.

@@ -3,7 +3,7 @@
 
 static const SimPluginHostAPI* g_host = nullptr;
 
-static const char* s_vic20Deps[] = { "6502", "via6522", "vic6560", "kbd-vic20", "cbm-loader", nullptr };
+static const char* s_vic20Deps[] = { "6502", "via6522", "vic6560", "kbd-vic20", "cbm-loader", "paddles", nullptr };
 
 static SimPluginManifest s_manifest = {
     MMEMU_PLUGIN_API_VERSION,

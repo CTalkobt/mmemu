@@ -25,8 +25,9 @@ KbdC64::KbdC64() : m_colPort(this), m_rowPort(this) {
 
 void KbdC64::updateMatrix() {
     uint8_t rows = 0xFF;
+    const uint8_t cols = m_colPort.lines();
     for (int col = 0; col < 8; ++col)
-        if (!(m_colPort.m_val & (1 << col)))
+        if (!(cols & (1 << col)))
             rows &= m_matrix[col];
     m_rowVal = rows;
 }

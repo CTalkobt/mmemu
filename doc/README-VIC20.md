@@ -99,7 +99,9 @@ Bits read 0 while pressed. To read right, a program makes PB7 an input first: `P
 
 `onJoystick` port 0 (the only one). Input: CLI `joy 0 up fire`, MCP `set_joystick`, or a host USB controller in the GUI. In the machine JSON: `"joystick": {"lines": [{"device": "VIA1", "port": "A", "up": 2, "down": 3, "left": 4, "fire": 5}, {"device": "VIA2", "port": "B", "right": 7}]}`.
 
-Not modelled: holding right does not change which keys the keyboard matrix reports (on the hardware it makes column 7 look selected).
+**Paddles:** `expansion control paddles` fits a pair; the host mouse turns them (right raises X, up raises Y, 0-255 from 128). The VIC reads them at `$9008` (X, 36872) and `$9009` (Y, 36873), `$FF` with none fitted. The left button is X's fire (the joystick's left, VIA1 PA4), the right button Y's (right, VIA2 PB7).
+
+Holding right pulls PB7 low, so keyboard column 7 looks selected, as on the hardware: keys held in it show on port A whatever column the program selects.
 
 ### 2.4 Scheduler
 - Implements a synchronous cycle-stepper that ticks all I/O devices (`tickAll`) in lock-step with CPU instruction execution.

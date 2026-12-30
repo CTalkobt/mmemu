@@ -3,6 +3,7 @@
 #include "libdevices/main/io_handler.h"
 #include "libdevices/main/iaudio_output.h"
 #include "libdevices/main/iaudio_inspect.h"
+#include "libdevices/main/iport_device.h"
 #include "combined_waveforms.h"
 #include "sid_voice.h"
 #include <cstdint>
@@ -102,6 +103,14 @@ public:
     void setLinkedDevice(const char* role, IOHandler* dev) override;
     /** What POTX/POTY read; nullptr reads $FF. */
     void setPotSource(const class IPotSource* p) { m_pots = p; }
+    /** Control port 2's pots ("pots2"), read when CIA1 PA7..6 select it. */
+    void setPotSource2(const class IPotSource* p) { m_pots2 = p; }
+    /**
+     * "potSelect": CIA1 port A as the C64's 4066 switches see it. PA6 high
+     * connects control port 1's pots to POTX/POTY, PA7 high port 2's (both:
+     * the pots in parallel; neither: $FF). Not wired: port 1 always.
+     */
+    IPortDevice* namedPort(const std::string& n) override { return n == "potSelect" ? &m_potSelect : nullptr; }
     /** An expansion's option: "base" ($D420, $D500, $DE00, $DF00...). */
     bool setOption(const std::string& key, const std::string& value, std::string& err) override;
 
@@ -236,6 +245,15 @@ private:
 
     IAudioOutput* m_mix = nullptr;          // a second SID mixed in
     const class IPotSource* m_pots = nullptr;   // what POTX/POTY read (a 1351 mouse)
+    const class IPotSource* m_pots2 = nullptr;  // control port 2's
+    struct PotSelect : IPortDevice {
+        uint8_t pra = 0x40, ddr = 0xFF;         // unwired: port 1
+        uint8_t readPort() override { return 0xFF; }
+        void writePort(uint8_t v) override { pra = v; }
+        void setDdr(uint8_t d) override { ddr = d; }
+        uint8_t lines() const { return (uint8_t)((pra | ~ddr) & 0xC0); }
+    } m_potSelect;
+    uint8_t readPot(int n) const;
     // Ring buffer for pullSamples()
     static constexpr int AUDIO_BUF = 8192;
     float   m_audioBuf[AUDIO_BUF] = {};

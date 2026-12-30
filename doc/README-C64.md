@@ -139,7 +139,7 @@ Two control ports on CIA1, as on the real machine (and in VICE): **control port 
 
 In the machine JSON: `"joystick": [ {"device": "CIA1", "port": "B"}, {"device": "CIA1", "port": "A"} ], "joystickPrimary": 1`.
 
-Not modelled: a joystick on port 2 holding a column line low does not change which keys the keyboard matrix reports.
+A joystick on port 2 holding a column line low selects that column, as on the hardware: keys held in it show on port B though the program drives the line high, so games see phantom keys (the keyboard's `ColumnPort` takes the joystick through `IPortDevice::addPull`).
 
 ### 2.7 ROM Files
 Required in `roms/c64/` (not distributed; see `.gitignore`):
@@ -306,19 +306,20 @@ expansion sid2 remove
 
 The front ends play one sound device, so the second SID's output is mixed into the first's, half of each (the JSON's `"linkTo": {"device": "SID", "as": "mix"}`, `SID6581::setLinkedDevice`). The C128 has the same slot at `$D420`, `$D700`, `$DE00` or `$DF00`; its second SID answers before the first, which is mirrored through `$D4xx`. Stereo output is not done yet.
 
-### 2.14 1351 mouse
-The `control1` expansion slot takes a Commodore 1351 mouse in proportional mode, after VICE's `mouse_1351.c`:
+### 2.14 1351 mouse and paddles
+The `control1` and `control2` expansion slots (control ports 1 and 2) take a Commodore 1351 mouse in proportional mode, after VICE's `mouse_1351.c`, or a pair of paddles:
 
 ```
 expansion control1 1351
+expansion control2 paddles
 mouse 10 -3 1                       # CLI: dx dy buttons (bit 0 left, 1 right); MCP mouse_input; the GUI's mouse
 ```
 
 - **Position:** each count is one picture pixel. The position, modulo 64, goes to the SID's POTX and POTY as bits 1-6; bit 0, the real mouse's noise bit, stays 0. Moving up raises Y.
-- **Buttons:** the left button is control port 1's fire (`$DC01` bit 4), the right button is up (bit 0).
-- **Without a mouse,** the pots read `$FF` (no paddles).
-- **Not modelled:** the CIA's PA6/PA7 choice of which port's pots the SID reads. The mouse is always read, as if in port 1 and selected.
-- **In the JSON:** `"linkTo": {"device": "SID", "as": "pots"}` and `"pointer": {"joystickPort": 0}`. The host mouse goes to the device while it's fitted.
+- **Buttons:** the left button is the port's fire (port 1: `$DC01` bit 4), the right button is up (bit 0).
+- **Paddles:** paddle X on POTX, Y on POTY, 0-255, starting at 128; moving the mouse right turns X up, moving it up turns Y up, a picture pixel a count. The left button is X's fire (the joystick's left line, port 1 `$DC01` bit 2, port 2 `$DC00` bit 2), the right button Y's (right, bit 3).
+- **Which port the SID reads:** CIA1 port A's PA6 high connects port 1's pots, PA7 high port 2's (the 4066 switches); a bit set as an input reads high. Both high: the two pots in parallel, the smaller count. Neither, or nothing fitted in the selected port: `$FF`. The KERNAL's keyboard scan leaves `$DC00` at `$7F` (port 1), so programs reading port 2's paddles set `$DC00` with interrupts off. The pots are read at once (the SID's 512-cycle conversion isn't modelled).
+- **In the JSON:** `"linkTo": {"device": "SID", "as": "pots"}` (`"pots2"` for port 2), `"pointer": {"joystickPort": 0}` (1), and `"portWiring": [{"device": "CIA1", "port": "A", "from": "SID.potSelect"}]`. The host mouse goes to the device while it's fitted.
 
 The slot is declared in `machines/c64.json` (`"expansions"`). Any JSON machine can offer devices this way: a device type, its options, an IRQ line and whether it can take the bus.
 

@@ -4,6 +4,7 @@
 #include "libdevices/main/ivideo_output.h"
 #include "libdevices/main/iaudio_output.h"
 #include "libdevices/main/isignal_line.h"
+#include "libdevices/main/ipointer.h"
 #include <cstdint>
 #include <string>
 
@@ -47,7 +48,13 @@ public:
     int nativeSampleRate() const override { return m_sampleRate; }
     int pullSamples(float* buffer, int maxSamples) override;
 
+    /** "pots": paddles on the control port, read at $9008 (X) / $9009 (Y); none: $FF. */
+    void setLinkedDevice(const char* role, IOHandler* dev) override {
+        if (std::string(role) == "pots") m_pots = dynamic_cast<const IPotSource*>(dev);
+    }
+
 private:
+    const IPotSource* m_pots = nullptr;
     bool m_peeking = false;   // ioPeek in progress
     uint32_t getVicColor(uint8_t index);
     void     tickAudio(uint64_t cycles);

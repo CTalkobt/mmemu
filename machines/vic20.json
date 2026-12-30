@@ -75,6 +75,13 @@
         "restore": { "line": "VIA1.ca1", "activeLow": true }
       },
       "joystick": { "lines": [ { "device": "VIA1", "port": "A", "up": 2, "down": 3, "left": 4, "fire": 5 }, { "device": "VIA2", "port": "B", "right": 7 } ] },
+      "expansions": [
+        { "name": "control",
+          "description": "The control port: paddles (the host's mouse turns them), read at $9008/$9009",
+          "devices": [
+            { "id": "paddles", "type": "paddles", "name": "Paddles",
+              "description": "A pair of paddles: paddle X at $9008 (mouse left/right), Y at $9009 (up/down); the left button is X's fire (joystick left), the right Y's (joystick right)",
+              "linkTo": { "device": "VIC-I", "as": "pots" }, "pointer": { "joystickPort": 0 } } ] } ],
       "scheduler": { "type": "step_tick", "frameAccumulator": null }
     },
 
@@ -152,6 +159,13 @@
         "restore": { "line": "VIA1.ca1", "activeLow": true }
       },
       "joystick": { "lines": [ { "device": "VIA1", "port": "A", "up": 2, "down": 3, "left": 4, "fire": 5 }, { "device": "VIA2", "port": "B", "right": 7 } ] },
+      "expansions": [
+        { "name": "control",
+          "description": "The control port: paddles (the host's mouse turns them), read at $9008/$9009",
+          "devices": [
+            { "id": "paddles", "type": "paddles", "name": "Paddles",
+              "description": "A pair of paddles: paddle X at $9008 (mouse left/right), Y at $9009 (up/down); the left button is X's fire (joystick left), the right Y's (joystick right)",
+              "linkTo": { "device": "VIC-I", "as": "pots" }, "pointer": { "joystickPort": 0 } } ] } ],
       "scheduler": { "type": "step_tick", "frameAccumulator": null }
     },
 
@@ -229,6 +243,13 @@
         "restore": { "line": "VIA1.ca1", "activeLow": true }
       },
       "joystick": { "lines": [ { "device": "VIA1", "port": "A", "up": 2, "down": 3, "left": 4, "fire": 5 }, { "device": "VIA2", "port": "B", "right": 7 } ] },
+      "expansions": [
+        { "name": "control",
+          "description": "The control port: paddles (the host's mouse turns them), read at $9008/$9009",
+          "devices": [
+            { "id": "paddles", "type": "paddles", "name": "Paddles",
+              "description": "A pair of paddles: paddle X at $9008 (mouse left/right), Y at $9009 (up/down); the left button is X's fire (joystick left), the right Y's (joystick right)",
+              "linkTo": { "device": "VIC-I", "as": "pots" }, "pointer": { "joystickPort": 0 } } ] } ],
       "scheduler": { "type": "step_tick", "frameAccumulator": null }
     },
 
@@ -306,6 +327,13 @@
         "restore": { "line": "VIA1.ca1", "activeLow": true }
       },
       "joystick": { "lines": [ { "device": "VIA1", "port": "A", "up": 2, "down": 3, "left": 4, "fire": 5 }, { "device": "VIA2", "port": "B", "right": 7 } ] },
+      "expansions": [
+        { "name": "control",
+          "description": "The control port: paddles (the host's mouse turns them), read at $9008/$9009",
+          "devices": [
+            { "id": "paddles", "type": "paddles", "name": "Paddles",
+              "description": "A pair of paddles: paddle X at $9008 (mouse left/right), Y at $9009 (up/down); the left button is X's fire (joystick left), the right Y's (joystick right)",
+              "linkTo": { "device": "VIC-I", "as": "pots" }, "pointer": { "joystickPort": 0 } } ] } ],
       "scheduler": { "type": "step_tick", "frameAccumulator": null }
     },
 
@@ -383,6 +411,13 @@
         "restore": { "line": "VIA1.ca1", "activeLow": true }
       },
       "joystick": { "lines": [ { "device": "VIA1", "port": "A", "up": 2, "down": 3, "left": 4, "fire": 5 }, { "device": "VIA2", "port": "B", "right": 7 } ] },
+      "expansions": [
+        { "name": "control",
+          "description": "The control port: paddles (the host's mouse turns them), read at $9008/$9009",
+          "devices": [
+            { "id": "paddles", "type": "paddles", "name": "Paddles",
+              "description": "A pair of paddles: paddle X at $9008 (mouse left/right), Y at $9009 (up/down); the left button is X's fire (joystick left), the right Y's (joystick right)",
+              "linkTo": { "device": "VIC-I", "as": "pots" }, "pointer": { "joystickPort": 0 } } ] } ],
       "scheduler": { "type": "step_tick", "frameAccumulator": null }
     }
 

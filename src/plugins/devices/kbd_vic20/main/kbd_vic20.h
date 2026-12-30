@@ -40,10 +40,19 @@ public:
         void writePort(uint8_t val) override { m_val = val; m_parent->updateMatrix(); }
         void setDdr(uint8_t ddr) override { m_ddr = ddr; m_parent->updateMatrix(); }
         uint8_t driven() const { return m_val | (uint8_t)~m_ddr; }
+        /** The joystick's right switch shares PB7 (#554): held, column 7 is selected. */
+        void addPull(IPortDevice* p) override { m_pulls.push_back(p); }
+        uint8_t lines() const {
+            uint8_t v = driven();
+            for (auto* p : m_pulls) v &= p->peekPort();
+            return v;
+        }
+        bool pulled() const { return !m_pulls.empty(); }
         uint8_t m_val = 0xFF;
         uint8_t m_ddr = 0xFF;
     private:
         KbdVic20* m_parent;
+        std::vector<IPortDevice*> m_pulls;
     };
 
     /**
@@ -53,7 +62,10 @@ public:
     class RowPort : public IPortDevice {
     public:
         RowPort(KbdVic20* parent) : m_parent(parent) {}
-        uint8_t readPort() override { return m_parent->m_rowVal; }
+        uint8_t readPort() override {
+            if (m_parent->m_colPort.pulled()) m_parent->updateMatrix();
+            return m_parent->m_rowVal;
+        }
         void writePort(uint8_t val) override { (void)val; }
         void setDdr(uint8_t ddr) override { (void)ddr; }
     private:

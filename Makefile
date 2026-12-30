@@ -332,6 +332,7 @@ PLUGIN_U64_CMDIF_SRCS = src/plugins/devices/u64_cmdif/main/u64_cmdif.cpp \
 	src/plugins/devices/u64_cmdif/main/plugin_init.cpp
 
 PLUGIN_MOUSE1351_SRCS = src/plugins/devices/mouse1351/main/plugin_init.cpp
+PLUGIN_PADDLES_SRCS = src/plugins/devices/paddles/main/plugin_init.cpp
 
 PLUGIN_ACIA6551_SRCS = src/plugins/devices/acia6551/main/acia6551.cpp \
 	src/plugins/devices/acia6551/main/hayes_modem.cpp \
@@ -1070,6 +1071,7 @@ PLUGIN_U64_TURBO_OBJS = $(PLUGIN_U64_TURBO_SRCS:.cpp=.o)
 PLUGIN_U64_SIDS_OBJS = $(PLUGIN_U64_SIDS_SRCS:.cpp=.o)
 PLUGIN_U64_CMDIF_OBJS = $(PLUGIN_U64_CMDIF_SRCS:.cpp=.o)
 PLUGIN_MOUSE1351_OBJS = $(PLUGIN_MOUSE1351_SRCS:.cpp=.o)
+PLUGIN_PADDLES_OBJS = $(PLUGIN_PADDLES_SRCS:.cpp=.o)
 PLUGIN_ACIA6551_OBJS = $(PLUGIN_ACIA6551_SRCS:.cpp=.o)
 PLUGIN_CIA6526_OBJS  = $(PLUGIN_CIA6526_SRCS:.cpp=.o)
 PLUGIN_WD17XX_OBJS   = $(PLUGIN_WD17XX_SRCS:.cpp=.o)
@@ -1166,6 +1168,7 @@ PLUGINS = $(LIBDIR)/mmemu-plugin-6502.so \
 	$(LIBDIR)/mmemu-plugin-u64-sids.so \
 	$(LIBDIR)/mmemu-plugin-u64-cmdif.so \
 	$(LIBDIR)/mmemu-plugin-mouse1351.so \
+	$(LIBDIR)/mmemu-plugin-paddles.so \
 	$(LIBDIR)/mmemu-plugin-acia6551.so \
 	$(LIBDIR)/mmemu-plugin-wd17xx.so \
 	$(LIBDIR)/mmemu-plugin-cia6526.so \
@@ -1314,6 +1317,9 @@ $(LIBDIR)/mmemu-plugin-u64-cmdif.so: $(PLUGIN_U64_CMDIF_OBJS) $(LIBDIR)/mmemu-pl
 src/plugins/devices/u64_cmdif/main/http_target.o src/plugins/devices/u64_cmdif/test/test_u64_cmdif.o: CXXFLAGS += $(OPENSSL_CXXFLAGS)
 
 $(LIBDIR)/mmemu-plugin-mouse1351.so: $(PLUGIN_MOUSE1351_OBJS) | $(LIBDIR)
+	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(WXLIBS) $(PLUGIN_LIBS)
+
+$(LIBDIR)/mmemu-plugin-paddles.so: $(PLUGIN_PADDLES_OBJS) | $(LIBDIR)
 	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(WXLIBS) $(PLUGIN_LIBS)
 
 $(LIBDIR)/mmemu-plugin-acia6551.so: $(PLUGIN_ACIA6551_OBJS) | $(LIBDIR)

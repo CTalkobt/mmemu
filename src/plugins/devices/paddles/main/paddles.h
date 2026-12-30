@@ -1,6 +1,8 @@
 #pragma once
 
+#include "libdevices/main/io_handler.h"
 #include "libdevices/main/ipointer.h"
+#include <string>
 #include <cstdint>
 
 /**
@@ -28,4 +30,26 @@ private:
     static int clamp(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
     int m_v[2] = {128, 128};
     uint8_t m_buttons = 0;
+};
+
+/**
+ * Paddles fitted in a control-port slot (the C64's, the VIC-20's): the host
+ * mouse turns them, their pots go to the chip the slot links them to (the
+ * SID, the VIC), their fire buttons to the joystick lines.
+ */
+class PaddlesDevice : public IOHandler, public IPointerDevice, public Paddles {
+public:
+    const char* name() const override { return m_name.c_str(); }
+    void setName(const std::string& n) override { m_name = n; }
+    uint32_t baseAddr() const override { return 0; }
+    uint32_t addrMask() const override { return 0; }
+    bool ioRead(IBus*, uint32_t, uint8_t*) override { return false; }
+    bool ioWrite(IBus*, uint32_t, uint8_t) override { return false; }
+    void reset() override {}
+    void tick(uint64_t) override {}
+    void pointer(int dx, int dy, uint8_t buttons) override { Paddles::pointer(dx, dy, buttons); }
+    uint8_t joystickBits() const override { return lines(); }
+
+private:
+    std::string m_name = "Paddles";
 };

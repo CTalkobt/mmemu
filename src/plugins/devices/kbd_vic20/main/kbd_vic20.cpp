@@ -115,7 +115,7 @@ bool KbdVic20::pressCombo(const std::vector<std::string>& keys, bool down) {
 }
 
 void KbdVic20::updateMatrix() {
-    uint8_t cols = m_colPort.driven();
+    uint8_t cols = m_colPort.lines();
     uint8_t rows = 0xFF;
 
     for (int i = 0; i < 8; ++i) {

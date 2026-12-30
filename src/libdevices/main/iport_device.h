@@ -31,4 +31,11 @@ public:
      * 1 = Output (CPU -> Port), 0 = Input (Port -> CPU).
      */
     virtual void setDdr(uint8_t ddr) = 0;
+
+    /**
+     * Another peripheral on the same lines (a joystick sharing a keyboard's
+     * column lines): where its readPort() has a 0 it pulls the line low,
+     * and this one sees the line low. Default: ignored.
+     */
+    virtual void addPull(IPortDevice* other) { (void)other; }
 };

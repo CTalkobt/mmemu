@@ -37,6 +37,10 @@ public:
         }
     }
 
+    void addPull(IPortDevice* other) override {
+        for (auto* dev : m_devices) if (dev != other) dev->addPull(other);
+    }
+
 private:
     std::vector<IPortDevice*> m_devices;
 };
