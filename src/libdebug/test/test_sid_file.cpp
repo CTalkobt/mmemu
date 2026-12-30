@@ -123,3 +123,27 @@ TEST_CASE(psid_driver_avoids_the_tune_and_banks_rom_areas) {
     ASSERT(!psid::load(bad, 1, &m.bus, &m.cpu, info, err));
     ASSERT(err.find("Not a PSID") != std::string::npos);
 }
+
+// v3/v4 headers: the second and third SIDs' addresses ($7A, $7B: $D000 |
+// byte << 4, even, $D420-$D7E0 or $DE00-$DFE0); other values are none (#555)
+TEST_CASE(psid_header_extra_sids) {
+    auto f = makePsid(0x1000, 0x1000, 0x1010, 0, tuneCode(false));
+    f[0x05] = 4;
+    f[0x7A] = 0x42; f[0x7B] = 0xFE;
+    psid::Info info;
+    std::string err;
+    ASSERT(psid::parse(f, info, err));
+    EXPECT_EQ(info.sidAddr2, 0xD420);
+    EXPECT_EQ(info.sidAddr3, 0xDFE0);
+    f[0x7A] = 0x43; f[0x7B] = 0x80;                     // odd; $D800 (colour RAM)
+    ASSERT(psid::parse(f, info, err));
+    EXPECT_EQ(info.sidAddr2, 0);
+    EXPECT_EQ(info.sidAddr3, 0);
+    f[0x05] = 3; f[0x7A] = 0x50; f[0x7B] = 0xE0;       // v3: no third
+    ASSERT(psid::parse(f, info, err));
+    EXPECT_EQ(info.sidAddr2, 0xD500);
+    EXPECT_EQ(info.sidAddr3, 0);
+    f[0x05] = 2;                                        // v2: neither
+    ASSERT(psid::parse(f, info, err));
+    EXPECT_EQ(info.sidAddr2, 0);
+}

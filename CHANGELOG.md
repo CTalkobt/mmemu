@@ -13,6 +13,12 @@ The canonical version is defined in the `VERSION` file at the repository root.
 - A C64 `.crt` plugs into the C128: EXROM/GAME show in MCR `$D505` (the KERNAL starts C64 mode at reset), C64 mode maps ROML/ROMH with the C64 PLA's 32 configurations, and I/O1/I/O2 reach the cartridge.
 - In C64 mode the MMU's P0/P1 still move pages 0 and 1 (VICE `c128_mem_mmu_wrap_read`/`_store`).
 
+### SID player: multi-SID, RSID environment, data under I/O (#555)
+
+- Multi-SID tunes (v3/v4 `$7A`/`$7B`) get their second and third SIDs fitted at the header's addresses: the C64's `sid2` and new `sid3` slots (the SID's new `mix2` link; three SIDs at equal shares) or the C64 Ultimate's UltiSID 2 and socket 1.
+- RSID tunes run after a reset and boot to READY, in VICE `psiddrv.a65`'s environment (CIA 1 at 60 Hz, acknowledging handlers, `$01` from init and the data's end, the song in A/X/Y and 780-782); BASIC RSIDs are RUN.
+- Data loading into `$D000-$DFFF` goes into the RAM under the I/O area.
+
 ### Commodore datasette: winding, wobble and the motor (#549)
 
 - Rewind and the new fast forward take time, at VICE's reel speeds (11-21 times playing speed), while the motor runs; `tape start` goes back at once.
