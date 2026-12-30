@@ -174,6 +174,21 @@ private:
     bool     m_t2LowWrapped = false;
     void     stepTimers();
 
+    // The shift register (VICE viacore.c: setup_shifting, do_shiftregister,
+    // viacore_set_cb1). ACR bits 4-2: 0 off, 1 in under T2, 2 in at phi2,
+    // 3 in on CB1, 4 out free-running under T2, 5 out under T2, 6 out at
+    // phi2, 7 out on CB1. A count of 16 half-bits is a byte (IFR bit 2,
+    // except free-running); reading or writing SR starts one.
+    static constexpr int SR_FINISHED = 16;
+    int      m_srState = SR_FINISHED;
+    bool     m_srShiftNext = false;     // a T2 low underflow: shift on the next cycle
+    int      m_srPhi2Wait = 0;          // phi2 modes: cycles to the next shift (0 = none due)
+    int      srMode() const { return (m_regs[ACR] >> 2) & 7; }
+    void     srSetup();                 // an SR read or write
+    void     srShift();                 // one half-bit under T2 or phi2
+    void     srCb1Edge(bool level);     // CB1 changed: the external clock
+    bool     cb2In() const { return m_cb2Line ? m_cb2Line->get() : true; }
+
     IPortDevice* m_portADevice = nullptr;
     IPortDevice* m_portBDevice = nullptr;
     ISignalLine* m_irqLine  = nullptr;

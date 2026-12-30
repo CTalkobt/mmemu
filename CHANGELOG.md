@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### 6522 VIA: the shift register (#552)
+
+- All eight ACR shift modes after VICE `viacore.c`: in/out under T2, at phi2 and on CB1, and free-running out (the PET's CB2 sound mode). Reading or writing SR starts a byte, and eight bits set IFR bit 2.
+
 ### C128: C64 cartridges, page pointers in C64 mode (#543), the light pen (#542)
 
 - The light pen (#542): CIA1 PB4 low latches the VDC's R16/R17 and sets its status bit 6 (cleared by reading R16/R17), and the VIC-IIe's light pen.

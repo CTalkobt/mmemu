@@ -44,7 +44,61 @@ void VIA6522::CB1Conduit::set(bool level) {
         if ((m_via->m_regs[VIA6522::PCR] & 0xE0) == 0x80) m_via->driveCB2(true);
         m_via->updateIrq();
     }
+    if (prev != level) m_via->srCb1Edge(level);
     m_via->m_cb1Prev = level;
+}
+
+// An SR access: a byte starts (under T2 at its next underflow, at phi2 on
+// the next cycle); free-running just keeps going
+void VIA6522::srSetup() {
+    switch (srMode()) {
+        case 0: break;                              // off: doesn't start the count (viasr18)
+        case 1: case 5: case 3: case 7:
+            if (m_srState == SR_FINISHED) m_srState = 0;
+            break;
+        case 2: case 6:
+            if (m_srState == SR_FINISHED) { m_srState = 0; m_srPhi2Wait = 1; }
+            break;
+        case 4:
+            m_srState &= 0x0F;
+            break;
+    }
+}
+
+// do_shiftregister: even half-bits shift out (CB2 takes the bit), odd ones
+// shift in (from CB2); the 16th ends the byte
+void VIA6522::srShift() {
+    if (m_srState >= SR_FINISHED) return;
+    const bool out = m_regs[ACR] & 0x10;
+    if ((m_srState & 1) == 0) {
+        if (out) {
+            const uint8_t bit = (m_regs[SR] >> 7) & 1;
+            m_regs[SR] = (uint8_t)((m_regs[SR] << 1) | bit);
+            driveCB2(bit);
+        }
+    } else if (!out) {
+        m_regs[SR] = (uint8_t)((m_regs[SR] << 1) | (cb2In() ? 1 : 0));
+    }
+    if (++m_srState == SR_FINISHED) {
+        if (srMode() == 4) m_srState = 0;           // free-running: no flag, round again
+        else { m_regs[IFR] |= 0x04; updateIrq(); }
+    }
+}
+
+// The external clock on CB1: in, a bit sampled from CB2 on each rise; out,
+// a bit onto CB2 on each fall; 8 of them set the flag
+void VIA6522::srCb1Edge(bool level) {
+    const int mode = srMode();
+    if (mode != 3 && mode != 7) return;
+    if (!level && m_srState == SR_FINISHED) m_srState = 0;
+    if (m_srState >= SR_FINISHED) return;
+    if (mode == 3 && level) m_regs[SR] = (uint8_t)((m_regs[SR] << 1) | (cb2In() ? 1 : 0));
+    if (mode == 7 && !level) {
+        const uint8_t bit = (m_regs[SR] >> 7) & 1;
+        m_regs[SR] = (uint8_t)((m_regs[SR] << 1) | bit);
+        driveCB2(bit);
+    }
+    if (++m_srState == SR_FINISHED) { m_regs[IFR] |= 0x04; updateIrq(); }
 }
 
 void VIA6522::reset() {
@@ -56,6 +110,9 @@ void VIA6522::reset() {
     m_t2Counter = 0xFFFF;
     m_t2LatchLo = 0xFF;
     m_t2Load = m_t2Armed = m_t2LowWrapped = false;
+    m_srState = SR_FINISHED;
+    m_srShiftNext = false;
+    m_srPhi2Wait = 0;
     m_ca1Prev = true;
     m_ca2Prev = true;
     m_cb1Prev = true;
@@ -151,6 +208,14 @@ bool VIA6522::readReg(uint32_t addr, uint8_t* val, bool peek) {
 
         case IER:
             *val = (uint8_t)(m_regs[IER] | 0x80);   // bit 7 reads 1 (VICE, Rockwell)
+            break;
+
+        case SR:
+            *val = m_regs[SR];
+            if (peek) break;
+            srSetup();
+            m_regs[IFR] &= ~0x04;
+            updateIrq();
             break;
 
         default:
@@ -254,7 +319,30 @@ bool VIA6522::ioWrite(IBus* bus, uint32_t addr, uint8_t val) {
                 if (val & 0x20) --m_t2Counter;
                 else m_t2Load = true;
             }
+            // The shift register's mode (VICE viacore_store VIA_ACR)
+            switch ((val >> 2) & 7) {
+                case 0:                                 // off: its flag held at 0, CB2 back to PCR
+                    m_srPhi2Wait = 0;
+                    m_regs[IFR] &= ~0x04;
+                    updateIrq();
+                    if (((m_regs[PCR] >> 5) & 7) == 6) driveCB2(false);
+                    else if (((m_regs[PCR] >> 5) & 7) == 7) driveCB2(true);
+                    break;
+                case 2: case 6:
+                    if (!m_srPhi2Wait) m_srPhi2Wait = 3;    // SR_PHI2_FIRST_OFFSET
+                    break;
+                default:
+                    m_srPhi2Wait = 0;
+                    break;
+            }
             m_regs[ACR] = val;
+            break;
+
+        case SR:
+            m_regs[SR] = val;
+            srSetup();
+            m_regs[IFR] &= ~0x04;
+            updateIrq();
             break;
 
         case IFR:
@@ -339,11 +427,13 @@ void VIA6522::tick(uint64_t cycles) {
             if ((m_regs[PCR] & 0xE0) == 0x80) driveCB2(true); // handshake: release
             updateIrq();
         }
+        if (lvl != m_cb1Prev) srCb1Edge(lvl);
         m_cb1Prev = lvl;
     }
 
-    // CB2 input edge detection → IFR bit 3 (only when CB2 is configured as input)
-    if (m_cb2Line && !(m_regs[PCR] & 0x80)) {
+    // CB2 input edge detection → IFR bit 3 (only when CB2 is configured as
+    // input, and not while the shift register drives it: modes 4-7)
+    if (m_cb2Line && !(m_regs[PCR] & 0x80) && !(m_regs[ACR] & 0x10)) {
         bool lvl = m_cb2Line->get();
         bool activeEdge = (m_regs[PCR] & 0x40) ? (!m_cb2Prev && lvl)
                                                 : (m_cb2Prev && !lvl);
@@ -360,6 +450,13 @@ void VIA6522::tick(uint64_t cycles) {
 // One cycle of the timers: the flags of the cycle that ended (VICE's zero
 // alarms run after the CPU's access in their cycle), then the counters on
 void VIA6522::stepTimers() {
+    // The shift register: a shift due from the last T2 underflow, or at phi2
+    if (m_srShiftNext) { m_srShiftNext = false; srShift(); }
+    if (m_srPhi2Wait && --m_srPhi2Wait == 0) {
+        srShift();
+        const int mode = srMode();
+        if (mode == 2 || mode == 6) m_srPhi2Wait = 1;   // every cycle (SR_PHI2_NEXT_OFFSET)
+    }
     // T1: it read 0 in the cycle that ended
     // (only while armed: a T1CH write arms it; a one-shot disarms it as
     // it fires, so switching to free-running later raises nothing - VICE's
@@ -390,6 +487,7 @@ void VIA6522::stepTimers() {
     if (srOnT2 && m_t2LowWrapped) {               // 8-bit: low reloads after xxFF
         m_t2Counter = (uint16_t)((m_t2Counter & 0xFF00) | m_t2LatchLo);
         m_t2LowWrapped = false;
+        m_srShiftNext = true;                      // the shift clock (t2_shift_alarm, a cycle on)
         return;
     }
     if ((m_t2Counter & 0xFF) == 0) m_t2LowWrapped = true;

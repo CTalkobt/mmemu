@@ -134,7 +134,6 @@ The C128's fast serial reaches the true 1571 and 1581 a byte at a time, as mmsim
 
 - The speed zone sets neither the read clock nor the write clock. The head reads and writes the track's cells at the track's own density, so a track read in the wrong zone reads right, where a real drive would read garbage.
 - The read circuit's clock recovery, and weak or random bits: unformatted parts of a disk read as no flux, not noise.
-- The VIAs' shift register doesn't shift (its modes set T2's 8-bit mode). Their timers are VICE's (README-VIA, `drive/viavarious` all pass).
 - Fast serial at the bit level; the 1571's MFM disks (its WD1770 never has a disk); the 1581's raw tracks beyond what FloppyDisk holds (no G81/MFM G64 images).
 - The 1541-II, parallel cables, and a GUI choice between this and `IecDrive`.
 
