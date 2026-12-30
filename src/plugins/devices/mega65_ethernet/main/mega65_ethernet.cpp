@@ -48,6 +48,13 @@ const uint8_t BEACON_INIT[68] = {
 constexpr uint32_t RX_PREAMBLE_DIBITS = 32;
 constexpr uint32_t RX_CARRIER_OFF     = 3;
 constexpr uint32_t RX_FILE_DIBITS     = 21 + 1 + 21 + 1 + 16;
+// A frame follows the last one on the wire after the inter-frame gap (96
+// bit times), maybe while the FSM still files that one. Back in Idle, it
+// needs a dibit there and one in WaitingForPreamble (a 01) to be in
+// ReceivingPreamble for the SFD (dibit 31): later than dibit 29 it takes
+// frame data for the preamble and rejects the frame (BadFrame)
+constexpr uint32_t RX_GAP_DIBITS      = 48;
+constexpr uint32_t RX_LAST_IDLE_DIBIT = 29;
 constexpr uint32_t MAX_RX_BYTES       = 2038;   // 2048 - 2 length bytes - 8 (the VHDL stops at offset 2040)
 constexpr size_t   MAX_RX_QUEUE       = 256;
 constexpr uint32_t LINK_POLL_CLOCKS   = 5000;   // 100 us of 50 MHz
@@ -132,6 +139,11 @@ void Mega65Ethernet::updateIrq() {
 // Time
 // ---------------------------------------------------------------------------
 
+uint64_t Mega65Ethernet::wireFree() const {
+    // when the next frame may start: a gap after the last one (if any)
+    return m_rxEndAt ? m_rxEndAt + dibitClocks() * RX_GAP_DIBITS : 0;
+}
+
 bool Mega65Ethernet::advanceTo(uint64_t t) {
     for (;;) {
         // The next event at or before t
@@ -142,7 +154,8 @@ bool Mega65Ethernet::advanceTo(uint64_t t) {
             if (when <= t && when < at) { at = when; kind = k; }
         };
         if (m_rxActive) consider(RX_DONE, m_rxDoneAt);
-        else if (!m_rxQueue.empty()) consider(RX_START, std::max(m_rxDoneAt, m_rxQueue.front().arrival));
+        else if (!m_rxQueue.empty())
+            consider(RX_START, std::max(m_rxDoneAt, std::max(m_rxQueue.front().arrival, wireFree())));
         if (m_tx.state == TxState::Sending) consider(TX_DONE, m_tx.doneAt);
         if (m_tx.state == TxState::Gap) consider(TX_IDLE, m_tx.idleAt);
         if (m_miimBusy) consider(MIIM, m_miimDoneAt);
@@ -163,22 +176,46 @@ bool Mega65Ethernet::advanceTo(uint64_t t) {
         case RX_START: {
             m_rxCurrent = std::move(m_rxQueue.front());
             m_rxQueue.pop_front();
-            if (!m_resetInt || m_debugRx) {           // PHY held in reset / raw debug capture
-                ++m_framesDropped;
+            const uint64_t d = dibitClocks();
+            const uint64_t len = m_rxCurrent.bytes.size();
+            // On the wire since `start`, which may be before the FSM came back
+            const uint64_t start = std::max(m_rxCurrent.arrival, wireFree());
+            m_rxEndAt = start + d * (RX_PREAMBLE_DIBITS + 4 * len);
+            if (!m_resetInt || (m_debugRx && m_debugState != DebugRx::Wait)) {
+                ++m_framesDropped;                    // PHY held in reset / a capture done
+                break;
+            }
+            if (m_debugState == DebugRx::Wait) {      // raw capture: 2048 clocks from carrier
+                m_debugState = DebugRx::Capture;
+                m_rxDoneAt = m_time + BUFFER_SIZE;
+                m_rxActive = true;
+                m_rxMissed = false;
                 break;
             }
             // Only decided at the start (eth_rx_blocked_50mhz)
             m_rxBlocked = (m_ethSide == m_cpuSide);
-            const uint64_t d = dibitClocks();
-            const uint64_t len = m_rxCurrent.bytes.size();
-            m_rxEndAt  = m_time + d * (RX_PREAMBLE_DIBITS + 4 * len);
-            m_rxDoneAt = m_rxEndAt + d * (RX_CARRIER_OFF + RX_FILE_DIBITS);
+            m_rxMissed = m_time > start + d * RX_LAST_IDLE_DIBIT;
+            // a missed frame: BadFrame till the carrier goes
+            m_rxDoneAt = m_rxMissed ? m_rxEndAt : m_rxEndAt + d * (RX_CARRIER_OFF + RX_FILE_DIBITS);
             m_rxActive = true;
             break;
         }
         case RX_DONE:
             m_rxActive = false;
-            finishRx(m_rxCurrent, m_rxBlocked);
+            if (m_debugState == DebugRx::Capture) {
+                captureRx(m_rxCurrent);
+                m_debugState = m_debugRx ? DebugRx::Done : DebugRx::Off;
+                m_rxCurrent.bytes.clear();
+                break;
+            }
+            if (m_rxMissed) {
+                ++m_framesDropped;
+                ethLog()->debug("RX {} bytes missed: the FSM was still filing the last frame",
+                                m_rxCurrent.bytes.size());
+            } else {
+                finishRx(m_rxCurrent, m_rxBlocked);
+            }
+            if (m_debugRx) m_debugState = DebugRx::Wait;     // back to Idle, then waiting
             m_rxCurrent.bytes.clear();
             break;
         case TX_DONE:
@@ -385,6 +422,55 @@ void Mega65Ethernet::finishRx(const RxFrame& f, bool blocked) {
     updateIrq();
 }
 
+void Mega65Ethernet::logActivity(uint64_t clocks) {
+    if (!m_activityDump) return;
+    const uint64_t n = m_videoStream ? clocks : 1;
+    if (n == 0) return;
+    const uint32_t ring = m_frames2k ? 256 : 128, point = ring - 16;
+    const uint32_t old = m_dumpAddr % ring;
+    if ((point + ring - old) % ring < n && !m_arrest) {
+        sync();
+        if (!txIdle()) m_arrest = true;
+    }
+    m_dumpAddr = (uint16_t)((m_dumpAddr + n) & 0x1FF);
+}
+
+bool Mega65Ethernet::cpuArrested() {
+    if (!m_arrest) return false;
+    sync();
+    if (txIdle() || !m_activityDump) m_arrest = false;
+    return m_arrest;
+}
+
+void Mega65Ethernet::captureRx(const RxFrame& f) {
+    // ethernet.vhdl DebugRxFrame: a byte a 50 MHz clock from the clock the
+    // carrier shows, buffer offsets 0-2047 (the length bytes too): the RX
+    // pair sampled four times at 200 MHz, newest in bits 7..6. The PHY's
+    // dibits are steady across a clock, so each byte is one dibit four
+    // times ($00, $55, $AA, $FF): the preamble's 01s, the SFD's 11, then the
+    // frame (FCS included) low dibit first, then 00 once the carrier is gone
+    std::vector<uint8_t> dibits;
+    dibits.reserve(RX_PREAMBLE_DIBITS + 4 * f.bytes.size());
+    for (uint32_t i = 0; i + 1 < RX_PREAMBLE_DIBITS; ++i) dibits.push_back(1);
+    dibits.push_back(3);
+    for (uint8_t b : f.bytes)
+        for (int k = 0; k < 8; k += 2) dibits.push_back((uint8_t)((b >> k) & 3));
+    const uint32_t d = dibitClocks();
+    uint8_t* buf = m_rxBuf[m_ethSide];
+    for (uint32_t i = 0; i < BUFFER_SIZE; ++i) {
+        const size_t n = i / d;
+        buf[i] = (uint8_t)((n < dibits.size() ? dibits[n] : 0) * 0x55);
+    }
+    // rxbuffer_end_of_packet_toggle: the buffer counts as received
+    if (m_ethSide != m_cpuSide) {
+        m_ethSide = (m_ethSide + 1) % NUM_BUFFERS;
+        m_eopToggle = !m_eopToggle;
+        ++m_framesReceived;
+    }
+    ethLog()->debug("RX raw capture of {} bytes", f.bytes.size());
+    updateIrq();
+}
+
 void Mega65Ethernet::rxKeyInput(const std::vector<uint8_t>& b) {
     // ethernet.vhdl: "65GSKEYCODE" at buffer offsets 100-109 (frame bytes
     // 98-107), the keycode at 110/111, taken with remote control (DIP 2) or
@@ -555,8 +641,15 @@ void Mega65Ethernet::writeReg(int reg, uint8_t v) {
         case 0x11: m_mode100 = true; break;
         case 0xDC: m_cpuStream = true; break;
         case 0xD4: m_cpuStream = false; break;
-        case 0xDE: m_debugRx = true; break;
-        case 0xD0: m_debugRx = false; break;
+        case 0xDE:
+            m_debugRx = true;
+            if (!m_rxActive && m_debugState == DebugRx::Off) m_debugState = DebugRx::Wait;
+            wake();
+            break;
+        case 0xD0:
+            m_debugRx = false;
+            if (m_debugState == DebugRx::Wait || m_debugState == DebugRx::Done) m_debugState = DebugRx::Off;
+            break;
         case 0xF1: m_frames2k = false; break;
         case 0xF2: m_frames2k = true; break;
         default: break;

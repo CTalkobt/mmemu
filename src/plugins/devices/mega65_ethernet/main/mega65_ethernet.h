@@ -146,6 +146,20 @@ public:
     int  ethBuffer() const { return m_ethSide; }
     int  freeBuffers() const;
     bool txIdle() const { return m_tx.state == TxState::Idle; }
+
+    /**
+     * The bus monitor ($D6E1 bit 2, activity_dump): it logs every clock with
+     * $D6E1 bit 3, else every instruction, into a 512-entry ring whose
+     * frames the VHDL never sends ("elsif false and" in the TX FSM). When
+     * the ring nears the end of a frame's half ($xF0 of 256, $x70 of 128
+     * with $F1) while the TX FSM is busy, the CPU is arrested until it is
+     * idle (cpu_arrest).
+     */
+    bool monitoring() const { return m_activityDump; }
+    /** An instruction that took `clocks` of the 40.5 MHz clock. */
+    void logActivity(uint64_t clocks);
+    /** Whether the CPU is held now (catches up first). */
+    bool cpuArrested();
     uint64_t framesSent() const { return m_framesSent; }
     uint64_t framesReceived() const { return m_framesReceived; }
     uint64_t framesDropped() const { return m_framesDropped; }
@@ -222,6 +236,15 @@ private:
     uint8_t m_mac[6] = {0x02, 0x47, 0x53, 0x65, 0x65, 0x65};
     uint8_t m_debugSelect = 0, m_preamble = 29;
     bool m_mode100 = true, m_debugRx = false, m_cpuStream = false, m_frames2k = false;
+    // $DE (RXONLYONE): the RX FSM waits for the next frame, records the RX
+    // lines for 2048 clocks into the Ethernet side's buffer, then holds
+    // until $D0 (DebugRxFrameWait, DebugRxFrame, DebugRxFrameDone)
+    enum class DebugRx { Off, Wait, Capture, Done };
+    DebugRx m_debugState = DebugRx::Off;
+    void captureRx(const RxFrame& f);
+    uint64_t wireFree() const;
+    uint16_t m_dumpAddr = 0;          // dumpram_waddr (9 bits)
+    bool m_arrest = false;            // cpu_arrest_internal
     uint8_t m_txFrameCount = 0;
     // Debug values shown with no CRC check ($D6E9-$D6EC)
     uint8_t m_offsetFail = 0, m_byte100 = 0, m_keyDebug = 0;
@@ -243,6 +266,7 @@ private:
     std::deque<RxFrame> m_rxQueue;
     bool m_rxActive = false;          // a frame on the wire
     bool m_rxBlocked = false;         // its buffer decision at the start
+    bool m_rxMissed = false;          // it began too soon after the last (BadFrame)
     uint64_t m_rxEndAt = 0;           // carrier off
     uint64_t m_rxDoneAt = 0;          // filed, FSM idle again
     RxFrame m_rxCurrent;

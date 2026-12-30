@@ -258,11 +258,25 @@ gs4510.vhdl has the start of a GeoRAM emulation, but its `$DE00-$DEFF` window ne
 | `$D670` GEORAMBASE | hypervisor only; base, x 1 MB. Reads `georam_page(19..12)`: bits 7..2 as written, bits 1..0 the masked block's bits 7..6 |
 | `$D671` GEORAMMASK | hypervisor only; block mask in 16 KB units, power-on `$08` (128 KB) |
 | `$DFFF` / `$DFFE` | block / page, latched only when the write resolves to `$FFDxFFx`: the SD card's sector buffer or CRAM2K mapped, or the Ethernet personality. Otherwise they go to the expansion port |
+| `$FFDxFFF` / `$FFDxFFE` | block / page: any write there latches (`write_long_byte`), a far store or a DMA job as well as the CPU's `$DFFx`, whatever is there too (I/O, the sector buffer, the Ethernet buffers) |
 
-`georam_page` = base bits 19..14, then `(block & mask) << 6 | page`, rebuilt every clock (so the VHDL comment's default of the 256 KB mark is lost at once). Not modelled: the latch from a 28-bit write straight to `$FFDxFFF`, and the Ultimax I/O decode.
+`georam_page` = base bits 19..14, then `(block & mask) << 6 | page`, rebuilt every clock (so the VHDL comment's default of the 256 KB mark is lost at once). In Ultimax mode the VHDL sends all of `$Dxxx` to the expansion port, so `$DFFx` never latches there; mmsim's MEGA65 takes no cartridge, so it is never in Ultimax mode.
 
 ### 4.13 Mouse and paddles
-The `mouse` expansion slot fits a Commodore 1351 (proportional mode) on a control port: `expansion mouse 1351 [port1|port2]` (default port 1). The host mouse moves it (the GUI's screen, the CLI's `mouse`, the MCP's mouse tool). Its position modulo 64 is on the port's pots as bits 1-6; the left button is the port's fire, the right button its up.
+The `mouse` expansion slot fits one device on a control port: `expansion mouse <device> [port1|port2]` (default port 1). The host mouse moves it (the GUI's screen, the CLI's `mouse`, the MCP's mouse tool).
+
+| Device | On the port |
+|--------|-------------|
+| `1351` | Commodore 1351, proportional mode: its position modulo 64 on the pots as bits 1-6; left button fire, right button up |
+| `amiga` | Amiga mouse: horizontal quadrature on right/down, vertical on left/up (one step a host pixel); left button fire; right button on POTX (12 pressed, 255 released), POTY open |
+| `paddles` | a pair of paddles: horizontal motion turns X (POTX, 0-255, from 128), up raises Y (POTY); the left button is X's fire (the left line), the right button Y's (the right line) |
+
+Between the ports and the CIA and pots sits the core's input stage (`mouse_input.vhdl`), modelled per port:
+
+- The pots are sampled every 514 cycles of the NTSC phi clock (~0.5 ms) and de-jittered: a change of 2 or less shows only if the value keeps moving the same way. The CIA lines pass straight through.
+- `$D61B` (written by HYPPO from the SD card's configuration, `$DE05`): bit 0/1 enable Amiga mouse detection on port 1/2, bit 2/3 assume an Amiga mouse there (no de-jitter). Reading it gives the VHDL's `mouse_debug`: bit 0 port 1's pots at an edge, bit 1 port 1 in Amiga mode, bits 2-3 the same for port 2, bits 4-5 port 2's last left/up lines, bits 6-7 its last right/down.
+- Detection: with the enable set and both pots at an edge (upper nybble `$0` or `$F`), up+down or left+right low together switch the port to Amiga mode. The quadrature lines then count a 7-bit X and Y that the pots read as a 1351 would (bits 5..0, bit 6 inverted, bit 7 = bit 6), starting from the pots' last value; the direction lines read high; POTX above 200 / below 40 (once it has been both) shows as up released / pressed. About 6.2 s (250,000,000 clocks) with every line high ends the mode.
+- As in the VHDL, port 2's right button follows port 1's flags (`ma_amiga_rbutton_flags` in both), so it shows only when a mouse on port 1 has seen both levels.
 
 The pots reach the SIDs as iomapper.vhdl and multisid.vhdl route them, by CIA1 port A bits 7..6 (as driven: output latch, inputs high):
 
@@ -271,7 +285,7 @@ The pots reach the SIDs as iomapper.vhdl and multisid.vhdl route them, by CIA1 p
 | `01` | port 1 | port 2 |
 | anything else | port 2 | port 1 |
 
-`$D620`-`$D623` read port 1 X/Y and port 2 X/Y directly (c65uart.vhdl), whatever the CIA selects. A port with nothing on it reads `$FF`. Not modelled: the core's Amiga mouse translation (`mouse_input.vhdl`) and real paddles.
+`$D620`-`$D623` read port 1 X/Y and port 2 X/Y directly (c65uart.vhdl), whatever the CIA selects, after the input stage. A port with nothing on it reads `$FF` from its first sample.
 
 ### 4.14 Ethernet
 
@@ -336,11 +350,11 @@ ethernet inject <hex>        a frame from the network (FCS added)
 
 `machines/mega65.json` can set them at start: `"ethernet": {"tap": "tap0", "remoteControl": true, "capture": "frames.pcap"}`, or `{"nat": true, "forward": ["2323:23"]}` for NAT.
 
-Not modelled:
-- the video and CPU debug streams (`$D6E1` bits 2-3, commands `$DC`/`$D4`/`$F1`/`$F2`);
-- the raw RX debug capture (`$DE`): frames are dropped while it is on;
-- the clock phase settings;
-- the RX FSM missing a frame that starts while it still files the last one: mmsim waits for the receive side to be free. A TAP's frames queue (up to 256) until then.
+Debug features (ethernet.vhdl):
+- **Video and CPU debug streams** (`$D6E1` bits 2-3, commands `$DC`/`$D4`/`$F1`/`$F2`): the VHDL's TX FSM never sends their frames (both branches begin `elsif false and`), so none go out. The bus monitor (`$D6E1` bit 2) still fills its 512-entry ring, an entry a clock with bit 3 (the video stream) or an instruction without; an entry at `$x70` of a 128-entry half (`$F1`, the default) or `$xF0` of a 256-entry half (`$F2`) while a frame is being sent arrests the CPU until the TX FSM is idle (`cpu_arrest`).
+- **Raw RX capture** (`$DE`, `$D0` ends it): the RX FSM waits for the next frame, then records the RX pair for 2048 clocks of 50 MHz into the Ethernet side's buffer from offset 0, one byte a clock of four 200 MHz samples (newest in bits 7..6), and counts it as received; later frames are lost until `$D0`. mmsim's line is ideal, so each byte is one dibit four times: `$55` for the preamble, `$FF` for the SFD, the frame (FCS included) low dibit first (ten bytes a dibit at 10 Mbit/s), `$00` after the carrier.
+- **Clock phases** (`$D6E5` bits 2-3 TX, 6-7 RX latch): kept and read back; they move the sampling by 5 ns steps, which changes nothing on an ideal line.
+- **Back-to-back frames**: a frame starts on the wire the inter-frame gap (96 bit times) after the last one ends, even while the FSM still files that one (63 dibits). The FSM catches it if it is back in Idle by dibit 29 of the 32-dibit preamble, else it takes frame data for the preamble and rejects the frame; with the standard gap it is back at dibit 15, so none are lost. A TAP's frames queue (up to 256) in the meantime.
 
 ## 5. Development Status in mmsim
 

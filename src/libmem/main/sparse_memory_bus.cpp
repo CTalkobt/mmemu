@@ -107,8 +107,11 @@ uint8_t SparseMemoryBus::peek8Raw(uint32_t addr) {
 
 void SparseMemoryBus::write8(uint32_t addr, uint8_t val) {
     addr &= m_addrMask;
-    if (const IoWindow* w = ioWindow(addr))
-        if (w->write && w->write(addr, val)) return;
+    // Every window over the address in turn, till one takes the write (a
+    // window that only watches returns false)
+    if (addr >= m_ioLo && addr <= m_ioHi)
+        for (const auto& w : m_io)
+            if (addr - w.base < w.size && w.write && w.write(addr, val)) return;
     if (addr >= m_wpLo && addr <= m_wpHi && m_wpActive && m_wpActive()) return;
     uint8_t before = peek8Raw(addr);
 

@@ -16,6 +16,9 @@
 #include "plugins/devices/mega65_ethernet/main/mega65_ethernet.h"
 #include "plugins/devices/keyboard/main/mega65_ps2_keys.h"
 #include "plugins/devices/mouse1351/main/mouse1351.h"
+#include "plugins/devices/amiga_mouse/main/amiga_mouse.h"
+#include "plugins/devices/paddles/main/paddles.h"
+#include "mega65_mouse_input.h"
 #include "plugins/devices/hyper_serial/main/hyper_serial.h"
 #include "plugins/devices/exit_trap/main/exit_trap.h"
 #include "plugins/devices/keyboard/main/keyboard_matrix_mega65.h"
@@ -442,13 +445,39 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // CIA1 as on the C64: port A drives the keyboard columns and reads
     // control port 2; port B reads the keyboard rows and control port 1. A
     // joystick pulls lines low, also ones the CIA drives as outputs.
+    // The control ports reach CIA1 through the input stage (mouse_input.vhdl):
+    // the joystick (joy1/joy2, with the PS/2 keyboard's joystick keys) and the
+    // device in the mouse slot drive a port's lines; the CIA reads the stage's
+    struct ControlPorts {
+        Mega65MouseInput stage;
+        Joystick* joy[2] = {nullptr, nullptr};
+        uint8_t devLines[2] = {0x1F, 0x1F};
+        void refresh(int port) { stage.setLines(port, (uint8_t)(joy[port]->state() & devLines[port])); }
+    };
+    struct StagePort : IPortDevice {
+        ControlPorts* c;
+        int port;
+        StagePort(ControlPorts* cp, int p) : c(cp), port(p) {}
+        uint8_t readPort() override { return (uint8_t)(0xE0 | c->stage.lines(port)); }
+        void writePort(uint8_t) override {}
+        void setDdr(uint8_t) override {}
+    };
+    auto* ctl = new ControlPorts;
+    ctl->joy[0] = joy1;
+    ctl->joy[1] = joy2;
+    ctl->stage.setClock(&speed->clocks);
+    auto* port1 = new StagePort(ctl, 0);
+    auto* port2 = new StagePort(ctl, 1);
+    desc->deleters.push_back([ctl, port1, port2, speed]() { delete port1; delete port2; delete ctl; });
+    ioStub->setMouseControl([ctl](uint8_t v) { ctl->stage.writeControl(v); },
+                            [ctl]() { return ctl->stage.debug(); });
     auto* combined1A = new CombinedPortDevice();
     combined1A->addDevice(kbd->getPort(0));
-    combined1A->addDevice(joy2);
+    combined1A->addDevice(port2);
     cia1->setPortADevice(combined1A);
     auto* combined1B = new CombinedPortDevice();
     combined1B->addDevice(kbd->getPort(1));
-    combined1B->addDevice(joy1);
+    combined1B->addDevice(port1);
     cia1->setPortBDevice(combined1B);
     cia1->setOutputsReadPins(true);
     desc->deleters.push_back([combined1A]() { delete combined1A; });
@@ -480,6 +509,17 @@ MachineDescriptor* Mega65MachineFactory::create() {
     auto* eth = new Mega65Ethernet();
     io->registerHandler(eth);
     desc->deleters.push_back([eth]() { delete eth; });
+    auto georamLatch = std::make_shared<HypervisorRegs*>(nullptr);
+    // GeoRAM (gs4510.vhdl write_long_byte): any write to $FFDxFFE/$FFDxFFF
+    // latches the block page/block, the CPU's and a 28-bit one alike. These
+    // watch before the windows that take the writes ($FFD0000-$FFD3FFF's
+    // I/O below catches its own; the Ethernet buffers at $FFDE800)
+    for (uint32_t x = 4; x < 16; ++x)
+        physBus->addIoWindow({0xFFD0FFE | (x << 12), 2, nullptr,
+            [georamLatch](uint32_t a, uint8_t v) {
+                if (*georamLatch) (*georamLatch)->georamWrite((uint8_t)a, v);
+                return false;                           // the memory or device there gets it too
+            }, nullptr});
     physBus->addIoWindow({Mega65Ethernet::PHYS_BUFFER, Mega65Ethernet::BUFFER_SIZE,
         [eth](uint32_t a, uint8_t* v) { *v = eth->bufferRead((uint16_t)(a - Mega65Ethernet::PHYS_BUFFER)); return true; },
         [eth](uint32_t a, uint8_t v) { eth->bufferWrite((uint16_t)(a - Mega65Ethernet::PHYS_BUFFER), v); return true; },
@@ -573,7 +613,10 @@ MachineDescriptor* Mega65MachineFactory::create() {
         const PhysIo p{io, keyReg, bankCtrl, physBus};
         physBus->addIoWindow({0xFFD0000, 0x4000,
             [p](uint32_t a, uint8_t* v) { return p.at(a, [&](uint32_t d) { return p.io->dispatchRead(p.bus, d, v); }); },
-            [p](uint32_t a, uint8_t v)  { return p.at(a, [&](uint32_t d) { return p.io->dispatchWrite(p.bus, d, v); }); },
+            [p, georamLatch](uint32_t a, uint8_t v) {
+                if ((a & 0xFFE) == 0xFFE && *georamLatch) (*georamLatch)->georamWrite((uint8_t)a, v);
+                return p.at(a, [&](uint32_t d) { return p.io->dispatchWrite(p.bus, d, v); });
+            },
             [p](uint32_t a, uint8_t* v) { return p.at(a, [&](uint32_t d) { return p.io->dispatchPeek(p.bus, d, v); }); }});
     }
     desc->ioRegistry = io;
@@ -627,77 +670,100 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // Joystick callbacks
     desc->joystickPorts = 2;
     desc->primaryJoystickPort = 1;     // control port 2
-    desc->onJoystick = [joy1, joy2](int port, uint8_t bits) {
-        if (port == 0) joy1->setState(bits);
-        if (port == 1) joy2->setState(bits);
+    desc->onJoystick = [ctl](int port, uint8_t bits) {
+        if (port < 0 || port > 1) return;
+        ctl->joy[port]->setState(bits);
+        ctl->refresh(port);
     };
 
     // The control ports' pots (iomapper.vhdl, multisid.vhdl): port A is
-    // control port 1, B port 2. CIA1's port A bits 7..6 = 01 give the SIDs at
-    // $D400/$D420 port A and those at $D440/$D460 port B, anything else the
-    // other way round. $D620-$D623 read them directly. A 1351 mouse fitted
-    // at run time drives one port's pots; nothing there reads $FF.
-    struct ControlPots {
-        CIA6526* cia = nullptr;
-        Mouse1351* mouse = nullptr;
-        int mousePort = 0;
-        uint8_t pot(int port, int n) const {
-            return mouse && mousePort == port ? mouse->pot(n) : 0xFF;
-        }
-    };
+    // control port 1, B port 2, after the input stage. CIA1's port A bits
+    // 7..6 = 01 give the SIDs at $D400/$D420 port A and those at $D440/$D460
+    // port B, anything else the other way round. $D620-$D623 read them
+    // directly. Nothing on a port reads $FF.
     struct SidPots : IPotSource {
-        const ControlPots* p;
+        CIA6526* cia;
+        ControlPorts* c;
         bool right;                    // the SIDs at $D400/$D420 (rightsid, backsid)
-        SidPots(const ControlPots* c, bool r) : p(c), right(r) {}
+        SidPots(CIA6526* ci, ControlPorts* cp, bool r) : cia(ci), c(cp), right(r) {}
         uint8_t pot(int n) const override {
-            const bool sel = (p->cia->portAOutput() >> 6) == 1;
-            return p->pot(right == sel ? 0 : 1, n);
+            const bool sel = (cia->portAOutput() >> 6) == 1;
+            return c->stage.pot(right == sel ? 0 : 1, n);
         }
     };
-    auto* ctlPots = new ControlPots;
-    ctlPots->cia = cia1;
-    auto* rightPots = new SidPots(ctlPots, true);
-    auto* leftPots = new SidPots(ctlPots, false);
+    auto* rightPots = new SidPots(cia1, ctl, true);
+    auto* leftPots = new SidPots(cia1, ctl, false);
     for (int i = 0; i < 4; i++) sidPair->setPotSource(i, i < 2 ? rightPots : leftPots);
-    ioStub->setPotQuery([ctlPots](int r) { return ctlPots->pot(r >> 1, r & 1); });
-    desc->deleters.push_back([ctlPots, rightPots, leftPots]() {
-        delete ctlPots->mouse;
-        delete rightPots;
-        delete leftPots;
-        delete ctlPots;
-    });
+    ioStub->setPotQuery([ctl](int r) { return ctl->stage.pot(r >> 1, r & 1); });
+    // The mouse slot: a 1351, an Amiga mouse or a pair of paddles on one port
+    struct PortDevice {
+        std::string kind;
+        int port = 0;
+        std::unique_ptr<Mouse1351> m1351;
+        std::unique_ptr<AmigaMouse> amiga;
+        std::unique_ptr<Paddles> paddles;
+    };
+    auto portDev = std::make_shared<std::unique_ptr<PortDevice>>();
+    desc->deleters.push_back([rightPots, leftPots]() { delete rightPots; delete leftPots; });
     {
         MachineDescriptor::ExpansionSlot ms;
         ms.name = "mouse";
-        ms.description = "A mouse on a control port; the host mouse moves it";
-        ms.devices = {{"1351", "Commodore 1351 in proportional mode: position on the port's pots, left button fire, right button up",
-                       {"port1", "port2"}, "port1"}};
-        ms.install = [desc, ctlPots](const std::string& device, const std::string& option, std::string& err) {
+        ms.description = "A mouse or paddles on a control port; the host mouse moves them";
+        ms.devices = {
+            {"1351", "Commodore 1351 in proportional mode: position on the port's pots, left button fire, right button up",
+             {"port1", "port2"}, "port1"},
+            {"amiga", "Amiga mouse: quadrature on the direction lines, which the core counts as a 1351 when $D61B enables it",
+             {"port1", "port2"}, "port1"},
+            {"paddles", "A pair of paddles: horizontal motion turns X (POTX), vertical Y (POTY); the buttons are their fires",
+             {"port1", "port2"}, "port1"},
+        };
+        ms.install = [desc, ctl, portDev](const std::string& device, const std::string& option, std::string& err) {
             auto remove = [&]() {
-                if (!ctlPots->mouse) return;
-                const int port = ctlPots->mousePort;
-                delete ctlPots->mouse;
-                ctlPots->mouse = nullptr;
+                if (!*portDev) return;
+                const int port = (*portDev)->port;
+                portDev->reset();
                 desc->onMouse = nullptr;
-                if (desc->onJoystick) desc->onJoystick(port, 0x1F);
+                ctl->devLines[port] = 0x1F;
+                ctl->stage.setRawPots(port, 255, 255);
+                ctl->refresh(port);
             };
             if (device.empty()) { remove(); return true; }
-            if (device != "1351") { err = "no device '" + device + "' for the mouse slot (1351)"; return false; }
-            if (!option.empty() && option != "port1" && option != "port2") { err = "the 1351 goes on port1 or port2"; return false; }
+            if (device != "1351" && device != "amiga" && device != "paddles") {
+                err = "no device '" + device + "' for the mouse slot (1351, amiga, paddles)";
+                return false;
+            }
+            if (!option.empty() && option != "port1" && option != "port2") { err = "it goes on port1 or port2"; return false; }
             remove();
-            auto* m = new Mouse1351();
-            ctlPots->mouse = m;
-            ctlPots->mousePort = option == "port2" ? 1 : 0;
-            const int port = ctlPots->mousePort;
-            desc->onMouse = [desc, m, port](int dx, int dy, uint8_t buttons, int) {
-                m->pointer(dx, dy, buttons);
-                if (desc->onJoystick) desc->onJoystick(port, m->joystickBits());
+            auto d = std::make_unique<PortDevice>();
+            d->kind = device;
+            d->port = option == "port2" ? 1 : 0;
+            const int port = d->port;
+            PortDevice* pd = d.get();
+            auto present = [ctl, pd, port]() {
+                const IPotSource* pots = pd->m1351 ? (IPotSource*)pd->m1351.get()
+                                       : pd->amiga ? (IPotSource*)pd->amiga.get() : (IPotSource*)pd->paddles.get();
+                ctl->devLines[port] = pd->m1351 ? pd->m1351->joystickBits()
+                                    : pd->amiga ? pd->amiga->lines() : pd->paddles->lines();
+                ctl->stage.setRawPots(port, pots->pot(0), pots->pot(1));
+                ctl->refresh(port);
+            };
+            if (device == "1351") d->m1351 = std::make_unique<Mouse1351>();
+            else if (device == "amiga") d->amiga = std::make_unique<AmigaMouse>();
+            else d->paddles = std::make_unique<Paddles>();
+            *portDev = std::move(d);
+            present();
+            desc->onMouse = [pd, present](int dx, int dy, uint8_t buttons, int) {
+                if (pd->m1351) { pd->m1351->pointer(dx, dy, buttons); present(); }
+                else if (pd->amiga) pd->amiga->pointer(dx, dy, buttons, present);
+                else { pd->paddles->pointer(dx, dy, buttons); present(); }
             };
             return true;
         };
-        ms.info = [ctlPots]() -> std::string {
-            if (!ctlPots->mouse) return "";
-            return std::string("1351 (control port ") + (ctlPots->mousePort ? "2" : "1") + ")";
+        ms.info = [portDev]() -> std::string {
+            if (!*portDev) return "";
+            const auto& d = **portDev;
+            const char* what = d.kind == "1351" ? "1351" : d.kind == "amiga" ? "Amiga mouse" : "paddles";
+            return std::string(what) + " (control port " + (d.port ? "2" : "1") + ")";
         };
         desc->expansionSlots.push_back(std::move(ms));
     }
@@ -981,6 +1047,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
 
         // Wire hypervisor registers ($D640-$D67F)
         auto* hyperRegs = new HypervisorRegs(cpu45);
+        *georamLatch = hyperRegs;
         io->registerHandler(hyperRegs);
         io->setClaimRanges(hyperRegs, {{0xD640, 0xD67F}});
         io->setUnticked(hyperRegs);
@@ -998,10 +1065,11 @@ MachineDescriptor* Mega65MachineFactory::create() {
         });
         cpu45->setInterruptDefer([hyperRegs]() { return hyperRegs->interruptsDeferred(); });
         // GeoRAM's block/page registers (gs4510.vhdl) latch writes whose long
-        // address is $FFDxFFF/$FFDxFFE: $DFFF/$DFFE resolve there instead of
-        // to the expansion port while the sector buffer or CRAM2K is mapped,
-        // or in the Ethernet personality (viciii_iomode, even in the
-        // hypervisor). The core never uses the result: no $DExx window.
+        // address is $FFDxFFF/$FFDxFFE (the physical bus's windows catch the
+        // 28-bit ones): $DFFF/$DFFE resolve there instead of to the expansion
+        // port while the sector buffer or CRAM2K is mapped, or in the Ethernet
+        // personality (viciii_iomode, even in the hypervisor). The core never
+        // uses the result: no $DExx window.
         for (uint16_t a : {0xDFFE, 0xDFFF}) {
             io->addWriteWatch(a, std::function<void(uint8_t)>([=](uint8_t v) {
                 if (sdcard->isBufferMapped() || (vic4->d030() & VIC3::D030_CRAM2K)
@@ -1091,7 +1159,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
         },
         [kbd](bool down) { kbd->pressKeyByName("RESTORE", down); },
         [kbd]() { kbd->pressKeyByName("CAPS", true); },
-        [joy1, joy2](int port, uint8_t bits) { (port == 0 ? joy1 : joy2)->setSecondary(bits); },
+        [ctl](int port, uint8_t bits) { ctl->joy[port & 1]->setSecondary(bits); ctl->refresh(port & 1); },
     });
     eth->setScanCodeHandler([ps2](uint16_t code) { ps2->keycode(code); });
     desc->deleters.push_back([ps2]() { delete ps2; });
@@ -1272,7 +1340,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
     };
     auto cache = std::make_shared<SpeedCache>();
     desc->schedulerStep = [dma, audio, opl, math, phiBacklog, speed, cache, cpu45, ethTrap,
-                           vic4, bankCtrl, kbd](MachineDescriptor& d) -> int {
+                           vic4, bankCtrl, kbd, eth](MachineDescriptor& d) -> int {
         SpeedCache& sc = *cache;
         {
             const uint64_t key = (uint64_t)cpu45->isHypervisor() | (uint64_t)bankCtrl->forceFast() << 1 |
@@ -1365,6 +1433,11 @@ MachineDescriptor* Mega65MachineFactory::create() {
             advance(1, sc.clk, sc.phi);
             return 1;
         }
+        // The Ethernet bus monitor's arrest (ethernet.vhdl cpu_arrest)
+        if (eth->monitoring() && eth->cpuArrested()) {
+            advance(1, sc.clk, sc.phi);
+            return 1;
+        }
         if (*phiBacklog > 0) {
             if (!speed->warp && sc.ratio == 81) {
                 // gs4510.vhdl applies badline/phi backlog only below full speed
@@ -1382,6 +1455,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
             cpu45->enterHypervisor((uint16_t)(0x8000 + Mega65Ethernet::TRAP_ETHERNET * 4));
         }
         cpu45->setSlowInterrupts(sc.slien);
+        const uint64_t clocksBefore = speed->clocks;
         int cycles = d.cpus[0].cpu->step();
         // The clocks the CPU used chip RAM in hold off an audio fetch (at
         // 40.5 MHz a cycle is a clock; below it fetches wait anyway)
@@ -1400,6 +1474,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
             if (kind == MOS45GS02::StepKind::Brk && sc.slien) cycles += 7;
         }
         advance((uint64_t)cycles, sc.clk, sc.phi);
+        if (eth->monitoring()) eth->logActivity(speed->clocks - clocksBefore);
         return cycles;
     };
 

@@ -2,6 +2,9 @@
 // the hardware keyboard scanner ($D60A-$D619, matrix_to_ascii.vhdl), the
 // virtual keys ($D615-$D617), $D67D and ROM write protection (gs4510.vhdl),
 // the buffered UARTs ($D0E0, buffereduart.vhdl) and RAM kept over a reset.
+#include "plugins/machines/mega65/main/mega65_mouse_input.h"
+#include "plugins/devices/amiga_mouse/main/amiga_mouse.h"
+#include "plugins/devices/paddles/main/paddles.h"
 #include "test_harness.h"
 #include "libcore/main/machine_desc.h"
 #include "libcore/main/machines/machine_registry.h"
@@ -922,6 +925,15 @@ TEST_CASE(mega65_georam_registers) {
     m.wr(0xDFFE, 0x7F);
     ASSERT_EQ((int)m.rd(0xD670), 0x17);
     ASSERT_EQ((int)hv->georamPage(), (0x14 << 12) | (0xC0 << 6) | 0x3F);
+    // a 28-bit write to any $FFDxFFF/$FFDxFFE latches too (write_long_byte)
+    m.wr(0xD680, 0x82);                                     // sector buffer unmapped
+    m.phys()->write8(0xFFD7FFF, 0x80);                      // the sector buffer's page
+    m.phys()->write8(0xFFD1FFE, 0x05);                      // C65 I/O's $DFFE
+    ASSERT_EQ((int)hv->georamPage(), (0x14 << 12) | (0x80 << 6) | 0x05);
+    m.phys()->write8(0xFFDEFFE, 0x21);
+    ASSERT_EQ((int)(hv->georamPage() & 0x3F), 0x21);
+    m.phys()->write8(0xFFE0FFE, 0x07);                      // not $FFDxxxx
+    ASSERT_EQ((int)(hv->georamPage() & 0x3F), 0x21);
     cpu->exitHypervisor();
     ASSERT_EQ((int)m.rd(0xD670), 0x00);                     // user mode: not decoded
 }
@@ -935,7 +947,8 @@ TEST_CASE(mega65_mouse_1351_pots) {
     MOS45GS02* cpu = m.cpu();
     if (cpu->isHypervisor()) cpu->exitHypervisor();
     m.wr(0xD02F, 0x47); m.wr(0xD02F, 0x53);                 // MEGA65 I/O
-    ASSERT_EQ((int)m.rd(0xD622), 0xFF);                     // no mouse
+    for (int i = 0; i < 400000 && m.rd(0xD622) != 0xFF; i++) m.d->schedulerStep(*m.d);
+    ASSERT_EQ((int)m.rd(0xD622), 0xFF);                     // no mouse (after the first sample)
     MachineDescriptor::ExpansionSlot* slot = nullptr;
     for (auto& es : m.d->expansionSlots) if (es.name == "mouse") slot = &es;
     ASSERT(slot != nullptr);
@@ -943,6 +956,8 @@ TEST_CASE(mega65_mouse_1351_pots) {
     ASSERT(slot->install("1351", "port2", err));
     ASSERT(m.d->onMouse != nullptr);
     m.d->onMouse(5, -3, 1, 0);                              // right 5, up 3, left button
+    // the pots show at the input stage's next sample (514 NTSC phi)
+    for (int i = 0; i < 400000 && m.rd(0xD622) != 10; i++) m.d->schedulerStep(*m.d);
     ASSERT_EQ((int)m.rd(0xD622), 10);                       // (5 & 63) << 1
     ASSERT_EQ((int)m.rd(0xD623), 6);
     ASSERT_EQ((int)m.rd(0xD620), 0xFF);                     // port 1: nothing
@@ -957,6 +972,7 @@ TEST_CASE(mega65_mouse_1351_pots) {
     ASSERT_EQ((int)(m.rd(0xDC00) & 0x10), 0);               // left button: fire
     ASSERT(slot->install("", "", err));                     // removed
     ASSERT(m.d->onMouse == nullptr);
+    for (int i = 0; i < 400000 && m.rd(0xD622) != 0xFF; i++) m.d->schedulerStep(*m.d);
     ASSERT_EQ((int)m.rd(0xD622), 0xFF);
     ASSERT_EQ((int)(m.rd(0xDC00) & 0x10), 0x10);
 }
@@ -1445,4 +1461,125 @@ TEST_CASE(mega65_physical_io_addresses) {
     ASSERT(key->getCurrentPersonality() == IopersonalityMode::C64);   // the CPU's mode is kept
     m.wr(0x0001, 0x37);
     ASSERT_EQ(m.rd(0xD020) & 0x0F, 3);
+}
+
+
+// The control port input stage (mouse_input.vhdl) on its own: pot samples
+// every 514 NTSC phi, de-jittered unless "assume Amiga mouse" is set
+TEST_CASE(mega65_mouse_input_pot_dejitter) {
+    uint64_t clk = 0;
+    Mega65MouseInput in;
+    in.setClock(&clk);
+    auto samples = [&](int n) { clk += (uint64_t)n * Mega65MouseInput::SAMPLE_CLOCKS; in.pot(0, 0); };
+    EXPECT_EQ((int)in.pot(0, 0), 0);                        // before the first sample
+    samples(1);
+    EXPECT_EQ((int)in.pot(0, 0), 255);                      // nothing there
+    in.setRawPots(0, 10, 255);
+    samples(1);
+    EXPECT_EQ((int)in.pot(0, 0), 10);                       // a big jump shows at once
+    in.setRawPots(0, 12, 255);
+    samples(3);
+    EXPECT_EQ((int)in.pot(0, 0), 10);                       // +2: taken for jitter
+    in.setRawPots(0, 14, 255);
+    samples(1);
+    EXPECT_EQ((int)in.pot(0, 0), 10);                       // +4: the direction is noted...
+    samples(1);
+    EXPECT_EQ((int)in.pot(0, 0), 14);                       // ...and shows a sample later
+    in.setRawPots(0, 16, 255);
+    samples(1);
+    EXPECT_EQ((int)in.pot(0, 0), 16);                       // the same way: at once
+    in.setRawPots(0, 14, 255);
+    samples(3);
+    EXPECT_EQ((int)in.pot(0, 0), 16);                       // back by 2: jitter again
+    in.writeControl(0x04);                                  // assume Amiga mouse: no de-jitter
+    samples(2);
+    EXPECT_EQ((int)in.pot(0, 0), 14);
+    EXPECT_EQ((int)in.pot(1, 1), 255);                      // port 2: nothing
+}
+
+// An Amiga mouse: detected with $D61B's enable once its pots sit at an
+// edge and two opposite lines are low together; its steps then count as
+// a 1351's position (+$40), its directions are hidden, its right button
+// is up; about 6 s with every line released ends the mode
+TEST_CASE(mega65_mouse_input_amiga_mouse) {
+    uint64_t clk = 0;
+    Mega65MouseInput in;
+    in.setClock(&clk);
+    AmigaMouse mouse;
+    auto present = [&]() { in.setRawPots(0, mouse.pot(0), mouse.pot(1)); in.setLines(0, mouse.lines()); };
+    auto move = [&](int dx, int dy, uint8_t b) { mouse.pointer(dx, dy, b, present); };
+    present();
+    clk += 2 * Mega65MouseInput::SAMPLE_CLOCKS;
+    move(2, -2, 0);                                         // not enabled: a joystick to the core
+    EXPECT_TRUE(!in.amigaMode(0));
+    EXPECT_EQ((int)(in.lines(0) & 0x0F), (int)(mouse.lines() & 0x0F));
+    move(-2, 2, 0);
+    in.writeControl(0x01);                                  // Amiga mouse on port 1
+    move(2, -2, 0);                                         // down and up low together
+    EXPECT_TRUE(in.amigaMode(0));
+    EXPECT_EQ((int)(in.debug() & 0x03), 0x03);              // port 1: at an edge, Amiga mode
+    const int x0 = in.pot(0, 0), y0 = in.pot(0, 1);
+    EXPECT_EQ(x0, 0x7F);                                    // from the pots' 255 ($3F + $40)
+    EXPECT_EQ(y0, 0x7F + 1);                                // detected a step before the last
+    move(5, 0, 0);
+    EXPECT_EQ(in.pot(0, 0), x0 + 5);
+    move(0, -3, 0);                                         // up
+    EXPECT_EQ(in.pot(0, 1), y0 + 3);
+    move(-4, 0, 0);
+    EXPECT_EQ(in.pot(0, 0), x0 + 1);
+    EXPECT_EQ((int)(in.lines(0) & 0x0F), 0x0F);             // the directions are hidden
+    move(0, 0, 1);
+    EXPECT_EQ((int)(in.lines(0) & 0x10), 0);                // left button: fire
+    move(0, 0, 2);                                          // right button: POTX low, up
+    clk += 2 * Mega65MouseInput::SAMPLE_CLOCKS;
+        EXPECT_EQ((int)(in.lines(0) & 0x01), 0);
+    move(0, 0, 0);
+    clk += 2 * Mega65MouseInput::SAMPLE_CLOCKS;
+    EXPECT_EQ((int)(in.lines(0) & 0x1F), 0x1F);
+    // Back to every line released: the mode ends ~6 s later
+    while ((mouse.lines() & 0x0A) != 0x0A) move(1, 0, 0);   // down and right high
+    while ((mouse.lines() & 0x05) != 0x05) move(0, 1, 0);   // up and left high
+    in.setLines(0, mouse.lines());
+    clk += Mega65MouseInput::TIMEOUT / 2;
+    EXPECT_TRUE(in.amigaMode(0));
+    clk += Mega65MouseInput::TIMEOUT;
+    EXPECT_TRUE(!in.amigaMode(0));
+    // Port 2's right button follows port 1's flags (the VHDL checks
+    // ma_amiga_rbutton_flags for both): with no Amiga mouse on port 1 it
+    // never shows
+    AmigaMouse m2;
+    auto present2 = [&]() { in.setRawPots(1, m2.pot(0), m2.pot(1)); in.setLines(1, m2.lines()); };
+    in.writeControl(0x02);
+    present2();
+    clk += 2 * Mega65MouseInput::SAMPLE_CLOCKS;
+    m2.pointer(2, -2, 0, present2);
+    EXPECT_TRUE(in.amigaMode(1));
+    m2.pointer(0, 0, 2, present2);
+    clk += 2 * Mega65MouseInput::SAMPLE_CLOCKS;
+    EXPECT_EQ((int)(in.lines(1) & 0x01), 1);
+}
+
+// Paddles in the mouse slot: their counts on the port's pots, their fire
+// buttons on left and right
+TEST_CASE(mega65_paddles) {
+    M65 m;
+    MOS45GS02* cpu = m.cpu();
+    if (cpu->isHypervisor()) cpu->exitHypervisor();
+    m.wr(0xD02F, 0x47); m.wr(0xD02F, 0x53);                 // MEGA65 I/O
+    MachineDescriptor::ExpansionSlot* slot = nullptr;
+    for (auto& es : m.d->expansionSlots) if (es.name == "mouse") slot = &es;
+    ASSERT(slot != nullptr);
+    std::string err;
+    ASSERT(slot->install("paddles", "port1", err));
+    m.d->onMouse(-28, 20, 0, 0);                            // X 128-28, Y 128-20
+    for (int i = 0; i < 400000 && m.rd(0xD620) != 100; i++) m.d->schedulerStep(*m.d);
+    EXPECT_EQ((int)m.rd(0xD620), 100);
+    EXPECT_EQ((int)m.rd(0xD621), 108);
+    EXPECT_EQ((int)m.rd(0xD622), 0xFF);
+    m.d->onMouse(0, 0, 3, 0);                               // both fire buttons
+    m.wr(0xDC02, 0x00);
+    EXPECT_EQ((int)(m.rd(0xDC01) & 0x0C), 0);               // port 1: CIA1 port B, left and right
+    ASSERT(slot->install("amiga", "port2", err));
+    EXPECT_TRUE(slot->info().find("Amiga") != std::string::npos);
+    ASSERT(!slot->install("lightpen", "port1", err));
 }
