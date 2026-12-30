@@ -103,7 +103,10 @@ The CIA's IRQ reaches the CPU, as on the real board (the 1571 DOS's IRQ handler 
 
 The DOS starts in 1541 mode, as on a C64. `U0>M1` puts it in 1571 mode, reading both sides; so does a C128's fast serial byte. Images: D64, G64 and P64 (side 1 has no flux), D71 (35 tracks a side; side 1's headers carry track numbers 36-70, in tracks 1-35's speed zones and skew), G71 (`GCR-1571`: side 0's 84 half-tracks, then side 1's). A D71's tracks go back to the file as a D64's do.
 
-**MFM disks** (#552) go to the WD1770: IMG (a raw dump of 512-byte sectors, its geometry from its size: IBM PC 160, 180, 320 and 360 KB, Kaypro II 200 KB and Kaypro 4 400 KB with side 1 numbered 10-19, as the IEEE-488 drives' `openRaw`) and DMK. The WD1770 shares the head:
+**MFM disks** (#552) go to the WD1770:
+- **IMG**: a raw dump of 512-byte sectors, its geometry from its size: IBM PC 160, 180, 320 and 360 KB, Kaypro II 200 KB, and Kaypro 4 400 KB with side 1 numbered 10-19, as the IEEE-488 drives' `openRaw`.
+- **IMD** (ImageDisk): each track as recorded, keeping sector IDs and sizes, density, deleted data marks and data errors. Written sectors go back into the IMD. A track the WD1770 reformats keeps the IMD's layout.
+- **DMK**: raw tracks. The WD1770 shares the head:
 - The 6522's stepper moves it, since the WD's step outputs aren't wired.
 - VIA1 PA2 picks the side.
 - VIA2 PB2 turns the motor.
@@ -112,7 +115,7 @@ The GCR circuit reads noise from such a disk. Sectors the WD1770 writes go back 
 
 ## The 1581
 
-`roms/c64/dos1581.bin`: 318045-02 (the C64 Ultimate's `roms/1581.bin`; the CBM archive's `1581-rom.318045-02.bin`). The 1581 runs at 2 MHz.
+`roms/c64/dos1581.bin`: 318045-02 (the C64 Ultimate's `roms/1581.bin`; the CBM archive's `1581-rom.318045-02.bin`). The 1581 runs at 2 MHz. Besides D81 it takes DMK (#552): raw MFM tracks, for disks a D81 can't hold (extra sectors, odd IDs, CRC errors). Writes go back into the DMK as they do into a D81.
 
 | Address | Device |
 |---|---|
@@ -165,7 +168,8 @@ The head turns the track's 1 cells into flux reversals at the density the track 
 
 ## Not yet
 
-- Fast serial at the bit level; IMD images on the 1571; the 1581's raw tracks beyond what FloppyDisk holds (no G81/MFM G64 images).
+- Fast serial at the bit level. VICE also moves it a byte at a time (`c128fastiec.c`, through the CIAs' `set_sdr`), so there is no bit-level reference.
+- Flux images (SCP, HFE) for the 1571's and 1581's MFM disks.
 
 ## Tests
 
@@ -176,6 +180,11 @@ The head turns the track's 1 cells into flux reversals at the density the track 
 - `c64_true_drive_kernal_load`: a KERNAL `LOAD` from a D64 through the drive's DOS.
 - `c64_true_1571_kernal_load`: a true 1571 loads from a D64 in 1541 mode; a file on a D71's side 1 fails in 1541 mode and loads after `U0>M1`, and a file saved then reaches the D71.
 - `c64_true_1581_kernal_load`: a true 1581 loads from a D81, and a file saved reaches it.
+- `drive1541_speed_zone_read_clock`: track 1 read in its own zone and a zone off gives its headers; two zones off, none.
+- `drive1541_ii_model`: the 1541-II's ROM and its DOS's jobs.
+- `drive1571_mfm_img`, `drive1571_mfm_imd`: the 1571's WD1770 reads an IMG's and an IMD's sectors under the stepper's head and VIA1 PA2's side, and a sector it writes reaches the file.
+- `c64_true_1581_dmk`: a true 1581 loads from and saves to a DMK.
+- `c64_parallel_cable_true_1541`: a byte each way over the parallel cable, with both handshakes.
 - `c64u_true_drive_models`: the C64U's drive A in true mode becomes a 1581 when a D81 is mounted, and loads from it.
 - `via_t1_counts_through_ffff_and_reloads`, `via_t2_eight_bit_mode`: the VIA timers.
 

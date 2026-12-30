@@ -73,6 +73,8 @@ class SharedIrqManager;
  * instructions up to the host's time, its chips and head a CPU cycle at a
  * time.
  */
+class ImdDisk;
+
 class Drive1541 : public IOHandler, public IPortDevice {
 public:
     explicit Drive1541(int unit = 8, int model = 1541);
@@ -311,4 +313,6 @@ private:
     int m_wdCyl = -1;                          // 1571: the cylinder the WD1770's head was put on
     bool m_wdMotor = false;                    // 1571: VIA2 PB2 as the WD1770's drive motor
     bool mountMfm(const std::string& ext, std::vector<uint8_t>& data);
+    std::unique_ptr<ImdDisk> m_imd;            // 1571: an IMD's file (its sectors go back through it)
+    bool mountImd(const std::string& path);
 };

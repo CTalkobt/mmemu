@@ -1,5 +1,6 @@
 #include "plugins/devices/iec_drive/main/iec_drive.h"
 #include "plugins/devices/drive1541/main/drive1541.h"
+#include "plugins/devices/wd17xx/main/floppy_disk.h"
 #include "test_harness.h"
 #include "libcore/main/machine_desc.h"
 #include "libcore/main/machines/machine_registry.h"
@@ -1937,6 +1938,32 @@ TEST_CASE(c64_true_1581_kernal_load) {
     EXPECT_TRUE(trueDriveLoad(1581, d81, "", {"NEW", "SAVE\"NEWFILE\",8"}));
     EXPECT_TRUE(fileHas(d81, "NEWFILE\xA0"));            // the WD1772's writes reach the D81
     std::remove(d81.c_str());
+}
+
+// A true 1581 takes a DMK (#552): raw MFM tracks, here the D81's; it loads
+// and saves, and the save reaches the DMK
+TEST_CASE(c64_true_1581_dmk) {
+    ensureRegistriesAndLoad();
+    const std::string d81 = "/tmp/mmemu_test_true1581dmk_" + std::to_string((long)getpid()) + ".d81";
+    const std::string dmk = "/tmp/mmemu_test_true1581dmk_" + std::to_string((long)getpid()) + ".dmk";
+    writeHelloD81(d81);
+    auto disk = FloppyDisk::load(d81, nullptr, FloppyFormat::D81);
+    ASSERT(disk != nullptr);
+    ASSERT(disk->saveAs(dmk, FloppyFormat::DMK));
+    EXPECT_TRUE(trueDriveLoad(1581, dmk, "", {"NEW", "SAVE\"NEWFILE\",8"}));
+    auto back = FloppyDisk::load(dmk, nullptr, FloppyFormat::DMK);
+    ASSERT(back != nullptr);
+    bool found = false;
+    for (int s = 1; s <= 10 && !found; ++s) {
+        std::vector<uint8_t> sec;
+        if (back->readSector(39, 1, s, sec))                 // track 40's directory (sectors 3-...: side 1 head)
+            found = std::string(sec.begin(), sec.end()).find("NEWFILE\xA0") != std::string::npos;
+        if (!found && back->readSector(39, 0, s, sec))
+            found = std::string(sec.begin(), sec.end()).find("NEWFILE\xA0") != std::string::npos;
+    }
+    EXPECT_TRUE(found);
+    std::remove(d81.c_str());
+    std::remove(dmk.c_str());
 }
 
 // The C64U's drive A in true mode (#425): a D81 makes it a true 1581, which

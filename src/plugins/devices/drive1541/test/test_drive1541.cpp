@@ -28,6 +28,7 @@ TEST_CASE(gcr_track_round_trip) {
 }
 
 #include "plugins/devices/drive1541/main/drive1541.h"
+#include "plugins/devices/ieee488/main/imd_disk.h"
 #include "libmem/main/ibus.h"
 #include "plugins/6502/main/cpu6502.h"
 #include <cstdio>
@@ -238,6 +239,97 @@ TEST_CASE(drive1571_mfm_img) {
     const size_t at = (size_t)((3 * 2 + 1) * 9 + 1) * 512;
     for (int i = 0; i < 512; ++i) ASSERT_EQ((int)back[at + (size_t)i], (0xA5 ^ i) & 0xFF);
     ASSERT_EQ((int)back[at - 1], (int)img[at - 1]);
+    std::remove(path.c_str());
+}
+
+// A 1571's IMD (#552): cylinder 0 side 0 has two 512-byte sectors (one
+// compressed), cylinder 1 side 1 two 256-byte ones numbered 5 and 6; the
+// WD1770 reads them, and a sector it writes goes back into the IMD
+TEST_CASE(drive1571_mfm_imd) {
+    Drive1541 d(8, 1571);
+    if (!d.romLoaded()) return;
+    const char* tmp = std::getenv("TMPDIR");
+    const std::string path = std::string(tmp ? tmp : "/tmp") + "/mmemu_1571_imd_" + std::to_string((long)getpid()) + ".imd";
+    std::vector<uint8_t> f;
+    for (char c : std::string("IMD 1.18: 30/12/2026 12:00:00\r\ntest\x1a")) f.push_back((uint8_t)c);
+    f.insert(f.end(), {5, 0, 0, 2, 2, 1, 2});                  // MFM 250k, cyl 0 head 0, 2 x 512, ids 1, 2
+    f.push_back(1);
+    for (int i = 0; i < 512; ++i) f.push_back((uint8_t)(i * 5));
+    f.push_back(2); f.push_back(0xE5);                         // compressed: all $E5
+    f.insert(f.end(), {5, 1, 1, 2, 1, 5, 6});                  // cyl 1 head 1, 2 x 256, ids 5, 6
+    f.push_back(1);
+    for (int i = 0; i < 256; ++i) f.push_back((uint8_t)(0x80 ^ i));
+    f.push_back(1);
+    for (int i = 0; i < 256; ++i) f.push_back((uint8_t)(0x11 + i));
+    { std::ofstream o(path, std::ios::binary); o.write((const char*)f.data(), (std::streamsize)f.size()); }
+    ASSERT(d.mountDisk(8, path));
+    d.reset();
+    d.setDdr(0x3F);
+    d.writePort(0x00);
+    d.tick(2000000);
+    IBus* b = d.bus();
+    b->write8(0x1C00, (uint8_t)(b->peek8(0x1C00) | 0x04));
+    auto trackNow = [&] { int t, s; bool l; d.getDiskStatus(8, t, s, l); return t; };
+    auto stepTo = [&](int track) {
+        for (int i = 0; i < 100 && trackNow() != track; ++i) {
+            const uint8_t pb = b->peek8(0x1C00);
+            b->write8(0x1C00, (uint8_t)((pb & ~3) | ((pb + (trackNow() < track ? 1 : -1)) & 3)));
+            d.tick(3000);
+        }
+        return trackNow() == track;
+    };
+    auto side = [&](int s) {
+        b->write8(0x1803, (uint8_t)(b->peek8(0x1803) | 0x04));
+        b->write8(0x1801, (uint8_t)((b->peek8(0x1801) & ~0x04) | (s << 2)));
+    };
+    auto readSector = [&](int cyl, int id) {
+        b->write8(0x2001, (uint8_t)cyl);
+        b->write8(0x2002, (uint8_t)id);
+        b->write8(0x2000, 0x88);
+        std::vector<uint8_t> got;
+        for (int i = 0; i < 400000 && got.size() < 2000; ++i) {
+            d.tick(1);
+            const uint8_t st = b->peek8(0x2000);
+            if (st & 0x02) got.push_back(b->read8(0x2003));
+            else if (i > 100 && !(st & 0x01)) break;
+        }
+        return got;
+    };
+    ASSERT(stepTo(1));                                         // cylinder 0
+    side(0);
+    auto s1 = readSector(0, 1);
+    ASSERT_EQ((int)s1.size(), 512);
+    ASSERT_EQ((int)s1[3], 15);
+    auto s2 = readSector(0, 2);
+    ASSERT_EQ((int)s2.size(), 512);
+    ASSERT_EQ((int)s2[100], 0xE5);
+    ASSERT(stepTo(2));                                         // cylinder 1
+    side(1);
+    auto s6 = readSector(1, 6);
+    ASSERT_EQ((int)s6.size(), 256);
+    ASSERT_EQ((int)s6[0], 0x11);
+    ASSERT(readSector(1, 1).empty());                          // no sector 1 here
+    b->write8(0x2000, 0xD0);                                   // FORCE INTERRUPT: end the search
+    d.tick(100);
+    // Write sector 5 (256 bytes)
+    b->write8(0x2001, 1);
+    b->write8(0x2002, 5);
+    b->write8(0x2000, 0xA8);
+    int n = 0;
+    for (int i = 0; i < 400000 && n < 256; ++i) {
+        d.tick(1);
+        if (b->peek8(0x2000) & 0x02) { b->write8(0x2003, (uint8_t)(0x3C ^ n)); ++n; }
+    }
+    ASSERT_EQ(n, 256);
+    d.tick(20000);
+    d.ejectDisk(8);
+    ImdDisk back;
+    ASSERT(back.open(path));
+    const ImdDisk::Sector* w = back.sector(1, 1, 5);
+    ASSERT(w != nullptr);
+    ASSERT_EQ((int)w->data.size(), 256);
+    for (int i = 0; i < 256; ++i) ASSERT_EQ((int)w->data[(size_t)i], (0x3C ^ i) & 0xFF);
+    ASSERT_EQ((int)back.sector(0, 0, 1)->data[3], 15);         // the rest as it was
     std::remove(path.c_str());
 }
 

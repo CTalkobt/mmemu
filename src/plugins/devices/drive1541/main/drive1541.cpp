@@ -1,6 +1,7 @@
 #include "drive1541.h"
 #include <sys/stat.h>
 #include "gcr.h"
+#include "plugins/devices/ieee488/main/imd_disk.h"
 #include "p64.h"
 #include "plugins/6502/main/cpu6502.h"
 #include "plugins/devices/via6522/main/via6522.h"
@@ -289,9 +290,9 @@ int Drive1541::parseModel(const std::string& s) {
 }
 
 bool Drive1541::takesImage(int model, const std::string& ext) {
-    if (model == 1581) return ext == "d81";
+    if (model == 1581) return ext == "d81" || ext == "dmk";   // DMK: raw MFM tracks
     if (ext == "d64" || ext == "g64" || ext == "p64") return true;
-    return model == 1571 && (ext == "d71" || ext == "g71" || ext == "img" || ext == "dmk");
+    return model == 1571 && (ext == "d71" || ext == "g71" || ext == "img" || ext == "dmk" || ext == "imd");
 }
 
 bool Drive1541::loadRom(const std::string& path) {
@@ -339,6 +340,9 @@ void Drive1541::reset() {
     m_via2->reset();
     m_cia->reset();
     m_wd->reset();
+    m_wdCyl = -1;                              // the 1571 puts the WD1770's head where its own is
+    m_wdMotor = false;
+    if (m_model == 1571) m_wd->setSide(m_side);
     m_wd->setMotor(m_model == 1581 && m_ciaA->motorOn());
     m_cpu->reset();
     m_clock = m_devClock = m_target = 0;
@@ -438,7 +442,6 @@ void Drive1541::runDevicesTo(uint64_t t) {
                 if (cyl != m_wdCyl) { m_wd->setDriveCylinder(0, cyl); m_wdCyl = cyl; }
                 const bool mo = (m_via2B->effective() & 0x04) != 0;
                 if (mo != m_wdMotor) { m_wd->setMotor(mo); m_wdMotor = mo; }
-                m_wd->setSide(m_side);
                 m_cia->tick(1);
                 m_wd->tick(u);
             }
@@ -609,6 +612,7 @@ void Drive1541::headMotion() {
     flushTrack();
     const size_t from = trackSize(m_halfTrack);
     m_halfTrack = ht;
+    if (m_model == 1571 && ht / 2 != m_wdCyl) { m_wdCyl = ht / 2; m_wd->setDriveCylinder(0, m_wdCyl); }
     // The disk turns on under the head: the same angle on the new track
     m_pos = m_pos * trackSize(ht) / from;
     loadTrack();
@@ -619,6 +623,7 @@ void Drive1541::setSide(int side) {
     flushTrack();
     const size_t from = trackSize(m_halfTrack);
     m_side = side;
+    if (m_model == 1571) m_wd->setSide(side);              // the WD1770's head too, at once
     m_pos = m_pos * trackSize(m_halfTrack) / from;
     loadTrack();
 }
@@ -734,7 +739,8 @@ bool Drive1541::mountDisk(int unit, const std::string& path) {
     ejectDisk(unit);
     bool protect = false;
     const bool mfm = ext == "img" || ext == "dmk";
-    if (ext == "d81" ? !mountD81(data) : mfm ? !mountMfm(ext, data) : !mountGcr(ext, data, protect)) {
+    if (ext == "d81" ? !mountD81(data) : ext == "imd" ? !mountImd(path) : mfm ? !mountMfm(ext, data)
+                     : !mountGcr(ext, data, protect)) {
         m_tracks.assign(168, {});
         m_kind = Image::None;
         return false;
@@ -765,6 +771,42 @@ bool Drive1541::mountMfm(const std::string& ext, std::vector<uint8_t>& data) {
     m_tracks.assign(168, {});
     m_dirty.assign(168, false);
     m_wd->insertDisk(0, std::move(disk));
+    m_wdCyl = -1;
+    m_kind = Image::Mfm;
+    return true;
+}
+
+// A 1571's IMD (ImageDisk): its tracks as written, sector IDs, sizes,
+// density, deleted data marks and data errors kept; sectors the WD1770
+// writes go back into it (a track it reformats keeps the IMD's layout)
+bool Drive1541::mountImd(const std::string& path) {
+    auto imd = std::make_unique<ImdDisk>();
+    if (!imd->open(path)) return false;
+    int cyls = 1, heads = 1;
+    for (const auto& t : imd->tracks()) { cyls = std::max(cyls, t.cyl + 1); heads = std::max(heads, (t.head & 1) + 1); }
+    if (cyls > FloppyDisk::MAX_CYLINDERS) return false;
+    auto disk = std::make_unique<FloppyDisk>(std::max(cyls, 40), 2);
+    for (const auto& t : imd->tracks()) {
+        std::vector<FloppySectorSpec> specs;
+        for (const auto& s : t.sectors) {
+            FloppySectorSpec sp;
+            sp.track = s.cyl; sp.side = s.head; sp.sector = s.id;
+            int code = 0;
+            while (code < 3 && (128 << code) < s.size) ++code;
+            sp.sizeCode = (uint8_t)code;
+            sp.dd = t.mode >= 3;
+            sp.dam = (s.type == 3 || s.type == 4 || s.type == 7 || s.type == 8) ? 0xF8 : 0xFB;
+            sp.badCrc = s.type == 0 || s.type >= 5;
+            sp.data = s.data;
+            specs.push_back(std::move(sp));
+        }
+        disk->formatTrack(t.cyl, t.head & 1, specs);
+    }
+    disk->clearDirty();
+    m_tracks.assign(168, {});
+    m_dirty.assign(168, false);
+    m_wd->insertDisk(0, std::move(disk));
+    m_imd = std::move(imd);
     m_wdCyl = -1;
     m_kind = Image::Mfm;
     return true;
@@ -869,6 +911,20 @@ void Drive1541::flushD81() {
     FloppyDisk* d = m_wd->disk(0);
     m_d81FlushAt = 0;
     if ((m_kind != Image::D81 && m_kind != Image::Mfm) || !d || !d->dirty() || m_path.empty()) return;
+    if (m_imd) {
+        // The sectors' data back into the IMD's, and the IMD to its file
+        for (int c = 0; c < d->cylinders(); ++c)
+            for (int h = 0; h < d->heads(); ++h)
+                for (const FloppySector& s : d->scanTrack(c, h)) {
+                    ImdDisk::Sector* is = m_imd->sector(c, h, s.sector);
+                    if (!is || !s.hasData || !s.dataCrcOk) continue;
+                    is->data.assign(s.data.begin(), s.data.begin() + std::min<size_t>(s.data.size(), is->size));
+                    is->data.resize(is->size, 0);
+                    if (is->type == 0 || is->type == 2) is->type = 1;
+                }
+        if (m_imd->save()) d->clearDirty();
+        return;
+    }
     const std::vector<uint8_t> bytes = d->toBytes(FloppyFormat::Auto);
     if (diskfile::patch(m_path, bytes, 0, bytes.size())) d->clearDirty();
 }
@@ -883,6 +939,7 @@ void Drive1541::ejectDisk(int unit) {
     m_dirty.assign(168, false);
     m_image.clear();
     m_path.clear();
+    m_imd.reset();
     m_kind = Image::None;
     m_diskChanged = true;
 }
