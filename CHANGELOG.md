@@ -7,6 +7,13 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: Amiga mouse, paddles, GeoRAM far writes, Ethernet debug (#558)
+
+- The control ports pass through the core's input stage (`mouse_input.vhdl`, `Mega65MouseInput`): pots sampled every 514 NTSC phi and de-jittered; `$D61B` enables or assumes Amiga mouse translation per port (quadrature counted into 1351-style pots, the right button on POTX as up, the 6 s release timeout) and reads back `mouse_debug`.
+- The `mouse` slot also fits an `amiga` mouse and `paddles` (the host mouse turns paddle X and Y; the buttons are their fires).
+- GeoRAM: any 28-bit write to `$FFDxFFF`/`$FFDxFFE` latches the block/page (`write_long_byte`). The physical bus gives a write to each I/O window over an address until one takes it, and reads skip write-only windows.
+- Ethernet: the raw RX capture (`$DE`/`$D0`) records the next frame's RX lines into a buffer; the bus monitor's ring arrests the CPU while a frame goes out (`cpu_arrest`; its stream frames are never sent, as in the VHDL); back-to-back frames start one inter-frame gap apart on the wire while the FSM files the last one, and one that starts too soon is rejected.
+
 ### C64 Ultimate: HTTPS in the HTTP target (#425)
 
 - Built with OpenSSL (found with `pkg-config openssl`; optional), the HTTP target speaks TLS for `https://` URLs: TLS 1.2 or later, the server's certificate checked against the host's trusted ones and the URL's host name or address. A failed handshake or certificate answers `503 SERVICE UNAVAILABLE`. This goes beyond the firmware, which sends plain HTTP to port 443; without OpenSSL, mmsim does the same.

@@ -60,6 +60,12 @@ public:
 
     /** $D620-$D623 (c65uart.vhdl): port A paddle X/Y, port B paddle X/Y, 0-3. */
     void setPotQuery(std::function<uint8_t(int)> q) { m_potQuery = std::move(q); }
+    /** $D61B: a write's bits 0-3 go to the control port input stage
+     *  (mouse_input.vhdl), a read gives its debug byte. */
+    void setMouseControl(std::function<void(uint8_t)> w, std::function<uint8_t()> r) {
+        m_mouseWrite = std::move(w);
+        m_mouseDebug = std::move(r);
+    }
 
     // -----------------------------------------------------------------------
     // Hardware keyboard scanner (c65uart.vhdl, iomapper.vhdl, matrix_to_ascii.vhdl)
@@ -117,6 +123,8 @@ private:
     uint8_t m_colorRam[32768]; // Colour RAM (32KB total)
     std::function<bool()> m_cram2kQuery;
     std::function<uint8_t(int)> m_potQuery;
+    std::function<void(uint8_t)> m_mouseWrite;
+    std::function<uint8_t()> m_mouseDebug;
     std::function<void(uint8_t)> m_typedHook;
 
     // The event presented at $D610/$D619 plus four buffered (iomapper.vhdl)

@@ -339,3 +339,84 @@ TEST_CASE(mega65_ethernet_nat_answers) {
     t.e.detach();
     ASSERT(!t.e.linkUp());
 }
+
+// $DE (RXONLYONE): the next frame's RX lines, a byte a 50 MHz clock from
+// offset 0, four samples of one dibit each ($55 the preamble, $FF the SFD,
+// the frame low dibit first, $00 after); later frames are lost until $D0
+TEST_CASE(mega65_ethernet_raw_rx_capture) {
+    Eth t;
+    t.wr(0xD6E4, 0xDE);
+    auto f = Eth::frame(MY_MAC, 60);
+    t.e.receiveFrame(f.data(), f.size());
+    t.run50(2100);
+    ASSERT_EQ((int)t.e.framesReceived(), 1);
+    t.wr(0xD6E1, 0x02);                      // the CPU takes it
+    for (int i = 0; i < 31; ++i) ASSERT_EQ((int)t.e.bufferRead(i), 0x55);
+    ASSERT_EQ((int)t.e.bufferRead(31), 0xFF);
+    ASSERT_EQ((int)t.e.bufferRead(32), 0xAA);  // $02: dibits 2, 0, 0, 0
+    ASSERT_EQ((int)t.e.bufferRead(33), 0x00);
+    ASSERT_EQ((int)t.e.bufferRead(36), 0xFF);  // $47: 3, 1, 0, 1
+    ASSERT_EQ((int)t.e.bufferRead(37), 0x55);
+    ASSERT_EQ((int)t.e.bufferRead(38), 0x00);
+    ASSERT_EQ((int)t.e.bufferRead(39), 0x55);
+    ASSERT_EQ((int)t.e.bufferRead(32 + 4 * 64), 0x00);   // carrier gone
+    ASSERT_EQ((int)t.e.bufferRead(2047), 0x00);
+    t.rx(Eth::frame(MY_MAC, 60));            // held: lost
+    ASSERT_EQ((int)t.e.framesReceived(), 1);
+    t.wr(0xD6E4, 0xD0);
+    t.rx(Eth::frame(MY_MAC, 60));
+    ASSERT_EQ((int)t.e.framesReceived(), 2);
+}
+
+// Frames back to back: the second starts on the wire one inter-frame gap
+// (48 dibits) after the first, while the FSM still files the first (63
+// dibits); it is back within the preamble, so both arrive
+TEST_CASE(mega65_ethernet_back_to_back) {
+    Eth t;
+    auto f = Eth::frame(MY_MAC, 60);         // 64 with the FCS: 32 + 256 dibits
+    t.e.receiveFrame(f.data(), f.size());
+    t.e.receiveFrame(f.data(), f.size());
+    auto at = [&](uint64_t n50) { t.clocks = (n50 * 81 + 99) / 100; t.e.sync(); };
+    at(355);
+    ASSERT_EQ((int)t.e.framesReceived(), 1);  // filed at 288 + 63
+    at(680);
+    ASSERT_EQ((int)t.e.framesReceived(), 1);
+    at(692);                                  // 288 + 48 + 288 + 63 = 687
+    ASSERT_EQ((int)t.e.framesReceived(), 2);
+}
+
+// The bus monitor ($D6E1 bit 2): its frames never go out, but an entry
+// at $x70 of its 128-entry halves (1K frames, the default) while a frame
+// is being sent arrests the CPU until the TX FSM is idle
+TEST_CASE(mega65_ethernet_monitor_arrest) {
+    Eth t;
+    t.wr(0xD6E1, 0x04);                      // monitor on, one entry an instruction
+    ASSERT(t.e.monitoring());
+    for (int i = 0; i < 200; ++i) t.e.logActivity(3);   // TX idle: no arrest
+    ASSERT(!t.e.cpuArrested());
+    t.wr(0xD6E2, 60);
+    t.wr(0xD6E3, 0);
+    t.wr(0xD6E4, 0x01);                      // a frame going out
+    t.run50(10);
+    for (int i = 0; i < 39; ++i) t.e.logActivity(3);    // entries 200..238
+    ASSERT(!t.e.cpuArrested());
+    t.e.logActivity(3);                      // entry 239 = $EF: not yet
+    ASSERT(!t.e.cpuArrested());
+    t.e.logActivity(3);                      // $F0 = $70 of a half
+    ASSERT(t.e.cpuArrested());
+    ASSERT(t.sent.empty());
+    t.run50(4 * 70 + 200);                   // sent and idle
+    ASSERT_EQ((int)t.sent.size(), 1);
+    ASSERT(!t.e.cpuArrested());
+    // With $D6E1 bit 3 an entry a clock; $F2 (2K frames) arrests at $xF0
+    t.wr(0xD6E4, 0xF2);
+    t.wr(0xD6E1, 0x0C);
+    t.wr(0xD6E4, 0x01);
+    t.run50(10);
+    t.e.logActivity(255);                    // from $F1: up to $1EF
+    ASSERT(!t.e.cpuArrested());
+    t.e.logActivity(1);                      // $1F0
+    ASSERT(t.e.cpuArrested());
+    t.wr(0xD6E1, 0x08);                      // monitor off: released
+    ASSERT(!t.e.cpuArrested());
+}

@@ -486,6 +486,7 @@ PLUGIN_MEGA65_SRCS = src/plugins/machines/mega65/main/machine_mega65.cpp \
 	src/plugins/devices/buffered_uart/main/buffered_uart.cpp \
 	src/plugins/devices/mega65_audio_mixer/main/audio_mixer.cpp \
 	src/plugins/devices/mega65_vdc/main/vdc_sim.cpp \
+	src/plugins/machines/mega65/main/mega65_mouse_input.cpp \
 	src/plugins/devices/mega65_ethernet/main/mega65_ethernet.cpp \
 	src/plugins/devices/mega65_ethernet/main/user_net.cpp \
 	src/plugins/machines/mega65/main/plugin_init.cpp
@@ -1020,6 +1021,7 @@ ALL_PLUGIN_OBJS = src/plugins/6502/main/cpu6502.o \
 	src/plugins/devices/hyper_serial/main/hyper_serial.o \
 	src/plugins/devices/exit_trap/main/exit_trap.o \
 	src/plugins/machines/mega65/main/machine_mega65.o \
+	src/plugins/machines/mega65/main/mega65_mouse_input.o \
 	src/plugins/cbm-hle/main/kernal_hle.o \
 	src/cli/main/xemu_bridge.o \
 	src/cli/main/sid_test_programs.o

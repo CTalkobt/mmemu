@@ -77,7 +77,9 @@ public:
     /**
      * A device at [base, base + size): reads, writes and peeks there go to
      * the callbacks first, and to memory when they return false (the
-     * MEGA65's slow devices, e.g. the OPL2 at $FE000xx).
+     * MEGA65's slow devices, e.g. the OPL2 at $FE000xx). Reads and peeks go
+     * to the first window added over an address that has them; a write goes to each in
+     * the order they were added until one returns true.
      */
     struct IoWindow {
         uint32_t base, size;
@@ -100,8 +102,8 @@ private:
     uint32_t    m_ioLo = 1, m_ioHi = 0;  // the span of the I/O windows (empty)
     const IoWindow* ioWindow(uint32_t addr) const {
         if (addr < m_ioLo || addr > m_ioHi) return nullptr;
-        for (const auto& w : m_io)
-            if (addr - w.base < w.size) return &w;
+        for (const auto& w : m_io)                  // (a write-only window watches)
+            if (addr - w.base < w.size && (w.read || w.peek)) return &w;
         return nullptr;
     }
     std::function<bool()> m_wpActive;

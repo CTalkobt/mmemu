@@ -187,6 +187,11 @@ bool Mega65IoStub::ioRead(IBus* /*bus*/, uint32_t addr, uint8_t* val) {
             *val = m_potQuery((int)(addr - 0xD620));
             return true;
         }
+        // $D61B reads the Amiga mouse detection's state (mouse_debug)
+        if (addr == 0xD61B && m_mouseDebug) {
+            *val = m_mouseDebug();
+            return true;
+        }
 
         // --- Keyboard buffer registers ---
 
@@ -285,6 +290,13 @@ bool Mega65IoStub::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
         // $D610 / $D619: a write moves on to the next event
         if (addr == 0xD610 || addr == 0xD619) {
             if (!m_keyQueue.empty()) m_keyQueue.pop_front();
+            return true;
+        }
+
+        // $D61B: the Amiga mouse enables (bits 0-3), write only
+        if (addr == 0xD61B) {
+            m_regs[0x1B] = val;
+            if (m_mouseWrite) m_mouseWrite(val);
             return true;
         }
 
