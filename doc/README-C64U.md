@@ -283,7 +283,7 @@ The Ultimate has two drives, A and B (`drive/c1541.cc`). Drive A starts on at un
 drives                  both drives: power, unit, type, what is mounted
 drives b power on       the menu's Drive: Enabled
 drives a unit 10        Drive Bus ID (8-11)
-drives a type 1571      Drive Type (1541, 1571, 1581)
+drives a type 1571      Drive Type (1541, 1541-II, 1571, 1581)
 drives a mode true      a true drive of its type (dos: mmsim's own drive)
 disk mount 9 game.d64   an image (or a host folder) on unit 9
 ```

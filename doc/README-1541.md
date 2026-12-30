@@ -2,6 +2,10 @@
 
 `Drive1541` (`src/plugins/devices/drive1541/`, device type `drive1541`) is a 1541 at the chip level (#341). Its own 6502 runs the DOS ROM against two 6522 VIAs and a disk under a rotating head. The C64's usual drive 8, `IecDrive` (README-IEC), answers the serial protocol itself, which is enough for loading and saving. The true drive is for software that runs code in the drive, or reads the disk below the DOS: fast loaders, copy protection, VICE's `drive/` test programs.
 
+In the GUI, the Drive Status pane has a type (1541, 1541-II, 1571, 1581) and a mode (mmsim DOS or True drive) under each Commodore drive. They send the same `drives` commands as the CLI, and follow it.
+
+**The 1541-II** (#552; `drives Drive8 type 1541-II`, `Drive1541::MODEL_1541II`) is the 1541's hardware with its own ROM, `roms/c64/dos1541ii.bin` (251968-03), as VICE's `DRIVE_TYPE_1541II`.
+
 The same class is a true 1571 or 1581 (#425; `setModel`, or `Drive1541(unit, model)`), wired as the C64 Ultimate's FPGA drives are (`cpu_part_1571.vhd`, `cpu_part_1581.vhd`). The serial bus and its timing are the 1541's; see the 1571 and 1581 sections below.
 
 ## The drive
@@ -99,9 +103,19 @@ The CIA's IRQ reaches the CPU, as on the real board (the 1571 DOS's IRQ handler 
 
 The DOS starts in 1541 mode, as on a C64. `U0>M1` puts it in 1571 mode, reading both sides; so does a C128's fast serial byte. Images: D64, G64 and P64 (side 1 has no flux), D71 (35 tracks a side; side 1's headers carry track numbers 36-70, in tracks 1-35's speed zones and skew), G71 (`GCR-1571`: side 0's 84 half-tracks, then side 1's). A D71's tracks go back to the file as a D64's do.
 
+**MFM disks** (#552) go to the WD1770:
+- **IMG**: a raw dump of 512-byte sectors, its geometry from its size: IBM PC 160, 180, 320 and 360 KB, Kaypro II 200 KB, and Kaypro 4 400 KB with side 1 numbered 10-19, as the IEEE-488 drives' `openRaw`.
+- **IMD** (ImageDisk): each track as recorded, keeping sector IDs and sizes, density, deleted data marks and data errors. Written sectors go back into the IMD. A track the WD1770 reformats keeps the IMD's layout.
+- **DMK**: raw tracks. The WD1770 shares the head:
+- The 6522's stepper moves it, since the WD's step outputs aren't wired.
+- VIA1 PA2 picks the side.
+- VIA2 PB2 turns the motor.
+
+The GCR circuit reads noise from such a disk. Sectors the WD1770 writes go back into the file half a second after it settles, or on eject. Mounting one on a true drive makes it a 1571. The DOS reaches them through its burst commands (C128 CP/M).
+
 ## The 1581
 
-`roms/c64/dos1581.bin`: 318045-02 (the C64 Ultimate's `roms/1581.bin`; the CBM archive's `1581-rom.318045-02.bin`). The 1581 runs at 2 MHz.
+`roms/c64/dos1581.bin`: 318045-02 (the C64 Ultimate's `roms/1581.bin`; the CBM archive's `1581-rom.318045-02.bin`). The 1581 runs at 2 MHz. Besides D81 it takes DMK (#552): raw MFM tracks, for disks a D81 can't hold (extra sectors, odd IDs, CRC errors). Writes go back into the DMK as they do into a D81.
 
 | Address | Device |
 |---|---|
@@ -126,17 +140,36 @@ DATA is pulled while the ATN acknowledge and ATN are both asserted (not the 1541
 
 **The disk** is a D81 in the WD1772: 80 cylinders, two sides of ten 512-byte MFM sectors (FloppyDisk, README-WD17XX). Logical sectors 0-19 of a track are side 0's sectors 1-10, and 20-39 side 1's. The DOS sets PA0 low for side 0, which the real drive keeps on its head 1 (as the MEGA65's F011 finds). The controller's motor follows PA2. A D81 the controller wrote goes back to its file half a second after the last write, and on eject.
 
+## The parallel cable
+
+`drives Drive8 parallel on` (#552) fits VICE's standard parallel cable (as SpeedDOS, Dolphin DOS 2 and other parallel loaders use) between the C64's user port and a true 1541 or 1541-II. It does nothing in `dos` mode or on a 1571 or 1581.
+
+| C64 | Drive |
+|---|---|
+| CIA2 port B (user port PB0-7) | VIA1 port A |
+| CIA2 PC2 (pulsed by each `$DD01` read or write) | VIA1 CB1 |
+| CIA2 FLAG | VIA1 CA2, in pulse mode (PCR `xxxx101x`: pulsed by each read or write of ORA `$1801`) |
+
+The cable is the wired AND of what the two ports drive (an input floats high). The C64's side is time-stamped as its serial lines are, and its strobes reach CB1 one a cycle. The machine wires it through `iecWiring` `"parallelPort": {"device": "CIA2", "port": "B"}` (the C64 preset; not the C64 Ultimate's drives, nor the C128). Parallel loaders need their own drive ROMs (SpeedDOS, Dolphin DOS), which mmsim doesn't ship.
+
 ## Fast serial
 
 The C128's fast serial reaches the true 1571 and 1581 a byte at a time, as mmsim's own drive does (`IecDrive`): a byte the computer's CIA shifts out goes into the drive's CIA while its direction is in, and a byte the drive's CIA shifts out goes to the computer while its direction is out. The bits on SRQ and DATA aren't modelled.
 
+## The read circuit
+
+The head turns the track's 1 cells into flux reversals at the density the track was written with. The read circuit is VICE's (`rotation.c`):
+
+- **Clock.** The 16 MHz clock goes through UE7, which reloads with the speed zone (VIA2 PB5-6) and carries at 16. UE7's carry clocks UF4, and UF4's stage B shifts a bit in. The bit is 1 only at UF4's count 2, so a zone's bit is 4 × (16 − zone) clocks: 4 µs in zone 0, 3.25 µs in zone 3.
+- **Clock recovery.** A flux reversal resets both counters. A track read a zone away from its own still reads; read further off, runs of 0s come out too long or too short and the sectors are lost.
+- **Weak bits.** With no flux for 18-20 µs, the amplifier's noise starts giving random reversals, every 2-25 µs. Unformatted parts of a disk read as noise, as on a real drive.
+- **Writing.** The same clock takes the bits of the byte from VIA2 PA. Written within 2 % of the track's density, each bit takes the next cell, as in VICE: an image's cells only approximate the bit rate, and a real disk has no grid for the bits to slip against (VICE `drive/format` times a track this way). Written in a wrong zone, each cell that passes under the head takes the last bit, so the track is written at the wrong density, as on a real drive.
+- **Writing back.** Writes go back to a D64/D71 through a decoder that finds the SYNCs bit by bit, so a sector the drive rewrote is found wherever its write started.
+
 ## Not yet
 
-- The speed zone sets neither the read clock nor the write clock. The head reads and writes the track's cells at the track's own density, so a track read in the wrong zone reads right, where a real drive would read garbage.
-- The read circuit's clock recovery, and weak or random bits: unformatted parts of a disk read as no flux, not noise.
-- The VIAs' shift register doesn't shift (its modes set T2's 8-bit mode). Their timers are VICE's (README-VIA, `drive/viavarious` all pass).
-- Fast serial at the bit level; the 1571's MFM disks (its WD1770 never has a disk); the 1581's raw tracks beyond what FloppyDisk holds (no G81/MFM G64 images).
-- The 1541-II, parallel cables, and a GUI choice between this and `IecDrive`.
+- Fast serial at the bit level. VICE also moves it a byte at a time (`c128fastiec.c`, through the CIAs' `set_sdr`), so there is no bit-level reference.
+- Flux images (SCP, HFE) for the 1571's and 1581's MFM disks.
 
 ## Tests
 
@@ -147,6 +180,11 @@ The C128's fast serial reaches the true 1571 and 1581 a byte at a time, as mmsim
 - `c64_true_drive_kernal_load`: a KERNAL `LOAD` from a D64 through the drive's DOS.
 - `c64_true_1571_kernal_load`: a true 1571 loads from a D64 in 1541 mode; a file on a D71's side 1 fails in 1541 mode and loads after `U0>M1`, and a file saved then reaches the D71.
 - `c64_true_1581_kernal_load`: a true 1581 loads from a D81, and a file saved reaches it.
+- `drive1541_speed_zone_read_clock`: track 1 read in its own zone and a zone off gives its headers; two zones off, none.
+- `drive1541_ii_model`: the 1541-II's ROM and its DOS's jobs.
+- `drive1571_mfm_img`, `drive1571_mfm_imd`: the 1571's WD1770 reads an IMG's and an IMD's sectors under the stepper's head and VIA1 PA2's side, and a sector it writes reaches the file.
+- `c64_true_1581_dmk`: a true 1581 loads from and saves to a DMK.
+- `c64_parallel_cable_true_1541`: a byte each way over the parallel cable, with both handshakes.
 - `c64u_true_drive_models`: the C64U's drive A in true mode becomes a 1581 when a D81 is mounted, and loads from it.
 - `via_t1_counts_through_ffff_and_reloads`, `via_t2_eight_bit_mode`: the VIA timers.
 

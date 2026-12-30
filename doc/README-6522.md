@@ -27,7 +27,30 @@ The timers follow VICE's `viacore.c` (#341), stepped a cycle at a time. A counte
   - Counts down from a T2CH write through `$FFFF`. IFR bit 5 is set once per write, the cycle after it reads `$0000`.
   - With the shift register on it (ACR modes 1, 4, 5) it is an 8-bit timer. The low byte reloads from its latch the cycle after it shows `xxFF`, the high byte counts those underflows, and the 16-bit underflow still flags.
   - Counting PB6 pulses (ACR bit 5) it stops: no pulses are modelled. Switching between the modes takes a cycle: one more decrement when stopping, a cycle's wait when starting.
-- IER reads with bit 7 set. The shift register itself doesn't shift yet.
+- IER reads with bit 7 set.
+
+### 2.2.1 Shift register
+
+After VICE's `viacore.c` (`setup_shifting`, `do_shiftregister`, `viacore_set_cb1`). ACR bits 4-2 pick the mode:
+
+| Mode | ACR | Clock | Notes |
+|---|---|---|---|
+| 0 | `$00` | off | the SR flag (IFR bit 2) is held at 0; CB2 goes back to PCR's control; an SR access starts nothing |
+| 1 | `$04` | in under T2 | |
+| 2 | `$08` | in at phi2 | |
+| 3 | `$0C` | in on CB1 | a bit from CB2 on each rise |
+| 4 | `$10` | out, free-running under T2 | never sets the flag |
+| 5 | `$14` | out under T2 | |
+| 6 | `$18` | out at phi2 | |
+| 7 | `$1C` | out on CB1 | a bit onto CB2 on each fall |
+
+- Reading or writing SR clears the flag and starts a byte.
+- Under T2, each low-byte underflow clocks a half-bit on the next cycle, so a bit takes 2 × (T2 low latch + 2) cycles.
+- At phi2, a half-bit is clocked every cycle, starting 3 cycles after the mode is set or the cycle after an SR access.
+- Bits shift out MSB first onto CB2 (on even half-bits), and in from CB2 (on odd half-bits).
+- Eight bits set IFR bit 2.
+- While shifting out, CB2's own edge flag is off.
+- CB1 isn't driven as an output (VICE drives it only where a machine wires it).
 
 VICE testprogs `drive/viavarious` (19 programs, through the true 1541, README-1541) pass.
 

@@ -82,7 +82,8 @@
       },
       "iecWiring": {
         "device": "Drive8",
-        "busPort": { "device": "CIA2", "port": "A" }
+        "busPort": { "device": "CIA2", "port": "A" },
+        "parallelPort": { "device": "CIA2", "port": "B" }
       },
       "expansions": [
         { "name": "port",

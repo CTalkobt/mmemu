@@ -19,6 +19,8 @@ static constexpr double EOI_ACK_US = 60.0;     // the listener's EOI acknowledge
 static constexpr double FRAME_US = 1000.0;     // a byte must be acknowledged within 1 ms
 
 IecDrive::IecDrive(int unit) {
+    m_userPort.d = this;
+    m_pc2.d = this;
     m_host.setUnit(unit);
     m_image.setUnit(unit);
     m_host.setDirectoryLoadAddress(0x0401);     // as Commodore's drives send it
@@ -113,7 +115,7 @@ bool IecDrive::setMode(bool on, std::string& err) {
     if (on) {
         if (!m_true) {
             auto d = std::make_unique<Drive1541>(m_dos->unit(), m_type);
-            if (!d->romLoaded()) { err = "the true " + std::to_string(m_type) + " needs its DOS ROM (" + Drive1541::romPath(m_type) + ")"; return false; }
+            if (!d->romLoaded()) { err = "the true " + Drive1541::modelName(m_type) + " needs its DOS ROM (" + Drive1541::romPath(m_type) + ")"; return false; }
             d->setName(m_name);
             d->setClockHz(m_hostHz);
             d->setDdr(m_ddr);
@@ -121,11 +123,12 @@ bool IecDrive::setMode(bool on, std::string& err) {
             d->setFastSerialOut(m_fastToHost);
             m_true = std::move(d);
         } else if (!m_true->setModel(m_type)) {
-            err = "the true " + std::to_string(m_type) + " needs its DOS ROM (" + Drive1541::romPath(m_type) + ")";
+            err = "the true " + Drive1541::modelName(m_type) + " needs its DOS ROM (" + Drive1541::romPath(m_type) + ")";
             return false;
         }
         m_true->setUnit(m_dos->unit());
         m_true->reset();
+        wireCable();
         // An image the DOS-level drive had goes in the true drive if it takes it
         const std::string img = m_imageMounted ? m_image.path() : "";
         if (!img.empty()) m_true->mountDisk(m_true->unit(), img);
@@ -147,12 +150,30 @@ bool IecDrive::setTrueModel(int model, std::string& err) {
     if (model == m_true->model()) { m_type = model; return true; }
     const std::string img = m_true->getMountedDiskPath(m_true->unit());
     if (!m_true->setModel(model)) {
-        err = "the true " + std::to_string(model) + " needs its DOS ROM (" + Drive1541::romPath(model) + ")";
+        err = "the true " + Drive1541::modelName(model) + " needs its DOS ROM (" + Drive1541::romPath(model) + ")";
         return false;
     }
     m_type = model;
     if (!img.empty()) m_true->mountDisk(m_true->unit(), img);
+    wireCable();
     return true;
+}
+
+uint8_t IecDrive::UserPort::readPort() { return d->cableLive() ? d->m_true->parallelRead() : 0xFF; }
+uint8_t IecDrive::UserPort::peekPort() { return d->cableLive() ? d->m_true->parallelPeek() : 0xFF; }
+void IecDrive::UserPort::writePort(uint8_t v) { pr = v; if (d->cableLive()) d->m_true->parallelWrite(out()); }
+void IecDrive::UserPort::setDdr(uint8_t v) { ddr = v; if (d->cableLive()) d->m_true->parallelWrite(out()); }
+void IecDrive::Pc2::set(bool l) { if (level && !l && d->cableLive()) d->m_true->parallelStrobe(); level = l; }
+
+// The cable reaches a true 1541 or 1541-II: the user port's output now, and
+// its handshake to the computer's FLAG
+void IecDrive::wireCable() {
+    if (!m_true) return;
+    const bool on = m_parallel && (m_type == 1541 || m_type == Drive1541::MODEL_1541II);
+    m_true->setParallelCable(on);
+    ISignalLine* flag = m_hostFlag;
+    m_true->setParallelFlag([flag] { if (flag) { flag->set(false); flag->set(true); } });
+    if (on) m_true->parallelWrite(m_userPort.out());
 }
 
 void IecDrive::setFastSerial(std::function<void(uint8_t)> toHost) {
@@ -507,7 +528,7 @@ bool IecDrive::mountDisk(int unit, const std::string& path) {
         const std::string ext = diskfile::imageExt(path);
         int model = m_true->model();
         if (ext == "d81") model = 1581;
-        else if (ext == "d71" || ext == "g71") model = 1571;
+        else if (ext == "d71" || ext == "g71" || ext == "img" || ext == "imd" || (ext == "dmk" && model != 1581)) model = 1571;   // MFM: the 1571's WD1770
         else if ((ext == "d64" || ext == "g64" || ext == "p64") && model == 1581) model = 1541;
         if (!Drive1541::takesImage(model, ext)) return false;
         std::string err;
@@ -585,19 +606,27 @@ bool IecDrive::setOption(const std::string& key, const std::string& value, std::
         return true;
     }
     if (key == "type") {
-        const int t = atoi(value.c_str());
-        if (t != 1541 && t != 1571 && t != 1581) { err = "a drive's type is 1541, 1571 or 1581"; return false; }
+        const int t = Drive1541::parseModel(value);
+        if (!t) { err = "a drive's type is 1541, 1541-II, 1571 or 1581"; return false; }
         if (m_trueOn) return setTrueModel(t, err);
         m_type = t;
+        return true;
+    }
+    if (key == "parallel") {
+        if (value == "on" || value == "standard") m_parallel = true;
+        else if (value == "off" || value == "none") m_parallel = false;
+        else { err = "a drive's parallel cable is on (standard) or off"; return false; }
+        if (m_parallel && !m_hostFlag) { m_parallel = false; err = "this machine has no user port for a parallel cable"; return false; }
+        wireCable();
         return true;
     }
     if (key == "mode") {
         if (value == "true") return setMode(true, err);
         if (value == "dos") return setMode(false, err);
-        err = "a drive's mode is dos (mmsim's own) or true (a true 1541, 1571 or 1581)";
+        err = "a drive's mode is dos (mmsim's own) or true (a true 1541, 1541-II, 1571 or 1581)";
         return false;
     }
-    err = "a drive's options are unit (8-11), power (on, off), type (1541, 1571, 1581) and mode (dos, true)";
+    err = "a drive's options are unit (8-11), power (on, off), type (1541, 1541-II, 1571, 1581), mode (dos, true) and parallel (on, off)";
     return false;
 }
 
@@ -610,7 +639,7 @@ std::string IecDrive::statusLine() const {
         what = m_imageMounted ? "disk " + m_image.path() : "host folder " + m_host.rootPath();
     }
     return m_name + ": " + (m_powered ? "on" : "off") + ", unit " + std::to_string(m_dos->unit()) + ", " +
-           std::to_string(m_type) + ", " + what + "\n";
+           Drive1541::modelName(m_type) + (m_parallel ? ", parallel cable" : "") + ", " + what + "\n";
 }
 
 bool IecDrive::deviceCommand(const std::string& verb, const std::vector<std::string>& args, std::string& out) {
@@ -620,7 +649,7 @@ bool IecDrive::deviceCommand(const std::string& verb, const std::vector<std::str
     auto lower = [](std::string s) { for (auto& ch : s) ch = (char)tolower((unsigned char)ch); return s; };
     const std::string n = lower(m_name), a = lower(args[0]);
     if (a != n && !(n.rfind("drive", 0) == 0 && a == n.substr(5))) return false;
-    if (args.size() != 3) { out += "Usage: drives <drive> unit 8-11 | power on|off | type 1541|1571|1581 | mode dos|true\n"; return true; }
+    if (args.size() != 3) { out += "Usage: drives <drive> unit 8-11 | power on|off | type 1541|1541-II|1571|1581 | mode dos|true | parallel on|off\n"; return true; }
     std::string key = lower(args[1]) == "id" ? "unit" : lower(args[1]), err;
     if (setOption(key, args[2], err)) out += statusLine();
     else out += "Error: " + err + "\n";
@@ -645,6 +674,6 @@ void IecDrive::getDeviceInfo(DeviceInfo& out) const {
                                   (m_imageMounted ? ": disk image " + m_image.path()
                                                   : ": host folder " + m_host.rootPath())});
     out.state.push_back({"Power", m_powered ? "on" : "off"});
-    out.state.push_back({"Type", std::to_string(m_type)});
+    out.state.push_back({"Type", Drive1541::modelName(m_type)});
     out.state.push_back({"Drive role", m_talker ? "talker" : m_listener ? "listener" : "idle"});
 }

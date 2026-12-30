@@ -18,10 +18,13 @@ private:
         wxStaticText* label;
         wxStaticText* fileLabel;
         wxPanel* led;
+        wxChoice* type = nullptr;   // a Commodore drive that has a true drive
+        wxChoice* mode = nullptr;   //   (IecDrive: "drives" command)
     };
 
     void OnMount(wxCommandEvent& event);
     void OnEject(wxCommandEvent& event);
+    void OnDriveOption(wxCommandEvent& event);
 
     MachineDescriptor* m_md = nullptr;
     std::vector<DriveInfo> m_drives;

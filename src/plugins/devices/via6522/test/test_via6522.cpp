@@ -249,3 +249,110 @@ TEST_CASE(via_t2_eight_bit_mode) {
     via.ioPeek(nullptr, 0x180D, &ifr);
     ASSERT_EQ(ifr & 0x20, 0x20);                        // the 16-bit underflow
 }
+
+// The shift register (#552, VICE viacore.c do_shiftregister): out at phi2,
+// the bits onto CB2 MSB first, the flag after 8, the byte back where it was
+TEST_CASE(via_shift_register_out_at_phi2) {
+    VIA6522 via("VIA", 0x1800);
+    MockSignal cb1, cb2;
+    via.setCB1Line(&cb1);
+    via.setCB2Line(&cb2);
+    via.ioWrite(nullptr, 0x180B, 0x18);                 // SR out at phi2
+    via.tick(3);                                        // (the mode's start-up)
+    via.ioWrite(nullptr, 0x180A, 0xA5);
+    std::vector<int> bits;
+    bool last = cb2.m_level;
+    uint8_t ifr = 0;
+    for (int i = 0; i < 40; ++i) {
+        cb2.m_changed = false;
+        via.tick(1);
+        if (cb2.m_changed) bits.push_back(cb2.m_level ? 1 : 0);
+        last = cb2.m_level;
+    }
+    (void)last;
+    ASSERT_EQ((int)bits.size(), 8);
+    const int want[8] = {1, 0, 1, 0, 0, 1, 0, 1};
+    for (int i = 0; i < 8; ++i) ASSERT_EQ(bits[(size_t)i], want[i]);
+    via.ioPeek(nullptr, 0x180D, &ifr);
+    ASSERT_EQ(ifr & 0x04, 0x04);
+    uint8_t sr = 0;
+    via.ioRead(nullptr, 0x180A, &sr);                   // reading clears the flag
+    ASSERT_EQ((int)sr, 0xA5);
+    via.ioPeek(nullptr, 0x180D, &ifr);
+    ASSERT_EQ(ifr & 0x04, 0);
+}
+
+// In at phi2 from CB2; in on CB1's rising edges; off: an SR write starts nothing
+TEST_CASE(via_shift_register_in) {
+    VIA6522 via("VIA", 0x1800);
+    MockSignal cb1, cb2;
+    via.setCB1Line(&cb1);
+    via.setCB2Line(&cb2);
+    cb2.m_level = true;
+    via.ioWrite(nullptr, 0x180B, 0x08);                 // in at phi2
+    via.tick(3);
+    uint8_t sr = 0, ifr = 0;
+    via.ioWrite(nullptr, 0x180A, 0x00);
+    via.tick(40);
+    via.ioPeek(nullptr, 0x180A, &sr);
+    via.ioPeek(nullptr, 0x180D, &ifr);
+    ASSERT_EQ((int)sr, 0xFF);
+    ASSERT_EQ(ifr & 0x04, 0x04);
+    // External clock: CB2 gives 1,0,0,1,1,0,1,0 on 8 rises of CB1
+    cb1.m_level = true;                                 // CB1 idles high
+    via.tick(1);
+    via.ioWrite(nullptr, 0x180B, 0x0C);
+    via.ioRead(nullptr, 0x180A, &sr);                   // clear the flag, start
+    const int in[8] = {1, 0, 0, 1, 1, 0, 1, 0};
+    for (int i = 0; i < 8; ++i) {
+        cb1.m_level = false; via.tick(1);
+        cb2.m_level = in[i] != 0;
+        cb1.m_level = true; via.tick(1);
+    }
+    via.ioPeek(nullptr, 0x180A, &sr);
+    via.ioPeek(nullptr, 0x180D, &ifr);
+    ASSERT_EQ((int)sr, 0x9A);
+    ASSERT_EQ(ifr & 0x04, 0x04);
+    // Off: its flag held at 0, and an SR write doesn't shift
+    via.ioWrite(nullptr, 0x180B, 0x00);
+    via.ioPeek(nullptr, 0x180D, &ifr);
+    ASSERT_EQ(ifr & 0x04, 0);
+    via.ioWrite(nullptr, 0x180A, 0x5A);
+    via.tick(100);
+    via.ioPeek(nullptr, 0x180A, &sr);
+    ASSERT_EQ((int)sr, 0x5A);
+}
+
+// Out under T2: a half-bit each T2 low underflow (latch + 2 cycles); free
+// running: the byte goes round and round on CB2 with no flag (PET sound)
+TEST_CASE(via_shift_register_out_under_t2) {
+    VIA6522 via("VIA", 0x1800);
+    MockSignal cb1, cb2;
+    via.setCB1Line(&cb1);
+    via.setCB2Line(&cb2);
+    uint8_t ifr = 0;
+    via.ioWrite(nullptr, 0x180B, 0x14);                 // out under T2
+    via.ioWrite(nullptr, 0x1808, 0x03);                 // T2 low latch 3: 5 cycles a half-bit
+    via.ioWrite(nullptr, 0x1809, 0x00);
+    via.ioWrite(nullptr, 0x180A, 0x0F);
+    via.tick(60);
+    via.ioPeek(nullptr, 0x180D, &ifr);
+    ASSERT_EQ(ifr & 0x04, 0);                           // 16 half-bits take ~80 cycles
+    via.tick(40);
+    via.ioPeek(nullptr, 0x180D, &ifr);
+    ASSERT_EQ(ifr & 0x04, 0x04);
+    // Free running: CB2 keeps toggling, the flag never sets
+    via.ioWrite(nullptr, 0x180B, 0x10);
+    via.ioWrite(nullptr, 0x180A, 0x55);                 // 01010101: CB2 changes every bit
+    via.ioPeek(nullptr, 0x180D, &ifr);
+    ASSERT_EQ(ifr & 0x04, 0);
+    int changes = 0;
+    for (int i = 0; i < 400; ++i) {
+        cb2.m_changed = false;
+        via.tick(1);
+        if (cb2.m_changed) ++changes;
+    }
+    ASSERT(changes >= 30);                              // 400 / 10 cycles a bit
+    via.ioPeek(nullptr, 0x180D, &ifr);
+    ASSERT_EQ(ifr & 0x04, 0);
+}
