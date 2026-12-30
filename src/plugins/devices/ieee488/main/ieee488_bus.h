@@ -1,7 +1,7 @@
 #pragma once
 
-// An IEEE-488 (GPIB) bus as the Commodore PET wires it, with a disk drive on
-// it that serves a host folder (CbmHostDos).
+// An IEEE-488 (GPIB) bus as the Commodore PET wires it, with disk drives on
+// it (units 8-15) that serve a host folder (CbmHostDos) or a disk image.
 //
 // PET wiring (VICE petpia1.c, petpia2.c, petvia.c; the lines are active low
 // and wired-AND on the bus):
@@ -20,7 +20,9 @@
 #include "libdevices/main/isignal_line.h"
 #include "cbm_host_dos.h"
 #include "cbm_image_dos.h"
+#include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 
 class Ieee488Bus : public IOHandler {
@@ -50,7 +52,9 @@ public:
     ISignalLine* getSignalLine(const char* name) override;
     IPortDevice* namedPort(const std::string& name) override;
 
-    // The drive: unit 8 serves a host folder or a disk image (CLI `disk mount 8 <folder or image>`)
+    // The drives: unit 8 serves a host folder (the folder mmemu runs in) or a
+    // disk image; units 9-15 are on the bus once something is mounted there
+    // (CLI `disk mount 9 <folder or image>`), and `disk eject` takes them off
     bool mountDisk(int unit, const std::string& path) override;
     int defaultDiskUnit() const override;
     void ejectDisk(int unit) override;
@@ -66,8 +70,8 @@ public:
     uint8_t data() const { return (uint8_t)(m_ctl.data & m_drv.data); }
 
     /** The DOS serving unit 8: the host folder, or the mounted disk image. */
-    ICbmDos& dos() { return *m_dos; }
-    CbmHostDos& hostDos() { return m_host; }
+    ICbmDos& dos() { return *m_units[0]->dos; }
+    CbmHostDos& hostDos() { return m_units[0]->host; }
 
 private:
     struct Lines {
@@ -147,6 +151,19 @@ private:
     void command(uint8_t b);           // a byte under ATN
     void releaseAll();
 
+    struct Drive {
+        CbmHostDos host;               // a host folder (the default)
+        CbmImageDos image;             // a disk image (D64/D71/D80/D81/D82)
+        ICbmDos* dos = &host;
+        bool imageMounted = false;
+        bool listener = false;         // addressed to listen (data after ATN)
+    };
+    static constexpr int FIRST_UNIT = 8, UNITS = 8;
+    Drive* drive(int unit) { return unit >= FIRST_UNIT && unit < FIRST_UNIT + UNITS ? m_units[unit - FIRST_UNIT].get() : nullptr; }
+    const Drive* drive(int unit) const { return const_cast<Ieee488Bus*>(this)->drive(unit); }
+    std::unique_ptr<Drive> makeDrive(int unit);
+    bool anyListener() const;
+
     std::string m_name = "IEEE";
     Lines m_ctl, m_drv;                // the computer's outputs, the drive's
     OutLine m_ndacOut, m_davOut, m_eoiOut;
@@ -156,15 +173,11 @@ private:
     ViaPort m_via;
     EoiInPort m_eoiIn;
 
-    // The drive
-    CbmHostDos m_host;                 // a host folder (the default)
-    CbmImageDos m_image;               // a disk image (D64/D71/D80/D81/D82)
-    ICbmDos* m_dos = &m_host;
-    bool m_imageMounted = false;
-    bool m_listener = false;           // addressed to listen (data after ATN)
-    bool m_talker = false;             // addressed to talk
-    bool m_lastWasOurListen = false;   // a secondary address follows our LISTEN
-    bool m_lastWasOurTalk = false;
+    // The drives (unit 8 always there)
+    std::array<std::unique_ptr<Drive>, UNITS> m_units;
+    Drive* m_talker = nullptr;         // the drive addressed to talk
+    Drive* m_lastListen = nullptr;     // a secondary address follows its LISTEN
+    Drive* m_lastTalk = nullptr;       // ... or its TALK
     bool m_prevAtn = true;
     bool m_byteTaken = false;          // listener: holding the byte until DAV goes high
     bool m_byteOnBus = false;          // talker: a byte waiting to be accepted

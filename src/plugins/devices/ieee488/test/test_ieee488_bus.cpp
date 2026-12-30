@@ -529,3 +529,54 @@ TEST_CASE(ieee488_host_folder_rel_files) {
     ASSERT_EQ(errorChannel(pet), std::string("64,FILE TYPE MISMATCH,00,00\r"));
     fs::remove_all(dir);
 }
+
+// Units 9-15 (#550): on the bus once something is mounted there, each with
+// its own folder or image and channels; ejected, off the bus again
+TEST_CASE(ieee488_second_drive_unit) {
+    std::string a = tempFolder("unit8"), b = tempFolder("unit9");
+    writeHost(a + "/FILE", "EIGHT");
+    writeHost(b + "/FILE", "NINE");
+    Pet pet(a);
+    ASSERT(pet.bus.mountDisk(9, b));
+    int t, s; bool led;
+    ASSERT(pet.bus.getDiskStatus(9, t, s, led));
+    ASSERT(!pet.bus.getMountedDiskPath(9).empty());
+    auto loadFrom = [&](int unit, const std::string& name) {
+        pet.command({(uint8_t)(0x20 | unit), 0xF0});        // LISTEN, OPEN 0
+        pet.atn(false);
+        for (size_t i = 0; i < name.size(); i++) pet.send((uint8_t)name[i], i + 1 == name.size());
+        pet.command({0x3F});
+        pet.atn(false);
+        pet.command({(uint8_t)(0x40 | unit), 0x60});        // TALK, channel 0
+        pet.turnAround();
+        auto got = pet.receiveAll();
+        pet.untalk();
+        pet.command({(uint8_t)(0x20 | unit), 0xE0, 0x3F});  // CLOSE 0
+        pet.atn(false);
+        return std::string(got.begin(), got.end());
+    };
+    ASSERT_EQ(loadFrom(9, "FILE"), std::string("NINE"));
+    ASSERT_EQ(loadFrom(8, "FILE"), std::string("EIGHT"));
+    // A save to unit 9 lands in its folder
+    pet.command({0x29, 0xF1});
+    pet.atn(false);
+    pet.send('O'); pet.send('U', true);
+    pet.command({0x3F});
+    pet.atn(false);
+    pet.command({0x29, 0x61});
+    pet.atn(false);
+    pet.send(0x01); pet.send(0x04, true);
+    pet.command({0x3F, 0x29, 0xE1, 0x3F});
+    pet.atn(false);
+    ASSERT_EQ(readHost(b + "/OU"), std::string("\x01\x04", 2));
+    ASSERT(!fs::exists(a + "/OU"));
+    // A unit 10 image
+    std::string img = makeD64("unit10");
+    ASSERT(pet.bus.mountDisk(10, img));
+    ASSERT(loadFrom(10, "HELLO") == std::string("\x01\x04\xEA\x60", 4));
+    pet.bus.ejectDisk(9);
+    ASSERT(!pet.bus.getDiskStatus(9, t, s, led));
+    ASSERT(loadFrom(9, "FILE").empty());                    // nobody answers
+    ASSERT(!pet.bus.mountDisk(16, b));
+    fs::remove_all(a); fs::remove_all(b); fs::remove(img);
+}

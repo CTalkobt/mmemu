@@ -68,8 +68,8 @@ The bus is wired to the PIAs and VIA as on the real board (from VICE's `petpia1.
 - A missing file: the drive stays silent, as Commodore's drives do, and the PET's read times out. BASIC 4 reports `?FILE NOT FOUND ERROR`; BASIC 2's LOAD (2001) keeps retrying the timed-out read until STOP is pressed (its ROM retries timeouts).
 - A byte the PET cuts off before UNTALK (it releases NDAC with NRFD high and takes ATN) is sent again at the next TALK, as Commodore's drives do. BASIC 4's `DIRECTORY` reads two bytes per TALK this way.
 - File types in a host folder: `.prg`/`.seq`/`.usr` names and P00/S00/U00/R00 containers, typed OPENs, REL files with `P` (README-IEC.md, "File types in host folders").
-- Not yet: units other than 8 (#550).
-- Tests: `test_ieee488_bus.cpp` (host folder: load, save, a cut-off byte, a missing file and the error channel, another unit not present; image: load with a wildcard, a SEQ file, the directory bytes, write protection and errors); checked from BASIC on the 2001 and 4032, and on the 4032 with a D64 and a D80 image (`DIRECTORY`, `LOAD"$",8`, `DLOAD`, `RUN`, `INPUT#` from a SEQ file, `DSAVE` giving `26,WRITE PROTECT ON`).
+- **More drives**: `disk mount 9 <folder or image>` (up to unit 15) puts another unit on the bus, with its own folder or image and channels; `disk eject 9` takes it off (unit 8 goes back to the host folder). Each answers LISTEN/TALK for its own number, as separate drives do. Not yet: a dual drive's drive 1 (the 8050's `1:`).
+- Tests: `test_ieee488_bus.cpp` (host folder: load, save, a cut-off byte, a missing file and the error channel, another unit not present, a second unit (9) and a third with an image (10); image: load with a wildcard, a SEQ file, the directory bytes, write protection and errors); checked from BASIC on the 2001 and 4032, and on the 4032 with a D64 and a D80 image (`DIRECTORY`, `LOAD"$",8`, `DLOAD`, `RUN`, `INPUT#` from a SEQ file, `DSAVE` giving `26,WRITE PROTECT ON`).
 
 The VIA's PB5 is the vertical retrace: low for the last 4000 cycles of each 20000-cycle frame (`frameAccumulator.retraceSignal`). The 2001's screen editor waits for it before writing to the screen.
 
