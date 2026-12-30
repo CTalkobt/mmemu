@@ -45,6 +45,7 @@ void DebugContext::resume() {
     m_resumeSkipAddr = (m_lastPausedAddr != ~0u && m_cpu && m_cpu->pc() == m_lastPausedAddr)
                        ? m_lastPausedAddr : ~0u;
     m_lastPausedAddr = ~0u;
+    m_lastWatchHit = WatchHit::None;
     m_paused = false;
 }
 
@@ -221,6 +222,7 @@ void DebugContext::execHit(const Breakpoint& bp, uint32_t addr) {
     m_lastHitMessage = "Execution breakpoint " + std::to_string(bp.id) + " hit at $" + toHex(addr);
     m_cpu->log(SIM_LOG_INFO, m_lastHitMessage.c_str());
     m_lastPausedAddr = addr;
+    m_lastWatchHit = WatchHit::None;
     m_paused = true;
     // Issue #24: Execute Lua breakpoint action if present
     executeLuaBreakpointAction(bp);
@@ -230,6 +232,7 @@ void DebugContext::brkHit(uint32_t addr) {
     m_lastHitMessage = "BRK instruction at $" + toHex(addr);
     m_cpu->log(SIM_LOG_INFO, m_lastHitMessage.c_str());
     m_lastPausedAddr = addr;
+    m_lastWatchHit = WatchHit::None;
     m_paused = true;
 }
 
@@ -366,6 +369,8 @@ void DebugContext::checkWriteWatch(uint32_t addr) {
     if (auto* bp = m_breakpoints.checkWrite(addr, this)) {
         m_lastHitMessage = "Write watchpoint " + std::to_string(bp->id) + " hit at $" + toHex(addr);
         m_cpu->log(SIM_LOG_INFO, m_lastHitMessage.c_str());
+        m_lastWatchHit = WatchHit::Write;
+        m_lastWatchAddr = addr;
         m_paused = true;
     }
 }
@@ -382,6 +387,8 @@ void DebugContext::checkReadWatch(uint32_t addr) {
     if (auto* bp = m_breakpoints.checkRead(addr, this)) {
         m_lastHitMessage = "Read watchpoint " + std::to_string(bp->id) + " hit at $" + toHex(addr);
         m_cpu->log(SIM_LOG_INFO, m_lastHitMessage.c_str());
+        m_lastWatchHit = WatchHit::Read;
+        m_lastWatchAddr = addr;
         m_paused = true;
     }
 }

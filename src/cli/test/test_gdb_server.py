@@ -657,6 +657,45 @@ def run_machine_switch_test(port):
         proc.wait(timeout=3)
 
 
+def run_watchpoint_test(machine, port):
+    """Z2 / Z3 / Z4 (write / read / access watchpoints): the stop names the
+    address as GDB's T05watch: / rwatch: / awatch:; on a C64 too (the 6510's
+    port bus reports the CPU's accesses)."""
+    proc = subprocess.Popen(
+        ['./bin/mmemu-cli', '-m', machine, '--speed', 'max', '--gdb-port', str(port)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+    try:
+        if not wait_for_port(port):
+            raise RuntimeError("GDB server did not start in time")
+        client = GdbRspClient(port=port)
+        client.sock.settimeout(10)
+        print(f"--- GDB RSP Tests (watchpoints, {machine}) ---")
+        # $C000: INC $0401 ; LDA $0402 ; JMP $C000
+        assert client.command('Mc000,9:ee0104ad02044c00c0') == 'OK'
+        assert client.command('P4=00c0') == 'OK'
+        assert client.command('Z2,401,1') == 'OK'
+        assert client.command('c') == 'T05watch:401;', "A write watchpoint should name the address"
+        assert client.command('p4') == '03c0', "The stop comes after the writing instruction"
+        assert client.command('z2,401,1') == 'OK'
+        assert client.command('Z3,402,1') == 'OK'
+        assert client.command('c') == 'T05rwatch:402;', "A read watchpoint should name the address"
+        assert client.command('z3,402,1') == 'OK'
+        assert client.command('Z4,400,4') == 'OK'   # four bytes: $0400-$0403
+        assert client.command('c') in ('T05awatch:401;', 'T05awatch:402;'), "An access watchpoint"
+        assert client.command('z4,400,4') == 'OK'
+        assert client.command('Z0,c006,1') == 'OK'
+        assert client.command('c') == 'S05', "No watchpoint left: the breakpoint stops"
+        print("  ✓ Write, read and access watchpoints OK")
+        assert client.command('D') == 'OK'
+        client.close()
+        print(f"ALL WATCHPOINT GDB RSP TESTS PASSED ({machine})")
+    finally:
+        proc.stdin.write('quit\n')
+        proc.stdin.flush()
+        proc.terminate()
+        proc.wait(timeout=3)
+
+
 if __name__ == '__main__':
     try:
         run_tests()
@@ -668,6 +707,9 @@ if __name__ == '__main__':
         run_long_continue_test(GDB_PORT + 6)
         run_real_time_test(GDB_PORT + 7)
         run_machine_switch_test(GDB_PORT + 8)
+        run_watchpoint_test('raw6502', GDB_PORT + 9)
+        run_watchpoint_test('c64', GDB_PORT + 10)
+        run_watchpoint_test('mega65', GDB_PORT + 11)
     except Exception as e:
         print(f"TEST FAILED: {e}")
         import traceback

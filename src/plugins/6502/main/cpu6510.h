@@ -2,6 +2,7 @@
 
 #include "cpu6502.h"
 #include "libdevices/main/isignal_line.h"
+#include "libdebug/main/execution_observer.h"
 #include "libmem/main/ibus.h"
 #include <string>
 
@@ -104,13 +105,25 @@ private:
         const BusConfig& config() const override { return m_real->config(); }
         const char*      name()   const override { return m_real->name(); }
 
+        // The CPU's accesses reach observers attached to this bus (the CLI's and MCP's debugger take the
+        // CPU's data bus, which is this proxy): watchpoints, the heatmap, history
         uint8_t read8(uint32_t addr) override {
-            if (addr == 0x0000) return m_owner->m_ddr;
-            if (addr == 0x0001) return m_owner->portRead();
-            return m_real->read8(addr);
+            uint8_t v;
+            if (addr == 0x0000) v = m_owner->m_ddr;
+            else if (addr == 0x0001) v = m_owner->portRead();
+            else v = m_real->read8(addr);
+            if (m_readObserver && m_readObserver->readsWanted()) m_readObserver->onMemoryRead(this, addr, v);
+            return v;
         }
 
         void write8(uint32_t addr, uint8_t val) override {
+            if (!m_observer) { writeThrough(addr, val); return; }
+            const uint8_t before = peek8(addr);
+            writeThrough(addr, val);
+            m_observer->onMemoryWrite(this, addr, before, val);
+        }
+
+        void writeThrough(uint32_t addr, uint8_t val) {
             if (addr <= 0x0001) {
                 if (addr == 0x0000) m_owner->ddrWrite(val);
                 else                m_owner->dataWrite(val);
