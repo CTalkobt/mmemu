@@ -3826,7 +3826,7 @@ void CliInterpreter::printHelpCategory(const std::string& category) {
                  "                        | mode dos|true (true: the drive's own CPU and DOS ROM)\n"
                  "  uci [...]           - The C64 Ultimate's command interface ($DF1C-$DF1F): uci on|off\n"
                  "                        | root <host dir> (Ultimate DOS's /Usb0/) | volume <name> | home <path>\n"
-                 "                        | network on|off (target 3 on the host's network)\n"
+                 "                        | network on|off (targets 3 and 6, network and HTTP, on the host's network)\n"
                  "                        | softiec uci|on|off | softiec folder <host dir> | softiec unit <8-30>\n"
                  "  sid load <path>     - Load a SID music file (C64)\n"
                  "  sid voices [chip]   - Show each SID voice: waveform, frequency/note, PW, ADSR, envelope\n"

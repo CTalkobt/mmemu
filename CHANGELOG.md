@@ -7,6 +7,12 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### C64 Ultimate: the command interface's HTTP target (#425)
+
+- Command target 6 is the HTTP target (`http_target.cc`): 16 header and 16 body handles, headers from URLs, the JSON body builder (ints, booleans, strings, objects, arrays, encoded values, paths with `%n`/`[n]` indexes, query, move, remove), binary and URL encoded bodies, and object and raw exchanges, with the firmware's statuses.
+- Exchanges run on a worker thread over the host's network (`uci network on`); the response parser follows the firmware's (status line, Content-Length or chunked or until close, interim responses passed over). As in the firmware, `https://` only selects port 443.
+- Tests: `u64_cmdif_http_builder`, `u64_cmdif_http_exchange`.
+
 ### C64 Ultimate: the Software IEC drive and target (#425)
 
 - The `c64u` machine has the Ultimate's Software IEC drive: a third serial-bus drive (`SoftIEC`) serving a host folder, in the firmware's three modes: UCI only (the default), on (on the bus too, unit 11) and off. `uci softiec uci|on|off`, `uci softiec folder <dir>`, `uci softiec unit <8-30>`.

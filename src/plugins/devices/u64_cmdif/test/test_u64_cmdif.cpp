@@ -18,6 +18,8 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <thread>
+#include <atomic>
+#include <mutex>
 #include <vector>
 
 // The C64 Ultimate's command interface (#425) against command_protocol.vhd,
@@ -904,4 +906,306 @@ TEST_CASE(u64_cmdif_softiec) {
     t.run(sic(0x20, {3}, "GAMES:/Usb0/games"));
     EXPECT_EQ(t.status, std::string("\x04", 1));
     fs::remove_all(root);
+}
+
+// The HTTP target (http_target.cc, doc/uci_http_target): handles, the body
+// builder and its paths, then exchanges with a server on the loopback
+namespace {
+std::vector<uint8_t> httpCmd(uint8_t op, std::initializer_list<uint8_t> args, const std::string& tail = "") {
+    std::vector<uint8_t> v{0x06, op};
+    v.insert(v.end(), args);
+    v.insert(v.end(), tail.begin(), tail.end());
+    return v;
+}
+// A key or value with its length byte first
+std::string lv(const std::string& s) { return std::string(1, (char)s.size()) + s; }
+
+// Answers each connection with the next canned response, keeping the requests
+struct HttpServer {
+    int fd = -1;
+    uint16_t port = 0;
+    std::vector<std::string> responses;
+    std::vector<std::string> requests;
+    int delayMs = 0;
+    std::thread th;
+    std::atomic<bool> stop{false};
+    std::mutex mx;
+    HttpServer() {
+        fd = boundSocket(SOCK_STREAM, &port);
+        listen(fd, 8);
+    }
+    void start() { th = std::thread([this] { serve(); }); }
+    void serve() {
+        for (size_t n = 0; !stop; ) {
+            pollfd p{fd, POLLIN, 0};
+            if (poll(&p, 1, 50) <= 0) continue;
+            const int c = accept(fd, nullptr, nullptr);
+            if (c < 0) continue;
+            std::string req;
+            char buf[4096];
+            size_t want = std::string::npos;
+            while (!stop) {
+                const size_t end = req.find("\r\n\r\n");
+                if (end != std::string::npos && want == std::string::npos) {
+                    want = end + 4;
+                    const size_t cl = req.find("Content-Length: ");
+                    if (cl != std::string::npos && cl < end) want += (size_t)atoi(req.c_str() + cl + 16);
+                }
+                if (want != std::string::npos && req.size() >= want) break;
+                pollfd q{c, POLLIN, 0};
+                if (poll(&q, 1, 2000) <= 0) break;
+                const ssize_t k = recv(c, buf, sizeof buf, 0);
+                if (k <= 0) break;
+                req.append(buf, (size_t)k);
+            }
+            std::string resp;
+            {
+                std::lock_guard<std::mutex> l(mx);
+                requests.push_back(req);
+                resp = n < responses.size() ? responses[n] : "";
+                ++n;
+            }
+            for (int i = 0; i < delayMs / 10 && !stop; ++i) usleep(10000);
+            send(c, resp.data(), resp.size(), MSG_NOSIGNAL);
+            close(c);
+        }
+    }
+    std::string request(size_t i) {
+        std::lock_guard<std::mutex> l(mx);
+        return i < requests.size() ? requests[i] : "";
+    }
+    ~HttpServer() {
+        stop = true;
+        if (th.joinable()) th.join();
+        close(fd);
+    }
+};
+}  // namespace
+
+TEST_CASE(u64_cmdif_http_builder) {
+    Rig t;
+    t.run(httpCmd(0x01, {}));
+    EXPECT_EQ(t.all, std::string("ULTIMATE HTTP TARGET V1.0"));
+    EXPECT_EQ(t.status, std::string("000 OK"));
+    // A header from a URL: the host (without its port) becomes the Host line
+    t.run(httpCmd(0x11, {0x03}, "http://example.com:8080/api/v1"));
+    EXPECT_EQ(t.status, std::string("000 OK"));
+    EXPECT_EQ(t.all, std::string("\x00", 1));
+    t.run(httpCmd(0x15, {0x00, 0x00}));
+    EXPECT_EQ(t.all, std::string("Host: example.com\r"));
+    t.run(httpCmd(0x13, {0x00}, "Accept: application/json"));
+    EXPECT_EQ(t.status, std::string("000 OK"));
+    t.run(httpCmd(0x14, {0x00}, "accept"));         // keys compare without case
+    EXPECT_EQ(t.all, std::string("application/json"));
+    t.run(httpCmd(0x13, {0x00}, "ACCEPT: text/plain"));   // replaces it in place
+    t.run(httpCmd(0x15, {0x00, 0x02}));
+    EXPECT_EQ(t.all, std::string("Accept: text/plain\r"));
+    t.run(httpCmd(0x15, {0x00, 0x03}));
+    EXPECT_EQ(t.status, std::string("400 INDEX OUT OF BOUNDS"));
+    t.run(httpCmd(0x14, {0x00}, "Cookie"));
+    EXPECT_EQ(t.status, std::string("404 KEY NOT PRESENT"));
+    t.run(httpCmd(0x13, {0x00}, "NoColonHere"));
+    EXPECT_EQ(t.status, std::string("500 BAD FORMAT"));
+    t.run(httpCmd(0x11, {0x0A}, "example.com"));    // verbs are 1-9
+    EXPECT_EQ(t.status, std::string("400 BAD COMMAND"));
+    t.run(httpCmd(0x14, {0x07}, "Host"));           // a free handle
+    EXPECT_EQ(t.status, std::string("400 BAD COMMAND"));
+
+    // A JSON object body, built as the document's examples build it
+    t.run(httpCmd(0x21, {0x05}));
+    EXPECT_EQ(t.status, std::string("500 BAD FORMAT"));
+    t.run(httpCmd(0x21, {0x02}));
+    ASSERT(t.all.size() == 1);
+    const uint8_t b = (uint8_t)t.all[0];
+    t.run(httpCmd(0x23, {b}, lv("width") + std::string("\xF4\x01", 2)));
+    EXPECT_EQ(t.status, std::string("000 OK"));
+    t.run(httpCmd(0x24, {b}, lv("visible") + "\x01"));
+    t.run(httpCmd(0x25, {b}, lv("title") + lv("Commodore Intl")));
+    t.run(httpCmd(0x26, {b}, lv("user")));
+    t.run(httpCmd(0x27, {b}, lv("cars")));
+    for (const char* car : {"Opel", "Renault", "Toyota"}) t.run(httpCmd(0x25, {b}, lv("") + lv(car)));
+    t.run(httpCmd(0x23, {b}, lv("neg") + "\xFF"));  // one byte, signed
+    t.run(httpCmd(0x28, {b}));
+    t.run(httpCmd(0x28, {b}));
+    t.run(httpCmd(0x28, {b}));                      // at the root already: no error
+    EXPECT_EQ(t.status, std::string("000 OK"));
+    t.run(httpCmd(0x2A, {b}, "width"));
+    EXPECT_EQ(t.all, std::string("\x01\xF4\x01\x00\x00", 5));
+    t.run(httpCmd(0x2A, {b}, "user/cars%2"));
+    EXPECT_EQ(t.all, std::string("\x03\x06Toyota"));
+    t.run(httpCmd(0x2A, {b}, "user/cars[0]"));
+    EXPECT_EQ(t.all, std::string("\x03\x04Opel"));
+    t.run(httpCmd(0x2A, {b}, "user/cars%3"));       // the list's -1 went in at the end
+    EXPECT_EQ(t.all, std::string("\x01\xFF\xFF\xFF\xFF", 5));
+    t.run(httpCmd(0x2A, {b}, "user/cars%9"));
+    EXPECT_EQ(t.status, std::string("400 BAD FORMAT: INDEX 9 OUT OF BOUNDS"));
+    t.run(httpCmd(0x2A, {b}, "visible"));
+    EXPECT_EQ(t.all, std::string("\x02\x01", 2));
+    t.run(httpCmd(0x2A, {b}, "nope"));
+    EXPECT_EQ(t.status, std::string("400 BAD FORMAT: ELEMENT nope NOT FOUND"));
+    t.run(httpCmd(0x2A, {b}, "user/"));
+    EXPECT_EQ(t.status, std::string("400 BAD FORMAT: EMPTY SEARCH STRING"));
+    t.run(httpCmd(0x2A, {b}, "user"));              // an object: a count, then name and value pairs
+    EXPECT_EQ(t.all, std::string("\x04\x01\x04" "cars" "\x05\x04\x03\x04Opel\x03\x07Renault\x03\x06Toyota\x01\xFF\xFF\xFF\xFF", 37));
+    // REMOVE and MOVE
+    t.run(httpCmd(0x29, {b}, "user/cars%3"));
+    EXPECT_EQ(t.status, std::string("000 OK"));
+    t.run(httpCmd(0x2B, {b}, "user"));
+    t.run(httpCmd(0x25, {b}, lv("name") + lv("Peri")));
+    t.run(httpCmd(0x2A, {b}, "user/name"));
+    EXPECT_EQ(t.all, std::string("\x03\x04Peri"));
+    // BODY_ADD: encoded values into the current level; the same name replaces
+    t.run(httpCmd(0x2D, {b}, lv("name") + std::string("\x03", 1) + lv("Bart") + lv("id") + std::string("\x01\x2A\x00\x00\x00", 5)));
+    EXPECT_EQ(t.status, std::string("000 OK"));
+    t.run(httpCmd(0x2A, {b}, "user"));
+    EXPECT_EQ(t.all.substr(0, 2), std::string("\x04\x03", 2));
+    t.run(httpCmd(0x2A, {b}, "user/name"));
+    EXPECT_EQ(t.all, std::string("\x03\x04" "Bart"));
+    t.run(httpCmd(0x2A, {b}, "user/id"));
+    EXPECT_EQ(t.all, std::string("\x01\x2A\x00\x00\x00", 5));
+    t.run(httpCmd(0x2D, {b}, lv("x") + "\x09"));
+    EXPECT_EQ(t.status, std::string("400 BAD FORMAT: UNKNOWN DATA TYPE"));
+    t.run(httpCmd(0x2D, {b}, lv("x") + "\x01\x01"));
+    EXPECT_EQ(t.status, std::string("400 BAD FORMAT: INTEGER OUT OF BOUNDS"));
+    // A free handle: BAD REQUEST for the path commands, BAD COMMAND for the rest
+    t.run(httpCmd(0x2A, {9}, "width"));
+    EXPECT_EQ(t.status, std::string("400 BAD REQUEST"));
+    t.run(httpCmd(0x23, {9}, lv("a") + "\x01"));
+    EXPECT_EQ(t.status, std::string("400 BAD COMMAND"));
+    // A binary body takes bytes, and nothing else
+    t.run(httpCmd(0x21, {0x01}));
+    const uint8_t bin = (uint8_t)t.all[0];
+    t.run(httpCmd(0x2C, {bin}, std::string("\x00\x01\x02", 3)));
+    EXPECT_EQ(t.status, std::string("000 OK"));
+    t.run(httpCmd(0x23, {bin}, lv("a") + "\x01"));
+    EXPECT_EQ(t.status, std::string("500 BAD FORMAT"));
+    t.run(httpCmd(0x2C, {b}, "xyz"));
+    EXPECT_EQ(t.status, std::string("400 BAD REQUEST"));
+    // 16 header slots
+    for (int i = 1; i < 16; ++i) t.run(httpCmd(0x11, {0x01}, "example.com"));
+    EXPECT_EQ(t.status, std::string("000 OK"));
+    t.run(httpCmd(0x11, {0x01}, "example.com"));
+    EXPECT_EQ(t.status, std::string("507 NO HEADER SLOT"));
+    // Off, the network isn't reached
+    t.run(httpCmd(0x31, {0x00, b}));
+    EXPECT_EQ(t.status, std::string("503 SERVICE UNAVAILABLE"));
+    // FREE_ALL, and a C64 reset, free every handle
+    t.run(httpCmd(0x10, {}));
+    t.run(httpCmd(0x14, {0x00}, "Host"));
+    EXPECT_EQ(t.status, std::string("400 BAD COMMAND"));
+    t.run(httpCmd(0x21, {0x02}));
+    EXPECT_EQ(t.all, std::string("\x00", 1));
+    t.uci.reset();
+    t.run(httpCmd(0x2A, {0x00}, ""));
+    EXPECT_EQ(t.status, std::string("400 BAD REQUEST"));
+}
+
+TEST_CASE(u64_cmdif_http_exchange) {
+    Rig t;
+    t.uci.setOption("network", "on", t.err);
+    HttpServer s;
+    const std::string json = "{\"user\":{\"name\":\"Peri\",\"cars\":[\"Opel\",\"Toyota\"]},\"n\":5}";
+    std::string big(2000, 'x');
+    for (size_t i = 0; i < big.size(); ++i) big[i] = (char)('A' + i % 26);
+    const std::string rawHead = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+    s.responses = {
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Test: yes\r\nContent-Length: " +
+            std::to_string(json.size()) + "\r\n\r\n" + json,
+        "HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n6\r\n{\"e\":1\r\n1\r\n}\r\n0\r\n\r\n",
+        rawHead + big,
+        "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok",
+        "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+    };
+    s.start();
+    const std::string base = "127.0.0.1:" + std::to_string(s.port);
+
+    // An object exchange: the response's header and body as two new handles
+    t.run(httpCmd(0x11, {0x01}, base + "/api?q=1"));
+    const uint8_t get = (uint8_t)t.all[0];
+    t.run(httpCmd(0x31, {get, 0xFF}));
+    EXPECT_EQ(t.status, std::string("200 OK"));
+    ASSERT(t.all.size() == 2);
+    EXPECT_EQ(s.request(0), std::string("GET /api?q=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"));
+    const uint8_t rh = (uint8_t)t.all[0], rb = (uint8_t)t.all[1];
+    t.run(httpCmd(0x14, {rh}, "x-test"));
+    EXPECT_EQ(t.all, std::string("yes"));
+    t.run(httpCmd(0x14, {rh}, "Host"));             // the response's own lines only
+    EXPECT_EQ(t.status, std::string("404 KEY NOT PRESENT"));
+    t.run(httpCmd(0x2A, {rb}, "user/cars%1"));
+    EXPECT_EQ(t.all, std::string("\x03\x06Toyota"));
+    t.run(httpCmd(0x2A, {rb}, "n"));
+    EXPECT_EQ(t.all, std::string("\x01\x05\x00\x00\x00", 5));
+
+    // A body goes with its type and length; a 404 still gives handles
+    t.run(httpCmd(0x11, {0x03}, base + "/post"));
+    const uint8_t post = (uint8_t)t.all[0];
+    t.run(httpCmd(0x21, {0x02}));
+    const uint8_t body = (uint8_t)t.all[0];
+    t.run(httpCmd(0x23, {body}, lv("width") + std::string("\xF4\x01", 2)));
+    t.run(httpCmd(0x25, {body}, lv("t") + lv("a\"b")));
+    t.run(httpCmd(0x31, {post, body}));
+    EXPECT_EQ(t.status, std::string("404 Not Found"));
+    EXPECT_EQ(t.all.size(), 2u);
+    const std::string sent = "{ \n  \"width\" : 500,\n  \"t\" : \"a\\\"b\"\n}\n";
+    EXPECT_EQ(s.request(1), "POST /post HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+                            std::to_string(sent.size()) + "\r\n\r\n" + sent);
+    t.run(httpCmd(0x2A, {(uint8_t)t.all[1]}, "e"));
+    EXPECT_EQ(t.all, std::string("\x01\x01\x00\x00\x00", 5));
+
+    // A raw exchange: the body in parts, the response header as the status
+    // (get_more_data's parts say 000 OK)
+    t.push(httpCmd(0x32, {get, 0xFF}));
+    t.waitIdle();
+    t.readPart();
+    EXPECT_EQ(t.status, rawHead);
+    EXPECT_EQ(t.data.size(), 895u);
+    std::string raw = t.data;
+    int rawParts = 1;
+    while ((t.r(0xDF1C) & 0x30) == 0x30) {
+        t.w(0xDF1C, 0x02);
+        t.readPart();
+        EXPECT_EQ(t.status, std::string("000 OK"));
+        raw += t.data;
+        ++rawParts;
+    }
+    t.w(0xDF1C, 0x02);
+    EXPECT_EQ(rawParts, 3);                         // 895 + 895 + 210, read to the close
+    EXPECT_EQ(raw, big);
+    // An interim response is passed over
+    t.run(httpCmd(0x32, {get, 0xFF}));
+    EXPECT_EQ(t.status, std::string("HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\n"));
+    EXPECT_EQ(t.all, std::string("ok"));
+    // A body cut short fails
+    t.run(httpCmd(0x32, {get, 0xFF}));
+    EXPECT_EQ(t.status, std::string("503 SERVICE UNAVAILABLE"));
+    // Not JSON
+    t.run(httpCmd(0x31, {get, 0xFF}));
+    EXPECT_EQ(t.status, std::string("400 NO VALID JSON"));
+    // A URL encoded body
+    t.run(httpCmd(0x21, {0x04}));
+    const uint8_t form = (uint8_t)t.all[0];
+    t.run(httpCmd(0x25, {form}, lv("title") + lv("Commodore Intl")));
+    t.run(httpCmd(0x23, {form}, lv("w") + "\x05"));
+    t.run(httpCmd(0x32, {post, form}));
+    EXPECT_EQ(t.all, std::string("hello"));
+    const std::string formSent = "title=Commodore%20Intl&w=5\n";
+    EXPECT_EQ(s.request(6), "POST /post HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: " +
+                            std::to_string(formSent.size()) + "\r\n\r\n" + formSent);
+
+    // Nobody listening
+    uint16_t free = 0;
+    close(boundSocket(SOCK_STREAM, &free));
+    t.run(httpCmd(0x11, {0x01}, "127.0.0.1:" + std::to_string(free) + "/"));
+    t.run(httpCmd(0x31, {(uint8_t)t.all[0], 0xFF}));
+    EXPECT_EQ(t.status, std::string("503 SERVICE UNAVAILABLE"));
+
+    // An abort while the server takes its time: the target is free at once
+    s.delayMs = 1000;
+    t.push(httpCmd(0x31, {get, 0xFF}));
+    EXPECT_EQ(t.r(0xDF1C) & 0x30, 0x10);            // Command Busy
+    t.w(0xDF1C, 0x04);
+    t.run(httpCmd(0x01, {}));
+    EXPECT_EQ(t.all, std::string("ULTIMATE HTTP TARGET V1.0"));
 }
