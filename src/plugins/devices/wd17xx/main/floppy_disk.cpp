@@ -342,6 +342,7 @@ const char* FloppyDisk::formatName(FloppyFormat fmt) {
     case FloppyFormat::JV1: return "JV1";
     case FloppyFormat::JV3: return "JV3";
     case FloppyFormat::D81: return "D81";
+    case FloppyFormat::IMG: return "IMG";
     default: return "auto";
     }
 }
@@ -642,6 +643,48 @@ struct FloppyCodec {
         return out;
     }
 
+    // IMG: 512-byte MFM sectors, cylinder by cylinder, side 0 first; the
+    // geometry from the size (as ImdDisk::openRaw, the IEEE-488 drives')
+    struct ImgGeometry { size_t bytes; int heads, sectors, first, side1First; };
+    static const ImgGeometry* imgGeometry(size_t n) {
+        static const ImgGeometry kFormats[] = {
+            {163840, 1, 8, 1, 1},       // IBM PC 160 KB
+            {184320, 1, 9, 1, 1},       // IBM PC 180 KB
+            {204800, 1, 10, 0, 0},      // Kaypro II
+            {327680, 2, 8, 1, 1},       // IBM PC 320 KB
+            {368640, 2, 9, 1, 1},       // IBM PC 360 KB
+            {409600, 2, 10, 0, 10},     // Kaypro 4: side 1 numbered 10-19
+        };
+        for (const auto& f : kFormats) if (f.bytes == n) return &f;
+        return nullptr;
+    }
+    static std::unique_ptr<FloppyDisk> loadImg(const std::vector<uint8_t>& b, std::string* err) {
+        const ImgGeometry* g = imgGeometry(b.size());
+        if (!g) { setErr(err, "IMG: not a size of a known MFM format (160/180/320/360 KB, Kaypro II/4)"); return nullptr; }
+        auto d = std::make_unique<FloppyDisk>(40, g->heads, D81_TRACK_LEN);
+        d->m_format = FloppyFormat::IMG;
+        d->m_sectorsPerTrack = g->sectors; d->m_sizeCode = 2; d->m_firstSector = g->first; d->m_dd = true;
+        d->m_imgSide1First = g->side1First;
+        const size_t perTrack = (size_t)g->sectors * 512;
+        for (int c = 0; c < 40; ++c)
+            for (int h = 0; h < g->heads; ++h) {
+                const size_t off = (size_t)(c * g->heads + h) * perTrack;
+                layout(*d, c, h, g->sectors, h ? g->side1First : g->first, 2, true, b.data() + off, perTrack, 512);
+            }
+        d->m_dirty = false;
+        return d;
+    }
+    static std::vector<uint8_t> saveImg(const FloppyDisk& d) {
+        std::vector<uint8_t> out;
+        for (int c = 0; c < 40; ++c)
+            for (int h = 0; h < d.m_heads; ++h) {
+                auto secs = c < d.m_cyls ? d.scanTrack(c, h) : std::vector<FloppySector>{};
+                const int first = h ? d.m_imgSide1First : d.m_firstSector;
+                for (int s = 0; s < d.m_sectorsPerTrack; ++s) sectorOut(secs, first + s, 512, out);
+            }
+        return out;
+    }
+
     static uint8_t jv3Dam(bool dd, int bits) {
         if (dd) return bits == 1 ? 0xF8 : 0xFB;
         static const uint8_t sd[4] = {0xFB, 0xFA, 0xF9, 0xF8};
@@ -740,6 +783,7 @@ std::unique_ptr<FloppyDisk> FloppyDisk::fromBytes(const std::vector<uint8_t>& by
     case FloppyFormat::JV1: return FloppyCodec::loadJv1(bytes, err);
     case FloppyFormat::JV3: return FloppyCodec::loadJv3(bytes, err);
     case FloppyFormat::D81: return FloppyCodec::loadD81(bytes, err);
+    case FloppyFormat::IMG: return FloppyCodec::loadImg(bytes, err);
     default: setErr(err, "unknown disk image format"); return nullptr;
     }
 }
@@ -764,6 +808,7 @@ std::vector<uint8_t> FloppyDisk::toBytes(FloppyFormat fmt, std::string* err) con
     case FloppyFormat::JV1: return FloppyCodec::saveJv1(*this);
     case FloppyFormat::JV3: return FloppyCodec::saveJv3(*this);
     case FloppyFormat::D81: return FloppyCodec::saveD81(*this);
+    case FloppyFormat::IMG: return FloppyCodec::saveImg(*this);
     default: setErr(err, "unknown disk image format"); return {};
     }
 }

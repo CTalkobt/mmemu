@@ -90,6 +90,8 @@ public:
     void setIrqLine(ISignalLine* line)  override { m_irqLine = line; }
     ISignalLine* signalFlag() { return &m_flagLine; }
     ISignalLine* getSignalLine(const char* name) override { if (std::string(name) == "flag") return &m_flagLine; return nullptr; }
+    /** "pc": the line PC pulses low on each port B read or write (a parallel cable's strobe). */
+    void setSignalLine(const char* name, ISignalLine* line) override { if (std::string(name) == "pc") m_pcLine = line; }
 
     /** Called after every write to PRA or DDRA with the new (pra, ddra) values.
      *  Useful for CIA2 VIC-II bank switching in the C64 machine factory. */
@@ -332,6 +334,7 @@ private:
     IPortDevice* m_portBDevice = nullptr;
     bool m_outputsReadPins = false;
     ISignalLine* m_irqLine     = nullptr;
+    ISignalLine* m_pcLine      = nullptr;   // PC: pulsed low by each PRB read or write (the user port's PC2)
 
     std::function<void(uint8_t, uint8_t)> m_portAWriteCallback;
     std::function<void(uint8_t, uint8_t)> m_portBWriteCallback;

@@ -1,6 +1,7 @@
 #include "drive1541.h"
 #include <sys/stat.h>
 #include "gcr.h"
+#include "plugins/devices/ieee488/main/imd_disk.h"
 #include "p64.h"
 #include "plugins/6502/main/cpu6502.h"
 #include "plugins/devices/via6522/main/via6522.h"
@@ -140,7 +141,7 @@ public:
     explicit Via1PortA(Drive1541* d) : m_d(d) {}
     uint8_t readPort() override {
         uint8_t v = effective();
-        if (m_d->m_model != 1571) return v;
+        if (m_d->m_model != 1571) return m_d->m_parallel ? (uint8_t)(v & m_d->m_hostSeen.par) : v;
         if (m_d->m_byteReady && m_d->m_soe.level) v &= 0x7F;    // byte ready (gated by SO enable)
         if (m_d->m_halfTrack == 0) v &= 0xFE;                    // the head on track 1
         return v;
@@ -247,6 +248,8 @@ Drive1541::Drive1541(int unit, int model) : m_unit(unit) {
     m_cpu->setCodeBus(m_bus.get());
     m_via1->setPortADevice(m_via1A.get());
     m_via1->setPortBDevice(m_via1Port.get());
+    m_via1Ca2.d = this;
+    m_via1->setCA2Line(&m_via1Ca2);
     m_via2->setPortADevice(m_via2A.get());
     m_via2->setPortBDevice(m_via2B.get());
     m_via2->setCA2Line(&m_soe);
@@ -272,13 +275,24 @@ Drive1541::Drive1541(int unit, int model) : m_unit(unit) {
 Drive1541::~Drive1541() { flushTrack(); flushD81(); }
 
 std::string Drive1541::romPath(int model) {
-    return model == 1571 ? "roms/c64/dos1571.bin" : model == 1581 ? "roms/c64/dos1581.bin" : "roms/c64/dos1541.bin";
+    return model == 1571 ? "roms/c64/dos1571.bin" : model == 1581 ? "roms/c64/dos1581.bin"
+         : model == MODEL_1541II ? "roms/c64/dos1541ii.bin" : "roms/c64/dos1541.bin";
+}
+
+int Drive1541::parseModel(const std::string& s) {
+    std::string l;
+    for (char c : s) if (c != '-' && c != ' ') l += (char)tolower((unsigned char)c);
+    if (l == "1541") return 1541;
+    if (l == "1541ii" || l == "15412") return MODEL_1541II;
+    if (l == "1571") return 1571;
+    if (l == "1581") return 1581;
+    return 0;
 }
 
 bool Drive1541::takesImage(int model, const std::string& ext) {
-    if (model == 1581) return ext == "d81";
+    if (model == 1581) return ext == "d81" || ext == "dmk";   // DMK: raw MFM tracks
     if (ext == "d64" || ext == "g64" || ext == "p64") return true;
-    return model == 1571 && (ext == "d71" || ext == "g71");
+    return model == 1571 && (ext == "d71" || ext == "g71" || ext == "img" || ext == "dmk" || ext == "imd");
 }
 
 bool Drive1541::loadRom(const std::string& path) {
@@ -300,7 +314,7 @@ bool Drive1541::loadRom(const std::string& path) {
 }
 
 bool Drive1541::setModel(int model) {
-    if (model != 1541 && model != 1571 && model != 1581) return false;
+    if (!validModel(model)) return false;
     if (model == m_model && m_romLoaded) return true;
     std::vector<uint8_t> saved(m_rom, m_rom + sizeof m_rom);
     const bool had = m_romLoaded;
@@ -326,6 +340,9 @@ void Drive1541::reset() {
     m_via2->reset();
     m_cia->reset();
     m_wd->reset();
+    m_wdCyl = -1;                              // the 1571 puts the WD1770's head where its own is
+    m_wdMotor = false;
+    if (m_model == 1571) m_wd->setSide(m_side);
     m_wd->setMotor(m_model == 1581 && m_ciaA->motorOn());
     m_cpu->reset();
     m_clock = m_devClock = m_target = 0;
@@ -338,6 +355,7 @@ void Drive1541::reset() {
     m_hostEvents.clear();
     m_driveEvents.clear();
     m_hostSeen = m_host;
+    m_strobesSeen = m_host.strobes;
     m_driveSeen = m_drive;
     // ATN as it is now, through the 7406 to VIA1 CA1 (asserted = high) and
     // the 1571/1581's CIA FLAG: without an edge, so the first ATN after
@@ -375,8 +393,9 @@ void Drive1541::tick(uint64_t cycles) {
     // The drive stays up to an instruction behind; the computer's accesses
     // to the port bring it up to their time
     while (m_clock + 16 <= m_target) stepCpu();
-    // A D81 the controller wrote goes back half a second after it settles
-    if (m_model == 1581) {
+    // A D81 (or a 1571's MFM disk) the controller wrote goes back half a
+    // second after it settles
+    if (m_model == 1581 || m_kind == Image::Mfm) {
         FloppyDisk* d = m_wd->disk(0);
         if (!d || !d->dirty() || m_wd->busy()) m_d81FlushAt = 0;
         else if (!m_d81FlushAt) m_d81FlushAt = m_devClock + 1000000;
@@ -398,11 +417,16 @@ void Drive1541::runDevicesTo(uint64_t t) {
             m_hostSeen = m_hostEvents.front().second;
             m_hostEvents.pop_front();
         }
+        if (m_hostSeen.strobes != m_strobesSeen) {          // the computer's PC2: VIA1 CB1, one a cycle
+            ++m_strobesSeen;
+            if (m_parallel && m_model != 1571 && m_model != 1581)
+                if (ISignalLine* cb1 = m_via1->getSignalLine("cb1")) { cb1->set(false); cb1->set(true); }
+        }
         if (m_hostSeen.atn != m_atnSeen) {
             m_atnSeen = m_hostSeen.atn;
             if (m_model != 1581)
                 if (ISignalLine* ca1 = m_via1->getSignalLine("ca1")) ca1->set(m_atnSeen);
-            if (m_model != 1541) m_cia->signalFlag()->set(!m_atnSeen);   // FLAG: ATN in, low when asserted
+            if (m_model == 1571 || m_model == 1581) m_cia->signalFlag()->set(!m_atnSeen);   // FLAG: ATN in, low when asserted
         }
         if (m_model == 1581) {
             m_cia->tick(1);
@@ -410,7 +434,17 @@ void Drive1541::runDevicesTo(uint64_t t) {
         } else {
             m_via1->tick(1);
             m_via2->tick(1);
-            if (m_model == 1571) { m_cia->tick(1); m_wd->tick(u); }
+            if (m_model == 1571) {
+                // The WD1770 shares the head: the 6522's stepper moves it
+                // (the WD's step outputs aren't wired) and VIA2 PB2 turns
+                // the motor
+                const int cyl = m_halfTrack / 2;
+                if (cyl != m_wdCyl) { m_wd->setDriveCylinder(0, cyl); m_wdCyl = cyl; }
+                const bool mo = (m_via2B->effective() & 0x04) != 0;
+                if (mo != m_wdMotor) { m_wd->setMotor(mo); m_wdMotor = mo; }
+                m_cia->tick(1);
+                m_wd->tick(u);
+            }
             diskStep(u);
         }
         m_devClock += u;
@@ -425,12 +459,17 @@ void Drive1541::hostLines() {
     // Bits 3-5 drive ATN, CLK and DATA through 7406s; an input bit floats
     // high and so pulls its line too
     const uint8_t out = (uint8_t)((m_hostPra & m_hostDdr) | ~m_hostDdr);
-    HostLines h;
+    HostLines h = m_host;
     h.atn = out & 0x08;
     h.clk = out & 0x10;
     h.data = out & 0x20;
+    pushHost(h);
+}
+
+// The computer's lines change: the drive sees them from now (at once if it
+// is already past)
+void Drive1541::pushHost(const HostLines& h) {
     m_host = h;
-    // The drive sees it from now (at once if it is already past)
     if (driveAt(m_devClock) >= hostNow()) {
         m_hostEvents.clear();
         m_hostSeen = h;
@@ -438,6 +477,31 @@ void Drive1541::hostLines() {
         m_hostEvents.emplace_back(hostNow(), h);
     }
     catchUp();
+}
+
+void Drive1541::parallelWrite(uint8_t out) {
+    if (out == m_host.par) return;
+    HostLines h = m_host;
+    h.par = out;
+    pushHost(h);
+}
+
+void Drive1541::parallelStrobe() {
+    HostLines h = m_host;
+    ++h.strobes;
+    pushHost(h);
+}
+
+// The cable as the computer reads it: its own output ANDed with VIA1 port
+// A's (the drive runs behind, so what it drives is already there)
+uint8_t Drive1541::parallelRead() {
+    catchUp();
+    return parallelPeek();
+}
+
+uint8_t Drive1541::parallelPeek() const {
+    if (!m_parallel || m_model == 1571 || m_model == 1581) return m_host.par;
+    return (uint8_t)(m_host.par & m_via1A->effective());
 }
 
 void Drive1541::driveLines(bool clk, bool data, bool atna) {
@@ -516,7 +580,7 @@ bool Drive1541::fastDirOut() const {
 }
 
 void Drive1541::fastByteFromHost(uint8_t b) {
-    if (m_model == 1541 || !m_romLoaded) return;
+    if ((m_model != 1571 && m_model != 1581) || !m_romLoaded) return;
     catchUp();
     if (!fastDirOut()) m_cia->receiveSerialByte(b);
 }
@@ -548,6 +612,7 @@ void Drive1541::headMotion() {
     flushTrack();
     const size_t from = trackSize(m_halfTrack);
     m_halfTrack = ht;
+    if (m_model == 1571 && ht / 2 != m_wdCyl) { m_wdCyl = ht / 2; m_wd->setDriveCylinder(0, m_wdCyl); }
     // The disk turns on under the head: the same angle on the new track
     m_pos = m_pos * trackSize(ht) / from;
     loadTrack();
@@ -558,6 +623,7 @@ void Drive1541::setSide(int side) {
     flushTrack();
     const size_t from = trackSize(m_halfTrack);
     m_side = side;
+    if (m_model == 1571) m_wd->setSide(side);              // the WD1770's head too, at once
     m_pos = m_pos * trackSize(m_halfTrack) / from;
     loadTrack();
 }
@@ -576,43 +642,100 @@ void Drive1541::diskStep(uint32_t units) {
     const uint8_t pb = m_via2B->effective();
     if (!(pb & 0x04)) return;                              // motor off
     // The disk turns at 300 rpm, a turn every 200 ms, whatever the speed
-    // zone: the head passes the track's 8 * size bit cells in that time
+    // zone: the head passes the track's 8 * size bit cells in that time, at
+    // the density they were written with
     const uint32_t bits = (uint32_t)trackSize(m_halfTrack) * 8;
-    m_rot += bits * units;
-    while (m_rot >= ROTATION_UNITS) {
-        m_rot -= ROTATION_UNITS;
-        m_pos = (m_pos + 1) % bits;
-        auto& t = track(m_halfTrack);
-        const bool writing = !m_mode.level;
-        uint8_t& cell = t.empty() ? m_noCell : t[m_pos >> 3];
-        const uint8_t mask = (uint8_t)(0x80 >> (m_pos & 7));
-        if (writing) {
-            // A bit of the byte from PA into the cell; the next byte at each byte
-            if (!m_writeProtect && !t.empty()) {
-                cell = (m_writeShift & 0x80) ? (uint8_t)(cell | mask) : (uint8_t)(cell & ~mask);
-                m_dirty[(size_t)(m_side * 84 + m_halfTrack)] = true;
+    const bool writing = !m_mode.level;
+    // Each 1 cell is a flux reversal; the read circuit's clock, set by the
+    // speed zone, decides what bits they make (in the right zone, the
+    // cells; two zones off, garbage). Writing, the same clock takes the
+    // bits of the byte from PA, and each cell that passes takes the last.
+    const int zone = (pb >> 5) & 3;
+    // Written in about the track's own density (within 2 %), each bit takes
+    // the next cell, as VICE writes: a real disk has no cell grid for the
+    // bits to slip against. Written further off, the cells take what passes.
+    const uint64_t bitRefs = 4ull * (uint64_t)(16 - zone) * bits;
+    const bool locked = writing && (bitRefs > REF_PER_REV ? bitRefs - REF_PER_REV : REF_PER_REV - bitRefs) * 50 < REF_PER_REV;
+    uint32_t ref = units * 8;                              // 16 MHz clocks
+    while (ref) {
+        // The next event: a cell boundary, UE7's carry or a noise reversal
+        uint32_t step = (REF_PER_REV - m_rot + bits - 1) / bits;
+        step = std::min(step, (uint32_t)(16 - m_ue7));
+        if (!writing) step = std::min(step, m_noiseIn);
+        step = std::min(step, ref);
+        if (step == 0) step = 1;
+        ref -= step;
+        m_rot += bits * step;
+        m_ue7 += (int)step;
+        bool flux = false;
+        if (m_rot >= REF_PER_REV) {
+            m_rot -= REF_PER_REV;
+            auto& t = track(m_halfTrack);
+            if (!locked) m_pos = (m_pos + 1) % bits;
+            if (t.empty() || locked) {
+            } else if (writing) {
+                writeCell(t);
+            } else {
+                flux = t[m_pos >> 3] & (0x80 >> (m_pos & 7));
             }
-            m_writeShift = (uint8_t)(m_writeShift << 1);
-            m_readShift = 0;
-            m_sync = false;
-            if (++m_bitCount < 8) continue;
-            m_bitCount = 0;
-            m_writeShift = m_via2A->out;
-        } else {
-            // Ten 1 bits in a row are a SYNC, and restart the byte; a byte is
-            // ready every 8 bits after one
-            m_readShift = (uint16_t)(((m_readShift << 1) | ((cell & mask) ? 1 : 0)) & 0x3FF);
-            if (m_readShift == 0x3FF) { m_sync = true; m_bitCount = 0; continue; }
-            m_sync = false;
-            if (++m_bitCount < 8) continue;
-            m_bitCount = 0;
-            m_readByte = (uint8_t)m_readShift;
         }
-        // Byte ready: VIA2 CA1, the 1571's latch, and V through SO while CA2 enables it
-        if (ISignalLine* ca1 = m_via2->getSignalLine("ca1")) { ca1->set(false); ca1->set(true); }
-        m_byteReady = true;
-        if (m_soe.level) m_cpu->setOverflow();
+        if (writing) {
+            m_noiseIn = 300;
+        } else if (flux) {
+            m_noiseIn = noise(31, 289);                    // 18-20 us
+        } else if ((m_noiseIn -= std::min(m_noiseIn, step)) == 0) {
+            flux = true;                                   // the amplifier's noise
+            m_noiseIn = noise(367, 33);
+        }
+        if (flux) { m_ue7 = zone; m_uf4 = 0; continue; }
+        if (m_ue7 < 16) continue;
+        m_ue7 = zone;
+        m_uf4 = (m_uf4 + 1) & 15;
+        if ((m_uf4 & 3) != 2) continue;
+        if (!writing) { readBit(m_uf4 == 2 ? 1 : 0); continue; }
+        // A bit of the byte from PA onto the head; the next byte at each byte
+        m_writeFlux = (m_writeShift & 0x80) != 0;
+        m_writeShift = (uint8_t)(m_writeShift << 1);
+        if (locked) {
+            m_pos = (m_pos + 1) % bits;
+            auto& t = track(m_halfTrack);
+            if (!t.empty()) writeCell(t);
+        }
+        m_readShift = 0;
+        m_sync = false;
+        if (++m_bitCount < 8) continue;
+        m_bitCount = 0;
+        m_writeShift = m_via2A->out;
+        byteReady();
     }
+}
+
+// The head puts the bit it writes into the cell under it
+void Drive1541::writeCell(std::vector<uint8_t>& t) {
+    if (m_writeProtect) return;
+    uint8_t& cell = t[m_pos >> 3];
+    const uint8_t mask = (uint8_t)(0x80 >> (m_pos & 7));
+    cell = m_writeFlux ? (uint8_t)(cell | mask) : (uint8_t)(cell & ~mask);
+    m_dirty[(size_t)(m_side * 84 + m_halfTrack)] = true;
+}
+
+// Ten 1 bits in a row are a SYNC, and restart the byte; a byte is ready
+// every 8 bits after one
+void Drive1541::readBit(int bit) {
+    m_readShift = (uint16_t)(((m_readShift << 1) | bit) & 0x3FF);
+    if (m_readShift == 0x3FF) { m_sync = true; m_bitCount = 0; return; }
+    m_sync = false;
+    if (++m_bitCount < 8) return;
+    m_bitCount = 0;
+    m_readByte = (uint8_t)m_readShift;
+    byteReady();
+}
+
+// Byte ready: VIA2 CA1, the 1571's latch, and V through SO while CA2 enables it
+void Drive1541::byteReady() {
+    if (ISignalLine* ca1 = m_via2->getSignalLine("ca1")) { ca1->set(false); ca1->set(true); }
+    m_byteReady = true;
+    if (m_soe.level) m_cpu->setOverflow();
 }
 
 // ---------------------------------------------------------------------------
@@ -629,7 +752,9 @@ bool Drive1541::mountDisk(int unit, const std::string& path) {
     if (!diskfile::read(path, data)) return false;
     ejectDisk(unit);
     bool protect = false;
-    if (ext == "d81" ? !mountD81(data) : !mountGcr(ext, data, protect)) {
+    const bool mfm = ext == "img" || ext == "dmk";
+    if (ext == "d81" ? !mountD81(data) : ext == "imd" ? !mountImd(path) : mfm ? !mountMfm(ext, data)
+                     : !mountGcr(ext, data, protect)) {
         m_tracks.assign(168, {});
         m_kind = Image::None;
         return false;
@@ -648,6 +773,56 @@ bool Drive1541::mountD81(std::vector<uint8_t>& data) {
     if (!disk) return false;
     m_wd->insertDisk(0, std::move(disk));
     m_kind = Image::D81;
+    return true;
+}
+
+// A 1571's MFM disk (#552): the WD1770 reads it; the GCR circuit sees no
+// tracks (noise)
+bool Drive1541::mountMfm(const std::string& ext, std::vector<uint8_t>& data) {
+    std::string err;
+    auto disk = FloppyDisk::fromBytes(data, ext == "dmk" ? FloppyFormat::DMK : FloppyFormat::IMG, &err);
+    if (!disk) return false;
+    m_tracks.assign(168, {});
+    m_dirty.assign(168, false);
+    m_wd->insertDisk(0, std::move(disk));
+    m_wdCyl = -1;
+    m_kind = Image::Mfm;
+    return true;
+}
+
+// A 1571's IMD (ImageDisk): its tracks as written, sector IDs, sizes,
+// density, deleted data marks and data errors kept; sectors the WD1770
+// writes go back into it (a track it reformats keeps the IMD's layout)
+bool Drive1541::mountImd(const std::string& path) {
+    auto imd = std::make_unique<ImdDisk>();
+    if (!imd->open(path)) return false;
+    int cyls = 1, heads = 1;
+    for (const auto& t : imd->tracks()) { cyls = std::max(cyls, t.cyl + 1); heads = std::max(heads, (t.head & 1) + 1); }
+    if (cyls > FloppyDisk::MAX_CYLINDERS) return false;
+    auto disk = std::make_unique<FloppyDisk>(std::max(cyls, 40), 2);
+    for (const auto& t : imd->tracks()) {
+        std::vector<FloppySectorSpec> specs;
+        for (const auto& s : t.sectors) {
+            FloppySectorSpec sp;
+            sp.track = s.cyl; sp.side = s.head; sp.sector = s.id;
+            int code = 0;
+            while (code < 3 && (128 << code) < s.size) ++code;
+            sp.sizeCode = (uint8_t)code;
+            sp.dd = t.mode >= 3;
+            sp.dam = (s.type == 3 || s.type == 4 || s.type == 7 || s.type == 8) ? 0xF8 : 0xFB;
+            sp.badCrc = s.type == 0 || s.type >= 5;
+            sp.data = s.data;
+            specs.push_back(std::move(sp));
+        }
+        disk->formatTrack(t.cyl, t.head & 1, specs);
+    }
+    disk->clearDirty();
+    m_tracks.assign(168, {});
+    m_dirty.assign(168, false);
+    m_wd->insertDisk(0, std::move(disk));
+    m_imd = std::move(imd);
+    m_wdCyl = -1;
+    m_kind = Image::Mfm;
     return true;
 }
 
@@ -749,8 +924,22 @@ void Drive1541::flushTrack() {
 void Drive1541::flushD81() {
     FloppyDisk* d = m_wd->disk(0);
     m_d81FlushAt = 0;
-    if (m_kind != Image::D81 || !d || !d->dirty() || m_path.empty()) return;
-    const std::vector<uint8_t> bytes = d->toBytes(FloppyFormat::D81);
+    if ((m_kind != Image::D81 && m_kind != Image::Mfm) || !d || !d->dirty() || m_path.empty()) return;
+    if (m_imd) {
+        // The sectors' data back into the IMD's, and the IMD to its file
+        for (int c = 0; c < d->cylinders(); ++c)
+            for (int h = 0; h < d->heads(); ++h)
+                for (const FloppySector& s : d->scanTrack(c, h)) {
+                    ImdDisk::Sector* is = m_imd->sector(c, h, s.sector);
+                    if (!is || !s.hasData || !s.dataCrcOk) continue;
+                    is->data.assign(s.data.begin(), s.data.begin() + std::min<size_t>(s.data.size(), is->size));
+                    is->data.resize(is->size, 0);
+                    if (is->type == 0 || is->type == 2) is->type = 1;
+                }
+        if (m_imd->save()) d->clearDirty();
+        return;
+    }
+    const std::vector<uint8_t> bytes = d->toBytes(FloppyFormat::Auto);
     if (diskfile::patch(m_path, bytes, 0, bytes.size())) d->clearDirty();
 }
 
@@ -764,6 +953,7 @@ void Drive1541::ejectDisk(int unit) {
     m_dirty.assign(168, false);
     m_image.clear();
     m_path.clear();
+    m_imd.reset();
     m_kind = Image::None;
     m_diskChanged = true;
 }
@@ -784,7 +974,7 @@ bool Drive1541::getDiskStatus(int unit, int& track, int& sector, bool& led) {
 
 void Drive1541::getDeviceInfo(DeviceInfo& out) const {
     out.name = m_name;
-    out.state.push_back({"Type", std::to_string(m_model) + " (true drive)"});
+    out.state.push_back({"Type", modelName(m_model) + " (true drive)"});
     out.state.push_back({"PC", std::to_string(m_cpu->pc())});
     out.state.push_back({"Clock", std::to_string(cpuMhz()) + " MHz"});
     if (m_model == 1581) {

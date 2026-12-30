@@ -1,5 +1,6 @@
 #include "plugins/devices/iec_drive/main/iec_drive.h"
 #include "plugins/devices/drive1541/main/drive1541.h"
+#include "plugins/devices/wd17xx/main/floppy_disk.h"
 #include "test_harness.h"
 #include "libcore/main/machine_desc.h"
 #include "libcore/main/machines/machine_registry.h"
@@ -1939,6 +1940,32 @@ TEST_CASE(c64_true_1581_kernal_load) {
     std::remove(d81.c_str());
 }
 
+// A true 1581 takes a DMK (#552): raw MFM tracks, here the D81's; it loads
+// and saves, and the save reaches the DMK
+TEST_CASE(c64_true_1581_dmk) {
+    ensureRegistriesAndLoad();
+    const std::string d81 = "/tmp/mmemu_test_true1581dmk_" + std::to_string((long)getpid()) + ".d81";
+    const std::string dmk = "/tmp/mmemu_test_true1581dmk_" + std::to_string((long)getpid()) + ".dmk";
+    writeHelloD81(d81);
+    auto disk = FloppyDisk::load(d81, nullptr, FloppyFormat::D81);
+    ASSERT(disk != nullptr);
+    ASSERT(disk->saveAs(dmk, FloppyFormat::DMK));
+    EXPECT_TRUE(trueDriveLoad(1581, dmk, "", {"NEW", "SAVE\"NEWFILE\",8"}));
+    auto back = FloppyDisk::load(dmk, nullptr, FloppyFormat::DMK);
+    ASSERT(back != nullptr);
+    bool found = false;
+    for (int s = 1; s <= 10 && !found; ++s) {
+        std::vector<uint8_t> sec;
+        if (back->readSector(39, 1, s, sec))                 // track 40's directory (sectors 3-...: side 1 head)
+            found = std::string(sec.begin(), sec.end()).find("NEWFILE\xA0") != std::string::npos;
+        if (!found && back->readSector(39, 0, s, sec))
+            found = std::string(sec.begin(), sec.end()).find("NEWFILE\xA0") != std::string::npos;
+    }
+    EXPECT_TRUE(found);
+    std::remove(d81.c_str());
+    std::remove(dmk.c_str());
+}
+
 // The C64U's drive A in true mode (#425): a D81 makes it a true 1581, which
 // loads; a D71 a true 1571
 TEST_CASE(c64u_true_drive_models) {
@@ -2714,5 +2741,61 @@ TEST_CASE(c64_sid_player_rsid_environment) {
     ASSERT(bi.basic);
     for (uint64_t c = 0; c < 1000000;) c += desc->schedulerStep(*desc);
     EXPECT_EQ(bus->read8(0xFB), 9);                        // song 3: 2 + 7
+    delete desc;
+}
+
+// The parallel cable (#552, VICE's standard cable): the C64's user port to
+// a true 1541's VIA1 port A. The drive (job $D0 runs its buffer) puts $5A
+// on the cable with VIA1 CA2's handshake, which sets CIA2's FLAG; it then
+// waits for two PC2 strobes on CB1 (the C64 reading $DD01, then writing
+// $A7 to it) and reads $A7 off the cable
+TEST_CASE(c64_parallel_cable_true_1541) {
+    ensureRegistriesAndLoad();
+    auto* desc = MachineRegistry::instance().createMachine("c64");
+    ASSERT(desc != nullptr);
+    auto* drive = dynamic_cast<IecDrive*>(desc->ioRegistry->findHandler("Drive8"));
+    ASSERT(drive != nullptr);
+    std::string err;
+    if (!drive->setOption("mode", "true", err)) { delete desc; return; }   // no DOS ROM
+    ASSERT(drive->setOption("parallel", "on", err));
+    IBus* bus = desc->buses[0].bus;
+    uint64_t cycles = 0;
+    while (cycles < 3000000) cycles += (uint64_t)desc->schedulerStep(*desc);
+    IBus* db = drive->trueDriveDevice()->bus();
+    const uint8_t prog[] = {
+        0xA9, 0xFF, 0x8D, 0x03, 0x18,                   // DDRA out
+        0xAD, 0x0C, 0x18, 0x29, 0xF1, 0x09, 0x0A, 0x8D, 0x0C, 0x18,   // CA2: pulse on ORA access
+        0xA9, 0x10, 0x8D, 0x0D, 0x18,                   // clear CB1's flag
+        0xA9, 0x5A, 0x8D, 0x01, 0x18,                   // $5A, handshake
+        0xAD, 0x0D, 0x18, 0x29, 0x10, 0xF0, 0xF9,       // wait for CB1
+        0xA9, 0x10, 0x8D, 0x0D, 0x18,
+        0xAD, 0x0D, 0x18, 0x29, 0x10, 0xF0, 0xF9,       // and again
+        0xA9, 0x00, 0x8D, 0x03, 0x18,                   // DDRA in
+        0xAD, 0x01, 0x18, 0x8D, 0x00, 0x06,             // the cable into $0600
+        0x4C, 0x37, 0x05,                               // JMP * ($0537)
+    };
+    static_assert(sizeof prog == 0x3A, "the JMP's address");
+    for (size_t i = 0; i < sizeof prog; ++i) db->write8((uint32_t)(0x0500 + i), prog[i]);
+    db->write8(0x0600, 0x00);
+    bus->write8(0xDD03, 0x00);                          // user port in
+    (void)bus->read8(0xDD0D);
+    db->write8(0x0002, 0xD0);                           // job: run buffer 2
+    bool flag = false;
+    for (const uint64_t end = cycles + 200000; cycles < end && !flag;) {
+        cycles += (uint64_t)desc->schedulerStep(*desc);
+        flag = (bus->peek8(0xDD0D) & 0x10) != 0;
+    }
+    ASSERT(flag);                                       // the drive's handshake
+    (void)bus->read8(0xDD0D);
+    ASSERT_EQ((int)bus->read8(0xDD01), 0x5A);           // (strobe 1)
+    for (const uint64_t end = cycles + 200; cycles < end;) cycles += (uint64_t)desc->schedulerStep(*desc);
+    bus->write8(0xDD03, 0xFF);
+    bus->write8(0xDD01, 0xA7);                          // (strobe 2)
+    for (const uint64_t end = cycles + 20000; cycles < end;) cycles += (uint64_t)desc->schedulerStep(*desc);
+    ASSERT_EQ((int)db->peek8(0x0600), 0xA7);
+    // Off: the user port floats
+    ASSERT(drive->setOption("parallel", "off", err));
+    bus->write8(0xDD03, 0x00);
+    ASSERT_EQ((int)bus->read8(0xDD01), 0xFF);
     delete desc;
 }

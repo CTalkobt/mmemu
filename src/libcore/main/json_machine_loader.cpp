@@ -1076,6 +1076,21 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
                             devPtrs[portDev]->setPortBDevice(iec);
                     }
                 }
+                // A parallel cable from the user port to the drive (#552):
+                //   "parallelPort": { "device": "CIA2", "port": "B" } — the
+                //   port, its PC strobe and its FLAG
+                if (iw.contains("parallelPort") && devPtrs.count(iecDevName)) {
+                    const auto& pp = iw["parallelPort"];
+                    const std::string cia = pp.value("device", "");
+                    IOHandler* drv = devPtrs[iecDevName];
+                    IPortDevice* user = drv->namedPort("parallel");
+                    if (user && devPtrs.count(cia)) {
+                        if (pp.value("port", "B") == "A") devPtrs[cia]->setPortADevice(user);
+                        else devPtrs[cia]->setPortBDevice(user);
+                        drv->setSignalLine("flag", devPtrs[cia]->getSignalLine("flag"));
+                        devPtrs[cia]->setSignalLine("pc", drv->getSignalLine("pc2"));
+                    }
+                }
             }
         }
     }

@@ -24,6 +24,20 @@ bool s_apple2 = false;     // the Apple II's Disk II drives (units 1, 2)
 bool s_bbc = false;        // the BBC Micro's 8271 drives (units 0, 1)
 bool s_trs80 = false;      // the TRS-80 Model I/III/4's floppies (units 1-4 = drives :0-:3)
 
+// A Commodore drive with a true drive behind it (#552): IecDrive answers
+// "drives" with "Drive8: on, unit 8, 1541, true drive, ..."
+const char* const TYPES[] = {"1541", "1541-II", "1571", "1581"};
+bool driveStatus(IOHandler* h, std::string& line) {
+    line.clear();
+    return h->deviceCommand("drives", {}, line) && !line.empty();
+}
+int typeIndex(const std::string& line) {
+    for (int i = 3; i >= 0; --i)
+        if (line.find(std::string(", ") + TYPES[i] + ",") != std::string::npos) return i;
+    return 0;
+}
+bool trueMode(const std::string& line) { return line.find("true drive") != std::string::npos; }
+
 /** "Unit 8: IDLE T:18 S:00"; Atari drives (units 1-4) as "D1: IDLE S:0001";
  *  the Apple II's as "S6,D1: IDLE T:17"; the BBC's as "Drv 0: IDLE T:00". */
 wxString unitLabel(int unit, const char* state, int t, int s) {
@@ -77,11 +91,39 @@ void DriveStatusPane::SetMachine(MachineDescriptor* md) {
                     driveSizer->Add(infoSizer, 1, wxALIGN_CENTER | wxALL, 5);
                     driveSizer->Add(mountBtn, 0, wxALIGN_CENTER | wxALL, 5);
                     driveSizer->Add(ejectBtn, 0, wxALIGN_CENTER | wxALL, 5);
-                    
-                    m_mainSizer->Add(driveSizer, 0, wxEXPAND | wxALL, 5);
+
+                    // The drive's type, and mmsim's DOS or a true drive
+                    wxChoice* typeChoice = nullptr;
+                    wxChoice* modeChoice = nullptr;
+                    std::string status;
+                    if (unit >= 8 && driveStatus(h, status)) {
+                        auto* optSizer = new wxBoxSizer(wxHORIZONTAL);
+                        wxArrayString types, modes;
+                        for (const char* t : TYPES) types.Add(t);
+                        modes.Add("mmsim DOS");
+                        modes.Add("True drive");
+                        typeChoice = new wxChoice(m_scroll, unit, wxDefaultPosition, wxDefaultSize, types);
+                        modeChoice = new wxChoice(m_scroll, unit, wxDefaultPosition, wxDefaultSize, modes);
+                        typeChoice->SetToolTip("The drive's model (in true-drive mode, its ROM and hardware)");
+                        modeChoice->SetToolTip("mmsim's own DOS answers the serial bus (fast), or a true drive "
+                                               "runs its DOS ROM on its own 6502 (fast loaders, copy protection)");
+                        typeChoice->SetSelection(typeIndex(status));
+                        modeChoice->SetSelection(trueMode(status) ? 1 : 0);
+                        typeChoice->Bind(wxEVT_CHOICE, &DriveStatusPane::OnDriveOption, this);
+                        modeChoice->Bind(wxEVT_CHOICE, &DriveStatusPane::OnDriveOption, this);
+                        optSizer->AddSpacer(26);
+                        optSizer->Add(typeChoice, 0, wxALIGN_CENTER | wxRIGHT, 5);
+                        optSizer->Add(modeChoice, 0, wxALIGN_CENTER);
+                        auto* col = new wxBoxSizer(wxVERTICAL);
+                        col->Add(driveSizer, 0, wxEXPAND);
+                        col->Add(optSizer, 0, wxEXPAND | wxBOTTOM, 3);
+                        m_mainSizer->Add(col, 0, wxEXPAND | wxALL, 5);
+                    } else {
+                        m_mainSizer->Add(driveSizer, 0, wxEXPAND | wxALL, 5);
+                    }
                     m_mainSizer->Add(new wxStaticLine(m_scroll, wxID_ANY), 0, wxEXPAND | wxLEFT | wxRIGHT, 10);
-                    
-                    m_drives.push_back({unit, h, label, fileLabel, ledPanel});
+
+                    m_drives.push_back({unit, h, label, fileLabel, ledPanel, typeChoice, modeChoice});
 
                     mountBtn->Bind(wxEVT_BUTTON, &DriveStatusPane::OnMount, this);
                     ejectBtn->Bind(wxEVT_BUTTON, &DriveStatusPane::OnEject, this);
@@ -127,7 +169,29 @@ void DriveStatusPane::RefreshStatus() {
                 drive.led->SetBackgroundColour(*wxLIGHT_GREY);
             }
             drive.led->Refresh();
+            // The CLI may have changed the type or mode
+            std::string status;
+            if (drive.type && driveStatus(drive.handler, status)) {
+                const int ti = typeIndex(status), mi = trueMode(status) ? 1 : 0;
+                if (drive.type->GetSelection() != ti) drive.type->SetSelection(ti);
+                if (drive.mode->GetSelection() != mi) drive.mode->SetSelection(mi);
+            }
         }
+    }
+}
+
+void DriveStatusPane::OnDriveOption(wxCommandEvent& event) {
+    const int unit = event.GetId();
+    for (auto& drive : m_drives) {
+        if (drive.unit != unit || !drive.type) continue;
+        const bool isType = event.GetEventObject() == drive.type;
+        std::string out;
+        const std::string value = isType ? TYPES[drive.type->GetSelection()]
+                                         : drive.mode->GetSelection() ? "true" : "dos";
+        drive.handler->deviceCommand("drives", {drive.handler->name(), isType ? "type" : "mode", value}, out);
+        if (out.rfind("Error: ", 0) == 0) wxMessageBox(wxString(out.substr(7)).Trim(), "Drive", wxICON_ERROR);
+        RefreshStatus();
+        break;
     }
 }
 
@@ -149,7 +213,7 @@ void DriveStatusPane::OnMount(wxCommandEvent& event) {
                        : s_bbc ? filter("BBC DFS disc images", {"ssd", "dsd"})
                        : s_trs80 ? filter("TRS-80 disk images", {"dmk", "dsk", "jv1", "jv3"})
                        : unit < 8 ? filter("Atari disk images", {"atr"})
-                                : filter("Disk images", {"d64", "d71", "d80", "d81", "d82", "g64", "imd", "img", "prg"}),
+                                : filter("Disk images", {"d64", "d71", "d80", "d81", "d82", "g64", "g71", "p64", "imd", "img", "prg"}),
                        wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (openFileDialog.ShowModal() == wxID_OK) {
         std::string path = openFileDialog.GetPath().ToStdString();

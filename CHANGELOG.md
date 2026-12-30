@@ -7,6 +7,19 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### True drives: the VIA shift register, the read clock (#552)
+
+- **6522 shift register.** All eight ACR shift modes, after VICE `viacore.c`: in and out under T2, at phi2 and on CB1, and free-running out (the PET's CB2 sound mode). Reading or writing SR starts a byte, and eight bits set IFR bit 2.
+- **The 1541/1571 read circuit** (VICE `rotation.c`):
+  - The speed zone sets the read and write clock (UE7/UF4), and a flux reversal restarts it.
+  - A track read two or more zones off its own loses its sectors.
+  - With no flux for 18 µs, the amplifier's noise gives random bits.
+- **The 1541-II** (`drives Drive8 type 1541-II`): the 1541 with its own ROM (251968-03, from the 1541 Ultimate's `roms/`).
+- **1571 MFM disks:** IMG (IBM 160-360 KB, Kaypro II/4), IMD and DMK images go to its WD1770, under the head the 6522 steps. Writes go back into the file. **The 1581** takes DMK (raw MFM tracks) besides D81.
+- **The parallel cable** (`drives Drive8 parallel on`, the C64): the user port to a true 1541's VIA1 port A, with PC2 on CB1 and CA2's handshake on FLAG, as VICE's standard cable. The CIA gains a PC output.
+- **GUI:** the Drive Status pane chooses each Commodore drive's type and mode (mmsim DOS or True drive).
+- **D64/D71 write-back** finds SYNCs bit by bit, so rewritten sectors are found wherever the drive's write began.
+
 ### C128: C64 cartridges, page pointers in C64 mode (#543), the light pen (#542)
 
 - The light pen (#542): CIA1 PB4 low latches the VDC's R16/R17 and sets its status bit 6 (cleared by reading R16/R17), and the VIC-IIe's light pen.
