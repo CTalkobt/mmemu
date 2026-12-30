@@ -175,7 +175,11 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // HYPPO copies the flash utility from $050000 to $0801 and runs it during
     // reset, so something must be there (see the built-in fallback below).
     // Persistent BRAM: saved to roms/mega65/bram.bin on exit if modified.
+    // What is loaded is kept (bramImage) and written back at each reset: the
+    // reset reloads HYPPO, whose first-boot flag then runs the flash utility
+    // again, and a program may have used that RAM meanwhile.
     // -----------------------------------------------------------------------
+    auto bramImage = std::make_shared<std::vector<std::pair<uint32_t, std::vector<uint8_t>>>>();
     {
         struct BramEntry { uint32_t addr; uint32_t maxSize; std::string name;
                            json searchPaths; };
@@ -213,6 +217,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
                     if (bf.good()) {
                         for (uint32_t i = 0; i < size; i++)
                             physBus->write8(addr + i, tmp[i]);
+                        bramImage->emplace_back(addr, std::move(tmp));
                         bramLoaded = true;
                     }
                 }
@@ -251,6 +256,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
                 f.read((char*)tmp.data(), dataSize);
                 for (size_t i = 0; i < dataSize; i++)
                     physBus->write8(entry.addr + i, tmp[i]);
+                bramImage->emplace_back(entry.addr, tmp);
 
                 m65Log()->debug("Loaded BRAM {} ({}B) at ${:06X} from: {}",
                                 entry.name, dataSize, entry.addr, path);
@@ -274,6 +280,7 @@ MachineDescriptor* Mega65MachineFactory::create() {
             };
             for (size_t i = 0; i < sizeof(kFlashUtilStub); i++)
                 physBus->write8(0x050000 + (uint32_t)i, kFlashUtilStub[i]);
+            bramImage->emplace_back(0x050000, std::vector<uint8_t>(std::begin(kFlashUtilStub), std::end(kFlashUtilStub)));
         }
     }
 
@@ -1527,13 +1534,17 @@ MachineDescriptor* Mega65MachineFactory::create() {
     // Reset callback: reset all I/O devices, then CPU.
     // Load reset vectors from ROM ($FFFA, $FFFC, $FFFE) per MEGA65 specification.
     // If HYPPO is loaded, it enters hypervisor mode; otherwise start at C65 KERNAL.
-    desc->onReset = [physBus, romBuf, romFileLoaded](MachineDescriptor& d) {
+    desc->onReset = [physBus, romBuf, romFileLoaded, bramImage](MachineDescriptor& d) {
         // Hard reset: restore the ROM image at $20000-$3FFFF (the previous run
         // may have changed it), as xemu does before re-entering HYPPO. Without
         // a host ROM file, HYPPO reloads it from the SD card.
         if (romFileLoaded)
             for (uint32_t i = 0; i < 128 * 1024; i++)
                 physBus->write8(0x020000 + i, romBuf[i]);
+        // The BRAM contents too (the flash utility HYPPO runs from $50000)
+        for (const auto& [addr, bytes] : *bramImage)
+            for (size_t i = 0; i < bytes.size(); i++)
+                physBus->write8(addr + (uint32_t)i, bytes[i]);
         if (d.ioRegistry) d.ioRegistry->resetAll();
         for (auto& slot : d.cpus)
             if (slot.cpu) slot.cpu->reset();

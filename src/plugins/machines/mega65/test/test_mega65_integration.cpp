@@ -988,6 +988,38 @@ TEST_CASE(mega65_dload_from_host_d81) {
     delete desc;
 }
 
+// A reset after a program used bank 5: the reset reloads HYPPO, whose
+// first-boot flag then runs the flash utility again (copied from $50000 to
+// $0801, entered at $080D). onReset writes the BRAM contents back, so the
+// machine returns to READY instead of running what the program left there.
+// Skipped without HICKUP.M65 and an SD card image.
+TEST_CASE(mega65_reset_after_program_used_bank5_reaches_ready) {
+    ensureMega65Registered();
+    auto* desc = MachineRegistry::instance().createMachine("mega65");
+    ASSERT(desc != nullptr);
+    if (!desc->warnings.empty()) {
+        printf("  (skipped: %s)\n", desc->warnings[0].c_str());
+        delete desc;
+        return;
+    }
+    ASSERT(desc->atReadyPrompt && desc->onReset);
+    auto* phys = desc->buses[0].bus;
+    auto bootToReady = [&]() {
+        desc->onReset(*desc);
+        long steps = 0;
+        while (steps < 15000000 && !desc->atReadyPrompt()) {
+            for (int i = 0; i < 10000; ++i) desc->schedulerStep(*desc);
+            steps += 10000;
+        }
+        return desc->atReadyPrompt();
+    };
+    ASSERT(bootToReady());
+    for (uint32_t a = 0x050000; a < 0x057800; ++a) phys->write8(a, 0x3C);   // as a program's data
+    ASSERT(bootToReady());
+    ASSERT(screenHas(phys, { 0x12, 0x05, 0x01, 0x04, 0x19, 0x2E }));   // READY.
+    delete desc;
+}
+
 // What the GUI's -i needs (#455): READY detection (the boot clears a program
 // loaded before it), a PRG put in at READY with BASIC's pointers set, and a
 // disk image on the default drive, unit 8. Skipped without HICKUP.M65 and an
