@@ -137,11 +137,11 @@ The head turns the track's 1 cells into flux reversals at the density the track 
 - **Clock.** The 16 MHz clock goes through UE7, which reloads with the speed zone (VIA2 PB5-6) and carries at 16. UE7's carry clocks UF4, and UF4's stage B shifts a bit in. The bit is 1 only at UF4's count 2, so a zone's bit is 4 × (16 − zone) clocks: 4 µs in zone 0, 3.25 µs in zone 3.
 - **Clock recovery.** A flux reversal resets both counters. A track read a zone away from its own still reads; read further off, runs of 0s come out too long or too short and the sectors are lost.
 - **Weak bits.** With no flux for 18-20 µs, the amplifier's noise starts giving random reversals, every 2-25 µs. Unformatted parts of a disk read as noise, as on a real drive.
+- **Writing.** The same clock takes the bits of the byte from VIA2 PA, and each cell that passes under the head takes the last one. A track written in the wrong zone is written at the wrong density, as on a real drive.
 - **Writing back.** Writes go back to a D64/D71 through a decoder that finds the SYNCs bit by bit, so a sector the drive rewrote is found wherever its write started.
 
 ## Not yet
 
-- The speed zone doesn't set the write clock: the head writes the track's cells at the track's own density.
 - Fast serial at the bit level; the 1571's MFM disks (its WD1770 never has a disk); the 1581's raw tracks beyond what FloppyDisk holds (no G81/MFM G64 images).
 - The 1541-II, parallel cables, and a GUI choice between this and `IecDrive`.
 

@@ -580,41 +580,17 @@ void Drive1541::diskStep(uint32_t units) {
     // the density they were written with
     const uint32_t bits = (uint32_t)trackSize(m_halfTrack) * 8;
     const bool writing = !m_mode.level;
-    if (writing) {
-        m_rot += bits * units * 8;
-        while (m_rot >= REF_PER_REV) {
-            m_rot -= REF_PER_REV;
-            m_pos = (m_pos + 1) % bits;
-            auto& t = track(m_halfTrack);
-            // A bit of the byte from PA into the cell; the next byte at each byte
-            if (!m_writeProtect && !t.empty()) {
-                uint8_t& cell = t[m_pos >> 3];
-                const uint8_t mask = (uint8_t)(0x80 >> (m_pos & 7));
-                cell = (m_writeShift & 0x80) ? (uint8_t)(cell | mask) : (uint8_t)(cell & ~mask);
-                m_dirty[(size_t)(m_side * 84 + m_halfTrack)] = true;
-            }
-            m_writeShift = (uint8_t)(m_writeShift << 1);
-            m_readShift = 0;
-            m_sync = false;
-            m_ue7 = (pb >> 5) & 3;
-            m_uf4 = 0;
-            if (++m_bitCount < 8) continue;
-            m_bitCount = 0;
-            m_writeShift = m_via2A->out;
-            byteReady();
-        }
-        return;
-    }
-    // Reading: each 1 cell is a flux reversal; the read circuit's clock,
-    // set by the speed zone, decides what bits they make. In the right zone
-    // that is the cells; in the wrong one, garbage.
+    // Each 1 cell is a flux reversal; the read circuit's clock, set by the
+    // speed zone, decides what bits they make (in the right zone, the
+    // cells; two zones off, garbage). Writing, the same clock takes the
+    // bits of the byte from PA, and each cell that passes takes the last.
     const int zone = (pb >> 5) & 3;
     uint32_t ref = units * 8;                              // 16 MHz clocks
     while (ref) {
         // The next event: a cell boundary, UE7's carry or a noise reversal
         uint32_t step = (REF_PER_REV - m_rot + bits - 1) / bits;
         step = std::min(step, (uint32_t)(16 - m_ue7));
-        step = std::min(step, m_noiseIn);
+        if (!writing) step = std::min(step, m_noiseIn);
         step = std::min(step, ref);
         if (step == 0) step = 1;
         ref -= step;
@@ -624,10 +600,22 @@ void Drive1541::diskStep(uint32_t units) {
         if (m_rot >= REF_PER_REV) {
             m_rot -= REF_PER_REV;
             m_pos = (m_pos + 1) % bits;
-            const auto& t = track(m_halfTrack);
-            flux = !t.empty() && (t[m_pos >> 3] & (0x80 >> (m_pos & 7)));
+            auto& t = track(m_halfTrack);
+            if (t.empty()) {
+            } else if (writing) {
+                if (!m_writeProtect) {
+                    uint8_t& cell = t[m_pos >> 3];
+                    const uint8_t mask = (uint8_t)(0x80 >> (m_pos & 7));
+                    cell = m_writeFlux ? (uint8_t)(cell | mask) : (uint8_t)(cell & ~mask);
+                    m_dirty[(size_t)(m_side * 84 + m_halfTrack)] = true;
+                }
+            } else {
+                flux = t[m_pos >> 3] & (0x80 >> (m_pos & 7));
+            }
         }
-        if (flux) {
+        if (writing) {
+            m_noiseIn = 300;
+        } else if (flux) {
             m_noiseIn = noise(31, 289);                    // 18-20 us
         } else if ((m_noiseIn -= std::min(m_noiseIn, step)) == 0) {
             flux = true;                                   // the amplifier's noise
@@ -637,7 +625,17 @@ void Drive1541::diskStep(uint32_t units) {
         if (m_ue7 < 16) continue;
         m_ue7 = zone;
         m_uf4 = (m_uf4 + 1) & 15;
-        if ((m_uf4 & 3) == 2) readBit(m_uf4 == 2 ? 1 : 0);
+        if ((m_uf4 & 3) != 2) continue;
+        if (!writing) { readBit(m_uf4 == 2 ? 1 : 0); continue; }
+        // A bit of the byte from PA onto the head; the next byte at each byte
+        m_writeFlux = (m_writeShift & 0x80) != 0;
+        m_writeShift = (uint8_t)(m_writeShift << 1);
+        m_readShift = 0;
+        m_sync = false;
+        if (++m_bitCount < 8) continue;
+        m_bitCount = 0;
+        m_writeShift = m_via2A->out;
+        byteReady();
     }
 }
 

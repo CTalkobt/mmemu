@@ -11,7 +11,7 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 - **6522 shift register.** All eight ACR shift modes, after VICE `viacore.c`: in and out under T2, at phi2 and on CB1, and free-running out (the PET's CB2 sound mode). Reading or writing SR starts a byte, and eight bits set IFR bit 2.
 - **The 1541/1571 read circuit** (VICE `rotation.c`):
-  - The speed zone sets the read clock (UE7/UF4), and a flux reversal restarts it.
+  - The speed zone sets the read and write clock (UE7/UF4), and a flux reversal restarts it.
   - A track read two or more zones off its own loses its sectors.
   - With no flux for 18 µs, the amplifier's noise gives random bits.
 - **D64/D71 write-back** finds SYNCs bit by bit, so rewritten sectors are found wherever the drive's write began.
