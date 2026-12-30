@@ -120,6 +120,13 @@
               "description": "A second 6581 SID: $D420 (the common mod), $D500, $DE00 or $DF00 (cartridges)",
               "options": ["D420", "D500", "DE00", "DF00"], "default": "D420", "optionKey": "base",
               "linkTo": { "device": "SID", "as": "mix" } } ] },
+        { "name": "sid3",
+          "description": "A third SID (a multi-SID cartridge), mixed with the others; its address is the option",
+          "devices": [
+            { "id": "sid", "type": "6581", "name": "SID3",
+              "description": "A third 6581 SID: $D420-$D7E0 or $DE00-$DFE0 (a 32-byte boundary)",
+              "options": ["D440", "D480", "D500", "DE00", "DF00"], "default": "D440", "optionKey": "base",
+              "linkTo": { "device": "SID", "as": "mix2" } } ] },
         { "name": "rs232",
           "description": "An RS-232 cartridge on the expansion port (through a port expander, beside a RAM expansion); its far end: CLI serial",
           "devices": [

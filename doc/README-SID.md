@@ -250,13 +250,22 @@ How the driver (`src/libdebug/main/sid_file.cpp`) plays the tune:
   - VBI songs: one PAL frame (19656 cycles, 50 Hz).
   - CIA-speed songs (the header's speed bit, and RSID): the tune's own timer value, or 60 Hz if init sets none.
 - **No play address:** the tune installs its own interrupt handler, so interrupts are enabled after init and the driver idles.
-- **Placement:** the driver goes in RAM the tune doesn't use: `$0334`, else `$0200`, else the first free 64 bytes from `$C000` or `$1000`.
+- **Placement:** the driver goes in RAM the tune doesn't use: `$0334`, else `$0200`, else the first free 160 bytes from `$C000` or `$1000`.
+- **Data under I/O:** a tune loading into `$D000-$DFFF` goes into the RAM there: the loader writes with `$01` = `$34` through the CPU's port, then puts `$01` back.
+- **Multi-SID tunes** (v3/v4 headers, `$7A`/`$7B`): their second and third SIDs are fitted at the header's addresses: on the C64 in the `sid2` and `sid3` expansion slots (three SIDs mix at equal shares), on the C64 Ultimate as UltiSID 2 and socket 1. A one-SID machine says that those SIDs play nowhere.
+- **RSID tunes** get the C64 environment of VICE's `psiddrv.a65`. The machine is reset and booted to READY. Then:
+  - VIC and CIA 2 interrupts are off, and CIA 1 timer A interrupts at 60 Hz;
+  - `$0314`/`$0316`/`$0318` point at a handler that only acknowledges;
+  - `$00` = `$2F`, and `$01` is set from init's address and the data's end;
+  - the song number is in A, X, Y and 780-782, and `$02A6` = 1 (PAL);
+  - init runs, with interrupts on after it.
+- **BASIC RSIDs** (the C64BASIC flag) go in as LOAD would put them, with the song number at 780, and are RUN (VICE's autostart of them).
 
 Before this, the loader called play back to back as fast as the CPU ran, so tunes played far too fast. It also put its loop in zero page (`$0002`), which tunes use.
 
 Checked against sidplayfp for Rob Hubbard's *Commando* and *Monty on the Run*: tempo and pitch match. The frequency balance matches reSID 0.16 within about 1 dB per band; reSIDfp has a little more bass from its transistor-level 6581 filter.
 
-Not supported: data loaded into `$D000-$DFFF`, which the loader writes through the I/O area; RSID tunes that need a complete KERNAL environment; and multi-SID PSIDs, which are played on the first SID only.
+Not supported: the v4E header's SIDs past the third, and NTSC timing (the driver runs PAL).
 
 ## 3. Register Map
 

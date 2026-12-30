@@ -9,6 +9,7 @@
 #include "plugins/cbm-loader/main/cbm_cart_handler.h"
 #include "plugins/cbm-loader/main/crt_parser.h"
 #include "libdebug/main/gfx_view.h"
+#include "libdebug/main/sid_file.h"
 #include "libdevices/main/device_registry.h"
 #include "libdevices/main/ivideo_output.h"
 #include "libmem/main/memory_bus.h"
@@ -2614,4 +2615,104 @@ TEST_CASE(c64_reu_and_cartridge_io2_collide) {
     EXPECT_EQ(bus->read8(0xDF02), 0x3C);                                // the REU alone
     delete desc;
     std::remove(epyx.c_str());
+}
+
+namespace {
+// A PSID/RSID file (v4 header): data at `load` (in the header)
+std::vector<uint8_t> makeSidFile(const char* magic, uint16_t load, uint16_t init, uint16_t play,
+                                 const std::vector<uint8_t>& data, uint16_t flags = 0x0014,
+                                 uint8_t sid2 = 0, uint8_t sid3 = 0, int songs = 3) {
+    std::vector<uint8_t> f(0x7C, 0);
+    auto be = [&](size_t off, uint16_t v) { f[off] = (uint8_t)(v >> 8); f[off + 1] = (uint8_t)v; };
+    for (int i = 0; i < 4; ++i) f[i] = (uint8_t)magic[i];
+    be(0x04, 4); be(0x06, 0x7C); be(0x08, load); be(0x0A, init); be(0x0C, play);
+    be(0x0E, (uint16_t)songs); be(0x10, 1);
+    be(0x76, flags);
+    f[0x7A] = sid2; f[0x7B] = sid3;
+    f.insert(f.end(), data.begin(), data.end());
+    return f;
+}
+}  // namespace
+
+// #555: a PSID's data under the I/O area goes into the RAM there (not into
+// the VIC's registers); its v3/v4 header's extra SIDs are fitted in the C64's
+// sid2 and sid3 slots
+TEST_CASE(c64_sid_player_ram_under_io_and_multi_sid) {
+    ensureRegistriesAndLoad();
+    auto* desc = MachineRegistry::instance().createMachine("c64");
+    ASSERT(desc != nullptr);
+    IBus* bus = desc->buses[0].bus;
+    desc->onReset(*desc);
+    for (uint64_t c = 0; c < 2500000;) c += desc->schedulerStep(*desc);
+    const uint8_t border = bus->read8(0xD020);
+    std::vector<uint8_t> data(0x200, 0x60);                // $CF00-$D0FF: RTS ...
+    for (int i = 0x100; i < 0x200; ++i) data[(size_t)i] = (uint8_t)(i ^ 0x5A);
+    auto file = makeSidFile("PSID", 0xCF00, 0xCF00, 0xCF00, data, 0x0014, 0x50, 0xE0);  // $D500, $DE00
+    psid::Info info;
+    std::string notes, err;
+    ASSERT(psid::start(file, 1, *desc, bus, desc->cpus[0].cpu, info, notes, err));
+    EXPECT_EQ(info.sidAddr2, 0xD500);
+    EXPECT_EQ(info.sidAddr3, 0xDE00);
+    auto* flat = dynamic_cast<FlatMemoryBus*>(bus);
+    ASSERT(flat != nullptr);
+    EXPECT_EQ(flat->rawData()[0xD020], (uint8_t)(0x120 ^ 0x5A));   // in RAM
+    EXPECT_EQ(bus->read8(0xD020), border);                         // not the VIC's
+    EXPECT_EQ(desc->cpus[0].cpu->getDataBus()->read8(0x01) & 0x07, 0x07);   // the bank as it was
+    IOHandler* sid2 = desc->ioRegistry->findHandler("SID2");
+    IOHandler* sid3 = desc->ioRegistry->findHandler("SID3");
+    ASSERT(sid2 && sid3);
+    EXPECT_EQ(sid2->baseAddr(), 0xD500u);
+    EXPECT_EQ(sid3->baseAddr(), 0xDE00u);
+    ASSERT(notes.find("sid3 at $DE00") != std::string::npos);
+    // A one-SID machine says so
+    auto* vic = MachineRegistry::instance().createMachine("c64u");
+    ASSERT(vic != nullptr);
+    std::string n2 = psid::fitSids(*vic, info);
+    ASSERT(n2.find("UltiSID 2 at $D500") != std::string::npos);
+    ASSERT(n2.find("Socket 1 (6581) at $DE00") != std::string::npos);
+    delete vic;
+    delete desc;
+}
+
+// #555: an RSID gets the KERNAL's environment: the machine boots to READY,
+// then (VICE psiddrv.a65) CIA 1 timer A interrupts at 60 Hz, $01 from init
+// and the data's end, the song in A/X/Y; a BASIC RSID is RUN
+TEST_CASE(c64_sid_player_rsid_environment) {
+    ensureRegistriesAndLoad();
+    auto* desc = MachineRegistry::instance().createMachine("c64");
+    ASSERT(desc != nullptr);
+    IBus* bus = desc->buses[0].bus;
+    desc->onReset(*desc);                                  // not booted
+    // init ($1000): STA $FB STX $FC LDA $01 STA $FD; $0314 -> $1040; RTS
+    // irq ($1040): INC $FE, LDA $DC0D, PLA TAY PLA TAX PLA RTI
+    std::vector<uint8_t> code(0x60, 0xEA);
+    const uint8_t init[] = {0x85, 0xFB, 0x86, 0xFC, 0xA5, 0x01, 0x85, 0xFD,
+                            0xA9, 0x40, 0x8D, 0x14, 0x03, 0xA9, 0x10, 0x8D, 0x15, 0x03, 0x60};
+    std::copy(init, init + sizeof init, code.begin());
+    const uint8_t irq[] = {0xE6, 0xFE, 0xAD, 0x0D, 0xDC, 0x68, 0xA8, 0x68, 0xAA, 0x68, 0x40};
+    std::copy(irq, irq + sizeof irq, code.begin() + 0x40);
+    auto file = makeSidFile("RSID", 0x1000, 0x1000, 0, code, 0x0014);
+    psid::Info info;
+    std::string notes, err;
+    ASSERT(psid::start(file, 2, *desc, bus, desc->cpus[0].cpu, info, notes, err));
+    ASSERT(notes.find("Booted to READY") != std::string::npos);
+    bus->write8(0xFE, 0);
+    for (uint64_t c = 0; c < 985248;) c += desc->schedulerStep(*desc);   // one second
+    EXPECT_EQ(bus->read8(0xFB), 1);                        // song 2: A = 1
+    EXPECT_EQ(bus->read8(0xFC), 1);                        // and X
+    EXPECT_EQ(bus->read8(0xFD) & 0x07, 0x07);              // $37
+    const int ticks = bus->read8(0xFE);
+    ASSERT(ticks >= 55 && ticks <= 65);                    // 60 Hz
+    EXPECT_EQ(bus->read8(780), 1);
+    EXPECT_EQ(bus->read8(0x02A6), 1);
+    // A BASIC RSID: 10 POKE 251,PEEK(780)+7 ... RUN
+    const uint8_t prog[] = {0x14, 0x08, 0x0A, 0x00, 0x97, '2', '5', '1', ',', 0xC2, '(', '7', '8', '0', ')',
+                            0xAA, '7', 0x00, 0x00, 0x00};
+    auto basic = makeSidFile("RSID", 0x0801, 0, 0, std::vector<uint8_t>(prog, prog + sizeof prog), 0x0016);
+    psid::Info bi;
+    ASSERT(psid::start(basic, 3, *desc, bus, desc->cpus[0].cpu, bi, notes, err));
+    ASSERT(bi.basic);
+    for (uint64_t c = 0; c < 1000000;) c += desc->schedulerStep(*desc);
+    EXPECT_EQ(bus->read8(0xFB), 9);                        // song 3: 2 + 7
+    delete desc;
 }
