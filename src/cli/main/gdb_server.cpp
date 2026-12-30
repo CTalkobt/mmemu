@@ -368,7 +368,27 @@ void GdbServer::stepOnce() {
 
 std::string GdbServer::handleStep() {
     stepInstruction();
-    return "S05"; // SIGTRAP
+    return stopReply(); // SIGTRAP (a watchpoint the step hit named)
+}
+
+std::string GdbServer::stopReply() {
+    if (!m_dbg || !m_dbg->isPaused() || m_dbg->lastWatchHit() == DebugContext::WatchHit::None) return "S05";
+    const uint32_t a = m_dbg->lastWatchAddr();
+    const bool write = m_dbg->lastWatchHit() == DebugContext::WatchHit::Write;
+    const char* kind = write ? "watch" : "rwatch";
+    for (const auto& w : m_clientWatches)   // an access watchpoint is reported as one
+        if (w.type == 4 && a >= w.addr && a < w.addr + w.len) kind = "awatch";
+    char buf[48];
+    snprintf(buf, sizeof(buf), "T05%s:%x;", kind, a);
+    return buf;
+}
+
+void GdbServer::addWatch(const ClientWatch& w) {
+    // a watchpoint matches one address: one per byte watched
+    for (uint32_t i = 0; i < w.len; ++i) {
+        if (w.type == 2 || w.type == 4) m_dbg->breakpoints().add(w.addr + i, BreakpointType::WRITE_WATCH);
+        if (w.type == 3 || w.type == 4) m_dbg->breakpoints().add(w.addr + i, BreakpointType::READ_WATCH);
+    }
 }
 
 void GdbServer::stepInstruction() {
@@ -380,7 +400,7 @@ std::string GdbServer::handleContinue(int fd) {
     // continues from where it stopped, however it got there (#444)
     stepInstruction();
     const bool stopOnBrk = is6502Family() || std::string(m_cpu->isaName()) == "65816";
-    if ((m_dbg && m_dbg->isPaused()) || (stopOnBrk && m_bus->peek8(m_cpu->pc()) == 0x00)) return "S05";
+    if ((m_dbg && m_dbg->isPaused()) || (stopOnBrk && m_bus->peek8(m_cpu->pc()) == 0x00)) return stopReply();
 
     // Set fd to non-blocking so we can check for interrupt (0x03)
     int flags = fcntl(fd, F_GETFL, 0);
@@ -433,7 +453,7 @@ std::string GdbServer::handleContinue(int fd) {
     fcntl(fd, F_SETFL, flags);
 
     if (interrupted) return "S02"; // SIGINT
-    return "S05"; // SIGTRAP (breakpoint or step)
+    return stopReply(); // SIGTRAP (breakpoint, BRK or watchpoint)
 }
 
 std::string GdbServer::handleInsertBreakpoint(const std::string& params) {
@@ -444,9 +464,19 @@ std::string GdbServer::handleInsertBreakpoint(const std::string& params) {
     if (c1 == std::string::npos || c2 == std::string::npos) return "E01";
 
     int type = std::stoi(params.substr(0, c1));
-    if (type != 0) return ""; // Only software breakpoints supported
-
     uint32_t addr = std::stoul(params.substr(c1 + 1, c2 - c1 - 1), nullptr, 16);
+    if (type >= 2 && type <= 4) {   // watchpoints: write, read, access; kind = the length in bytes
+        const uint32_t len = std::stoul(params.substr(c2 + 1), nullptr, 16);
+        if (len == 0 || len > 256) return "E01";
+        if (m_dbg) {
+            const ClientWatch w{type, addr & ~PHYS_FLAG, len};
+            addWatch(w);
+            m_clientWatches.push_back(w);
+        }
+        return "OK";
+    }
+    if (type != 0) return ""; // no hardware breakpoints (Z1)
+
     if (m_dbg) {
         // With PHYS_FLAG: matches the physical address of the instruction, so
         // ROM mapped at the same CPU address doesn't fire it (#443)
@@ -463,9 +493,26 @@ std::string GdbServer::handleRemoveBreakpoint(const std::string& params) {
     if (c1 == std::string::npos || c2 == std::string::npos) return "E01";
 
     int type = std::stoi(params.substr(0, c1));
+    uint32_t addr = std::stoul(params.substr(c1 + 1, c2 - c1 - 1), nullptr, 16);
+    if (type >= 2 && type <= 4) {
+        const uint32_t len = std::stoul(params.substr(c2 + 1), nullptr, 16);
+        addr &= ~PHYS_FLAG;
+        for (auto it = m_clientWatches.begin(); it != m_clientWatches.end(); ++it) {
+            if (it->type != type || it->addr != addr || it->len != len) continue;
+            m_clientWatches.erase(it);
+            if (m_dbg)   // its watchpoints, one of each kind per byte (another client watch may share a byte)
+                for (uint32_t i = 0; i < len; ++i)
+                    for (BreakpointType bt : {BreakpointType::WRITE_WATCH, BreakpointType::READ_WATCH}) {
+                        if ((bt == BreakpointType::WRITE_WATCH && type == 3) || (bt == BreakpointType::READ_WATCH && type == 2)) continue;
+                        for (const auto& bp : m_dbg->breakpoints().breakpoints())
+                            if (bp.addr == addr + i && bp.type == bt) { m_dbg->breakpoints().remove(bp.id); break; }
+                    }
+            break;
+        }
+        return "OK";
+    }
     if (type != 0) return "";
 
-    uint32_t addr = std::stoul(params.substr(c1 + 1, c2 - c1 - 1), nullptr, 16);
     if (m_dbg) {
         // Find and remove breakpoint at this address
         const bool physical = addr & PHYS_FLAG;
@@ -503,6 +550,7 @@ bool GdbServer::syncTarget() {
     // A new debugger (`create`) starts empty: put the client's breakpoints
     // back. A `cpu` switch keeps the debugger and its breakpoints.
     if (m_dbg) {
+        for (const auto& w : m_clientWatches) addWatch(w);   // (a new machine has none)
         for (const auto& [addr, physical] : m_clientBps) {
             bool present = false;
             for (const auto& bp : m_dbg->breakpoints().breakpoints())

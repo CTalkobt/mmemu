@@ -96,6 +96,10 @@ public:
      */
     void resume();
     const std::string& lastHitMessage() const { return m_lastHitMessage; }
+    /** The watchpoint that made the last pause (for a GDB stop reply): none, or its kind and the address accessed. */
+    enum class WatchHit { None, Read, Write };
+    WatchHit lastWatchHit() const { return m_lastWatchHit; }
+    uint32_t lastWatchAddr() const { return m_lastWatchAddr; }
 
     ICore* cpu() const { return m_cpu; }
     IBus*  bus() const { return m_bus; }
@@ -190,5 +194,7 @@ private:
     uint32_t    m_lastPausedAddr  = ~0u;
     uint32_t    m_resumeSkipAddr  = ~0u;
     std::string m_lastHitMessage;
+    WatchHit    m_lastWatchHit    = WatchHit::None;
+    uint32_t    m_lastWatchAddr   = 0;
     uint64_t    m_cycleCounter    = 0;
 };

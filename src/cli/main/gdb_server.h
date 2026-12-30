@@ -63,6 +63,12 @@ private:
     uint64_t m_generation = ~0ull;   ///< CliContext::machineGeneration served
     /** The client's Z0 breakpoints (address, physical), put back after a machine switch. */
     std::vector<std::pair<uint32_t, bool>> m_clientBps;
+    /** The client's Z2 / Z3 / Z4 watchpoints (type 2 write, 3 read, 4 access; CPU address, length), put back too. */
+    struct ClientWatch { int type; uint32_t addr, len; };
+    std::vector<ClientWatch> m_clientWatches;
+    void addWatch(const ClientWatch& w);
+    /** S05, or T05watch:/rwatch:/awatch:<addr>; when a watchpoint made the stop. */
+    std::string stopReply();
     /** Follow the CLI's machine (call with machineLock held). True if it changed. */
     bool syncTarget();
 
