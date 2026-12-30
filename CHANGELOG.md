@@ -7,6 +7,12 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### SID player: multi-SID, RSID environment, data under I/O (#555)
+
+- Multi-SID tunes (v3/v4 `$7A`/`$7B`) get their second and third SIDs fitted at the header's addresses: the C64's `sid2` and new `sid3` slots (the SID's new `mix2` link; three SIDs at equal shares) or the C64 Ultimate's UltiSID 2 and socket 1.
+- RSID tunes run after a reset and boot to READY, in VICE `psiddrv.a65`'s environment (CIA 1 at 60 Hz, acknowledging handlers, `$01` from init and the data's end, the song in A/X/Y and 780-782); BASIC RSIDs are RUN.
+- Data loading into `$D000-$DFFF` goes into the RAM under the I/O area.
+
 ### C64 and VIC-20: paddles (#553)
 
 - A `paddles` device (the host mouse turns them) in the C64's `control1` and new `control2` slots and the VIC-20's new `control` slot; fire buttons on the joystick's left and right lines.

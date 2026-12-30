@@ -99,7 +99,8 @@ public:
     int nativeSampleRate() const override { return m_sampleRate; }
     int pullSamples(float* buffer, int maxSamples) override;
     /** A second SID fitted at run time (a stereo-SID cartridge): "mix" links
-     *  its output into this one's (the frontends play one sound device). */
+     *  its output into this one's (the frontends play one sound device);
+     *  "mix2" a third. The SIDs fitted play at equal shares. */
     void setLinkedDevice(const char* role, IOHandler* dev) override;
     /** What POTX/POTY read; nullptr reads $FF. */
     void setPotSource(const class IPotSource* p) { m_pots = p; }
@@ -244,6 +245,7 @@ private:
     uint64_t m_scopeTotal = 0;  // entries since reset
 
     IAudioOutput* m_mix = nullptr;          // a second SID mixed in
+    IAudioOutput* m_mix2 = nullptr;         // a third
     const class IPotSource* m_pots = nullptr;   // what POTX/POTY read (a 1351 mouse)
     const class IPotSource* m_pots2 = nullptr;  // control port 2's
     struct PotSelect : IPortDevice {

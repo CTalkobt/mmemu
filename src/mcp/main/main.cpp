@@ -4391,11 +4391,12 @@ Json handleToolsCall(const Json& params) {
             int subtune = args.contains("subtune") ? (int)args["subtune"].nVal : 0;
             psid::Info info;
             std::string err;
-            if (!psid::load(raw, subtune, ms->bus, ms->cpu, info, err)) {
-                textItem.oVal["text"] = Json("Error: " + err);
+            std::string notes;
+            if (!psid::start(raw, subtune, *ms->machine, ms->bus, ms->cpu, info, notes, err)) {
+                textItem.oVal["text"] = Json(notes + "Error: " + err);
                 textItem.oVal["isError"] = Json(true);
             } else {
-                textItem.oVal["text"] = Json(psid::describe(info) + " Use record_audio to capture it.");
+                textItem.oVal["text"] = Json(notes + psid::describe(info) + " Use record_audio to capture it.");
             }
         }
 

@@ -2859,17 +2859,18 @@ void CliInterpreter::handleNormalCommand(const std::string& line) {
             std::string subStr;
             if (ss >> subStr) { try { subtune = std::stoi(subStr); } catch (...) {} }
 
-            if (!m_ctx.bus || !m_ctx.cpu) { m_output("No machine created.\n"); return; }
+            if (!m_ctx.machine || !m_ctx.bus || !m_ctx.cpu) { m_output("No machine created.\n"); return; }
             std::ifstream f(path, std::ios::binary);
             if (!f) { m_output("Error: Cannot open file: " + path + "\n"); return; }
             std::vector<uint8_t> raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
             psid::Info info;
             std::string err;
-            if (!psid::load(raw, subtune, m_ctx.bus, m_ctx.cpu, info, err)) {
-                m_output("Error: " + err + "\n");
+            std::string notes;
+            if (!psid::start(raw, subtune, *m_ctx.machine, m_ctx.bus, m_ctx.cpu, info, notes, err)) {
+                m_output(notes + "Error: " + err + "\n");
                 return;
             }
-            m_output(psid::describe(info) + " ('recordaudio' captures it.)\n");
+            m_output(notes + psid::describe(info) + " ('recordaudio' captures it.)\n");
         } else {
             m_output(sidSyntax);
         }

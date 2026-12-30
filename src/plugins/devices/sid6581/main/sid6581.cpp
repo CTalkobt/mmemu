@@ -423,15 +423,19 @@ int SID6581::pullSamples(float* buffer, int maxSamples) {
         m_audioBufRead = (m_audioBufRead + 1) & (AUDIO_BUF - 1);
     }
     m_audioBufCount -= n;
-    if (m_mix && n > 0) {
-        // The second SID's samples, as many as this one gave (same rate and
-        // clock, so they keep step); the two at half each
+    if ((m_mix || m_mix2) && n > 0) {
+        // The other SIDs' samples, as many as this one gave (same rate and
+        // clock, so they keep step); each SID an equal share
+        const float share = 1.0f / (float)(1 + (m_mix ? 1 : 0) + (m_mix2 ? 1 : 0));
         float other[1024];
         for (int done = 0; done < n;) {
             const int want = std::min(n - done, 1024);
-            const int got = m_mix->pullSamples(other, want);
-            for (int i = 0; i < got; ++i) buffer[done + i] = (buffer[done + i] + other[i]) * 0.5f;
-            for (int i = got; i < want; ++i) buffer[done + i] *= 0.5f;
+            for (IAudioOutput* src : {m_mix, m_mix2}) {
+                if (!src) continue;
+                const int got = src->pullSamples(other, want);
+                for (int i = 0; i < got; ++i) buffer[done + i] += other[i];
+            }
+            for (int i = 0; i < want; ++i) buffer[done + i] *= share;
             done += want;
         }
     }
@@ -440,6 +444,7 @@ int SID6581::pullSamples(float* buffer, int maxSamples) {
 
 void SID6581::setLinkedDevice(const char* role, IOHandler* dev) {
     if (std::string(role) == "mix") m_mix = dynamic_cast<IAudioOutput*>(dev);
+    else if (std::string(role) == "mix2") m_mix2 = dynamic_cast<IAudioOutput*>(dev);
     else if (std::string(role) == "pots") m_pots = dynamic_cast<const IPotSource*>(dev);
     else if (std::string(role) == "pots2") m_pots2 = dynamic_cast<const IPotSource*>(dev);
 }
