@@ -41,6 +41,19 @@ public:
     /** Reading a name with no extension that isn't there also tries
      *  "<name>.prg", as VICE's file-system drive does (off by default). */
     void setPrgFallback(bool on) { m_prgFallback = on; }
+    /**
+     * CBM file types in the folder (the Commodore drives; the X16's CMDR-DOS
+     * has none): a host name ending .prg/.seq/.usr is that type, listed
+     * without the extension; a P00/S00/U00/R00 container (VICE's, "C64File")
+     * is the type and CBM name in its header; any other file is a PRG.
+     * OPEN's type letter (P, S, U, L) picks among them (a different type only:
+     * 64,FILE TYPE MISMATCH); a write with none is a PRG on channels 0 and 1
+     * and a SEQ on the others, as on a 1541. PRGs are written under the name
+     * as given, SEQ and USR files with their extension, REL files as R00
+     * containers (which keep the record length), read and written a record
+     * at a time with the P command.
+     */
+    void setCbmTypes(bool on) { m_cbmTypes = on; }
     int unit() const override { return m_unit; }
     const std::string& rootPath() const { return m_rootSetting; }
     /** The current directory (after the folder is first used), else empty. */
@@ -79,7 +92,32 @@ protected:
         bool read = false;
         bool write = false;
         std::FILE* f = nullptr;
+        char type = 'P';                // with setCbmTypes: P, S, U or L
+        bool rel = false;               // a REL file: records of recLen bytes after base
+        int recLen = 0;
+        uint32_t record = 0;            // the current record (from 0) and the byte in it
+        int pos = 0;
+        long base = 0;
+        bool relWritten = false;        // bytes went into the record since the last commit
     };
+
+    /** What a host file is on the bus (setCbmTypes). */
+    struct HostEntry {
+        std::string name;               // the CBM name (ISO-8859-15 or the x00 header's)
+        char type = 'P';                // P, S, U or L
+        long offset = 0;                // 26 in an x00 container
+        int recLen = 0;                 // a REL container's record length
+    };
+    HostEntry classify(const std::string& path, const std::string& hostName) const;
+    /** The host file for a CBM name: of `want` type, or any (0). `mismatch`:
+     *  only files of another type have the name. */
+    std::optional<std::string> findTyped(const std::string& name, char want, HostEntry& entry, bool& mismatch);
+    int copenTyped(Channel& ch, int channel, char type, int recLen, bool append, bool typeGiven);
+    int relRead(Channel& ch, uint8_t* a);
+    void relWrite(Channel& ch, uint8_t a);
+    void relCommit(Channel& ch);
+    void relPosition(int channel, uint32_t record, int pos);
+    uint32_t relRecords(Channel& ch);
 
     bool init();
     void clearError();
@@ -111,6 +149,7 @@ protected:
     int m_unit = 8;
     uint16_t m_dirLoadAddr = 0x0801;
     bool m_prgFallback = false;
+    bool m_cbmTypes = false;
     std::string m_rootSetting = ".", m_startinSetting;
 
     // State (x16-emulator ieee.c globals)
