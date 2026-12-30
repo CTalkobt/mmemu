@@ -16,6 +16,7 @@ The canonical version is defined in the `VERSION` file at the repository root.
   - With no flux for 18 µs, the amplifier's noise gives random bits.
 - **The 1541-II** (`drives Drive8 type 1541-II`): the 1541 with its own ROM (251968-03, from the 1541 Ultimate's `roms/`).
 - **1571 MFM disks:** IMG (IBM 160-360 KB, Kaypro II/4) and DMK images go to its WD1770, under the head the 6522 steps. Writes go back into the file.
+- **The parallel cable** (`drives Drive8 parallel on`, the C64): the user port to a true 1541's VIA1 port A, with PC2 on CB1 and CA2's handshake on FLAG, as VICE's standard cable. The CIA gains a PC output.
 - **GUI:** the Drive Status pane chooses each Commodore drive's type and mode (mmsim DOS or True drive).
 - **D64/D71 write-back** finds SYNCs bit by bit, so rewritten sectors are found wherever the drive's write began.
 

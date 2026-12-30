@@ -140,7 +140,7 @@ public:
     explicit Via1PortA(Drive1541* d) : m_d(d) {}
     uint8_t readPort() override {
         uint8_t v = effective();
-        if (m_d->m_model != 1571) return v;
+        if (m_d->m_model != 1571) return m_d->m_parallel ? (uint8_t)(v & m_d->m_hostSeen.par) : v;
         if (m_d->m_byteReady && m_d->m_soe.level) v &= 0x7F;    // byte ready (gated by SO enable)
         if (m_d->m_halfTrack == 0) v &= 0xFE;                    // the head on track 1
         return v;
@@ -247,6 +247,8 @@ Drive1541::Drive1541(int unit, int model) : m_unit(unit) {
     m_cpu->setCodeBus(m_bus.get());
     m_via1->setPortADevice(m_via1A.get());
     m_via1->setPortBDevice(m_via1Port.get());
+    m_via1Ca2.d = this;
+    m_via1->setCA2Line(&m_via1Ca2);
     m_via2->setPortADevice(m_via2A.get());
     m_via2->setPortBDevice(m_via2B.get());
     m_via2->setCA2Line(&m_soe);
@@ -349,6 +351,7 @@ void Drive1541::reset() {
     m_hostEvents.clear();
     m_driveEvents.clear();
     m_hostSeen = m_host;
+    m_strobesSeen = m_host.strobes;
     m_driveSeen = m_drive;
     // ATN as it is now, through the 7406 to VIA1 CA1 (asserted = high) and
     // the 1571/1581's CIA FLAG: without an edge, so the first ATN after
@@ -410,6 +413,11 @@ void Drive1541::runDevicesTo(uint64_t t) {
             m_hostSeen = m_hostEvents.front().second;
             m_hostEvents.pop_front();
         }
+        if (m_hostSeen.strobes != m_strobesSeen) {          // the computer's PC2: VIA1 CB1, one a cycle
+            ++m_strobesSeen;
+            if (m_parallel && m_model != 1571 && m_model != 1581)
+                if (ISignalLine* cb1 = m_via1->getSignalLine("cb1")) { cb1->set(false); cb1->set(true); }
+        }
         if (m_hostSeen.atn != m_atnSeen) {
             m_atnSeen = m_hostSeen.atn;
             if (m_model != 1581)
@@ -448,12 +456,17 @@ void Drive1541::hostLines() {
     // Bits 3-5 drive ATN, CLK and DATA through 7406s; an input bit floats
     // high and so pulls its line too
     const uint8_t out = (uint8_t)((m_hostPra & m_hostDdr) | ~m_hostDdr);
-    HostLines h;
+    HostLines h = m_host;
     h.atn = out & 0x08;
     h.clk = out & 0x10;
     h.data = out & 0x20;
+    pushHost(h);
+}
+
+// The computer's lines change: the drive sees them from now (at once if it
+// is already past)
+void Drive1541::pushHost(const HostLines& h) {
     m_host = h;
-    // The drive sees it from now (at once if it is already past)
     if (driveAt(m_devClock) >= hostNow()) {
         m_hostEvents.clear();
         m_hostSeen = h;
@@ -461,6 +474,31 @@ void Drive1541::hostLines() {
         m_hostEvents.emplace_back(hostNow(), h);
     }
     catchUp();
+}
+
+void Drive1541::parallelWrite(uint8_t out) {
+    if (out == m_host.par) return;
+    HostLines h = m_host;
+    h.par = out;
+    pushHost(h);
+}
+
+void Drive1541::parallelStrobe() {
+    HostLines h = m_host;
+    ++h.strobes;
+    pushHost(h);
+}
+
+// The cable as the computer reads it: its own output ANDed with VIA1 port
+// A's (the drive runs behind, so what it drives is already there)
+uint8_t Drive1541::parallelRead() {
+    catchUp();
+    return parallelPeek();
+}
+
+uint8_t Drive1541::parallelPeek() const {
+    if (!m_parallel || m_model == 1571 || m_model == 1581) return m_host.par;
+    return (uint8_t)(m_host.par & m_via1A->effective());
 }
 
 void Drive1541::driveLines(bool clk, bool data, bool atna) {

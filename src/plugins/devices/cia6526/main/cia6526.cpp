@@ -189,6 +189,7 @@ bool CIA6526::readReg(uint32_t addr, uint8_t* val, bool peek) {
                 *val |= (~m_ddrb & 0xFF);
             }
             *val = pb67(*val);
+            if (!peek && m_pcLine) { m_pcLine->set(false); m_pcLine->set(true); }
             break;
         }
         case DDRA: *val = m_ddra; break;
@@ -294,6 +295,7 @@ bool CIA6526::ioWrite(IBus* /*bus*/, uint32_t addr, uint8_t val) {
             m_prb = val;
             if (m_portBDevice) m_portBDevice->writePort(val);
             if (m_portBWriteCallback) m_portBWriteCallback(m_prb, m_ddrb);
+            if (m_pcLine) { m_pcLine->set(false); m_pcLine->set(true); }
             break;
         case DDRA:
             m_ddra = val;

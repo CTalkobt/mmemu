@@ -137,6 +137,18 @@ DATA is pulled while the ATN acknowledge and ATN are both asserted (not the 1541
 
 **The disk** is a D81 in the WD1772: 80 cylinders, two sides of ten 512-byte MFM sectors (FloppyDisk, README-WD17XX). Logical sectors 0-19 of a track are side 0's sectors 1-10, and 20-39 side 1's. The DOS sets PA0 low for side 0, which the real drive keeps on its head 1 (as the MEGA65's F011 finds). The controller's motor follows PA2. A D81 the controller wrote goes back to its file half a second after the last write, and on eject.
 
+## The parallel cable
+
+`drives Drive8 parallel on` (#552) fits VICE's standard parallel cable (as SpeedDOS, Dolphin DOS 2 and other parallel loaders use) between the C64's user port and a true 1541 or 1541-II. It does nothing in `dos` mode or on a 1571 or 1581.
+
+| C64 | Drive |
+|---|---|
+| CIA2 port B (user port PB0-7) | VIA1 port A |
+| CIA2 PC2 (pulsed by each `$DD01` read or write) | VIA1 CB1 |
+| CIA2 FLAG | VIA1 CA2, in pulse mode (PCR `xxxx101x`: pulsed by each read or write of ORA `$1801`) |
+
+The cable is the wired AND of what the two ports drive (an input floats high). The C64's side is time-stamped as its serial lines are, and its strobes reach CB1 one a cycle. The machine wires it through `iecWiring` `"parallelPort": {"device": "CIA2", "port": "B"}` (the C64 preset; not the C64 Ultimate's drives, nor the C128). Parallel loaders need their own drive ROMs (SpeedDOS, Dolphin DOS), which mmsim doesn't ship.
+
 ## Fast serial
 
 The C128's fast serial reaches the true 1571 and 1581 a byte at a time, as mmsim's own drive does (`IecDrive`): a byte the computer's CIA shifts out goes into the drive's CIA while its direction is in, and a byte the drive's CIA shifts out goes to the computer while its direction is out. The bits on SRQ and DATA aren't modelled.
@@ -154,7 +166,6 @@ The head turns the track's 1 cells into flux reversals at the density the track 
 ## Not yet
 
 - Fast serial at the bit level; IMD images on the 1571; the 1581's raw tracks beyond what FloppyDisk holds (no G81/MFM G64 images).
-- Parallel cables.
 
 ## Tests
 

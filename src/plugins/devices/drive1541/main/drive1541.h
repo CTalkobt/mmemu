@@ -126,6 +126,16 @@ public:
 
     /** Fast serial (1571, 1581): bytes the drive shifts out to the computer. */
     void setFastSerialOut(std::function<void(uint8_t)> out) { m_fastOut = std::move(out); }
+    /** The parallel cable (1541, 1541-II): on or off; the computer's user
+     *  port output (its effective byte), PC2 strobe and read; the drive's
+     *  handshake pulses `flag` (the computer's CIA FLAG). */
+    void setParallelCable(bool on) { m_parallel = on; }
+    bool parallelCable() const { return m_parallel; }
+    void parallelWrite(uint8_t out);
+    void parallelStrobe();
+    uint8_t parallelRead();
+    uint8_t parallelPeek() const;
+    void setParallelFlag(std::function<void()> flag) { m_parallelFlag = std::move(flag); }
     /** A byte the computer shifted out on fast serial. */
     void fastByteFromHost(uint8_t b);
 
@@ -225,7 +235,7 @@ private:
     // from that time: the drive runs a little behind and catches up when the
     // computer reads or writes the port, so the fast loaders' 2-bit
     // transfers, timed to the cycle, come out right.
-    struct HostLines { bool atn = false, clk = false, data = false; };
+    struct HostLines { bool atn = false, clk = false, data = false; uint8_t par = 0xFF; uint32_t strobes = 0; };
     struct DriveLines { bool clk = false, data = false, atna = false; };
     uint8_t m_hostPra = 0, m_hostDdr = 0;
     HostLines m_host;                          // the computer's, now
@@ -235,6 +245,20 @@ private:
     std::deque<std::pair<uint64_t, HostLines>> m_hostEvents;
     std::deque<std::pair<uint64_t, DriveLines>> m_driveEvents;
     bool m_atnSeen = false;                    // ATN as VIA1 CA1 / CIA FLAG last got it
+    // The parallel cable (#552, VICE's standard cable): the computer's user
+    // port (stamped, in HostLines) and VIA1 port A, wired-AND; the
+    // computer's PC2 pulses VIA1 CB1, VIA1 CA2's handshake pulse its FLAG
+    bool m_parallel = false;
+    uint32_t m_strobesSeen = 0;
+    std::function<void()> m_parallelFlag;
+    struct Ca2Line : ISignalLine {
+        Drive1541* d = nullptr;
+        bool level = true;
+        bool get() const override { return level; }
+        void set(bool l) override { if (level && !l && d->m_parallel && d->m_parallelFlag) d->m_parallelFlag(); level = l; }
+        void pulse() override { set(false); set(true); }
+    } m_via1Ca2;
+    void pushHost(const HostLines& h);
 
     // The disk
     std::string m_path;

@@ -2,6 +2,7 @@
 
 #include "libdevices/main/io_handler.h"
 #include "libdevices/main/iport_device.h"
+#include "libdevices/main/isignal_line.h"
 #include "plugins/devices/ieee488/main/cbm_host_dos.h"
 #include "plugins/devices/ieee488/main/cbm_image_dos.h"
 #include <cstdint>
@@ -79,6 +80,13 @@ public:
     bool trueDrive() const { return m_trueOn; }
     Drive1541* trueDriveDevice() const { return m_true.get(); }
     std::string statusLine() const;
+
+    /** The parallel cable (#552): "parallel" is the computer's user port (a
+     *  CIA port B), "pc2" its strobe in, "flag" its CIA FLAG out. Only a
+     *  true 1541 or 1541-II takes the cable ("parallel on"). */
+    IPortDevice* namedPort(const std::string& n) override { return n == "parallel" ? &m_userPort : nullptr; }
+    ISignalLine* getSignalLine(const char* n) override { return std::string(n) == "pc2" ? &m_pc2 : nullptr; }
+    void setSignalLine(const char* n, ISignalLine* line) override { if (std::string(n) == "flag") m_hostFlag = line; }
 
     bool mountDisk(int unit, const std::string& path) override;
     int defaultDiskUnit() const override;
@@ -172,6 +180,27 @@ private:
     bool setTrueModel(int model, std::string& err);
     void restartDos();
     int m_type = 1541;
+    // The parallel cable
+    bool m_parallel = false;
+    ISignalLine* m_hostFlag = nullptr;
+    bool cableLive() const { return m_parallel && m_trueOn && m_true && m_powered; }
+    struct UserPort : IPortDevice {
+        IecDrive* d = nullptr;
+        uint8_t pr = 0, ddr = 0;
+        uint8_t out() const { return (uint8_t)((pr & ddr) | ~ddr); }
+        uint8_t readPort() override;
+        uint8_t peekPort() override;
+        void writePort(uint8_t v) override;
+        void setDdr(uint8_t v) override;
+    } m_userPort;
+    struct Pc2 : ISignalLine {
+        IecDrive* d = nullptr;
+        bool level = true;
+        bool get() const override { return level; }
+        void set(bool l) override;
+        void pulse() override { set(false); set(true); }
+    } m_pc2;
+    void wireCable();
     double m_cyclesPerUs = 1.0;
     uint64_t m_now = 0, m_t0 = 0;
     St m_st = St::Idle;
