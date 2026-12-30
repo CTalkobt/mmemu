@@ -443,9 +443,11 @@ TEST_CASE(plus4_cartridge_formats) {
     ASSERT(!plus4::insertCartridge(m, std::vector<uint8_t>(1000, 0), "odd.bin", err));
     ASSERT(err.find("not a Plus/4 cartridge") != std::string::npos);
     auto crt = toCrt(testCartridge(true));
-    crt[0x17] = 1;                                 // hardware type 1 (Magic Cart)
+    crt[0x17] = 4;                                 // hardware type 4 (Speedy): not yet
+    ASSERT(!plus4::insertCartridge(m, crt, "speedy.crt", err));
+    ASSERT(err.find("hardware type 4") != std::string::npos);
+    crt[0x17] = 1;                                 // a Magic Cart needs 8-128 16 KB CHIPs
     ASSERT(!plus4::insertCartridge(m, crt, "magic.crt", err));
-    ASSERT(err.find("hardware type 1") != std::string::npos);
     delete m;
 }
 
@@ -476,5 +478,91 @@ TEST_CASE(plus4_true_1541_loads) {
     ASSERT_EQ((int)bus->peek8(0x1006), 0x22);
     ASSERT_EQ((int)bus->peek8(0x1007), '1');
     ASSERT(screenHas(m, "READY."));
+    delete m;
+}
+
+// Bank-switching cartridges (#547, after VICE src/plus4/cart/): a register
+// picks the 16 KB bank C1 shows; bank 0 at reset
+TEST_CASE(plus4_banked_cartridges) {
+    std::string err;
+    MachineDescriptor* m = plus4::create(plus4::Model::Plus4, false, &err);
+    if (!m) { printf("  (skipped: %s)\n", err.c_str()); return; }
+    IBus* bus = m->buses[0].bus;
+    auto banks = [](size_t n, uint8_t tag) {
+        std::vector<uint8_t> img(n * 0x4000, 0xEA);
+        for (size_t b = 0; b < n; ++b) { img[b * 0x4000] = (uint8_t)b; img[b * 0x4000 + 1] = tag; }
+        return img;
+    };
+    auto c1 = [&]() { bus->write8(0xFDD0 + 0x02 + 0x08, 0); };   // C1 low and high
+    // A raw 256 KB image: a Magic Cart, its register at $FDFE, C1 low only
+    ASSERT(plus4::insertCartridge(m, banks(16, 0x4D), "magic.bin", err));
+    ASSERT(plus4::cartridgeInfo(m) == "magic.bin (256 KB Magic Cart)");
+    c1();
+    EXPECT_EQ(bus->peek8(0x8000), 0);
+    bus->write8(0xFDFE, 5);
+    EXPECT_EQ(bus->peek8(0x8000), 5);
+    EXPECT_EQ(bus->peek8(0x8001), 0x4D);
+    bus->write8(0xFDFE, 21);                                   // wraps at the image's size
+    EXPECT_EQ(bus->peek8(0x8000), 5);
+    EXPECT_EQ(bus->peek8(0xC000), 0xFF);                       // nothing at C1 high
+    m->onReset(*m);
+    c1();
+    EXPECT_EQ(bus->peek8(0x8000), 0);                          // bank 0 after reset
+    // A 4 MB raw image: a Multi Cart, $FDA0, low half at C1 low, high half at C1 high
+    auto multi = banks(256, 0x55);
+    ASSERT(plus4::insertCartridge(m, multi, "multi.bin", err));
+    ASSERT(plus4::cartridgeInfo(m) == "multi.bin (4 MB Multi Cart)");
+    c1();
+    bus->write8(0xFDA0, 3);
+    EXPECT_EQ(bus->peek8(0x8000), 3);
+    EXPECT_EQ(bus->peek8(0xC000), 128 + 3);                    // bank 3 of the high half (image bank 131)
+    bus->write8(0xFDFE, 9);                                    // not its register
+    EXPECT_EQ(bus->peek8(0x8000), 3);
+    // A 1MB Cartridge .crt (type 3): $FE00
+    std::vector<uint8_t> crt(0x40, 0);
+    std::memcpy(crt.data(), "PLUS4 CARTRIDGE ", 16);
+    crt[0x13] = 0x40; crt[0x14] = 1; crt[0x17] = 3;
+    auto img = banks(64, 0x4A);
+    for (int b = 0; b < 64; ++b) {
+        const uint8_t chip[16] = {'C', 'H', 'I', 'P', 0, 0, 0x40, 0x10, 0, 0, 0, (uint8_t)b, 0x80, 0, 0x40, 0};
+        crt.insert(crt.end(), chip, chip + 16);
+        crt.insert(crt.end(), img.begin() + b * 0x4000, img.begin() + (b + 1) * 0x4000);
+    }
+    ASSERT(plus4::insertCartridge(m, crt, "1mb.crt", err));
+    ASSERT(plus4::cartridgeInfo(m) == "1mb.crt (1MB Cartridge)");
+    c1();
+    bus->write8(0xFE00, 63);
+    EXPECT_EQ(bus->peek8(0x8000), 63);
+    EXPECT_EQ(bus->peek8(0x8001), 0x4A);
+    crt[0x17] = 4;                                             // Speedy: not yet
+    ASSERT(!plus4::insertCartridge(m, crt, "speedy.crt", err));
+    delete m;
+}
+
+// The internal C2 sockets (#547): bank 3, unless a cartridge has a C2 ROM
+TEST_CASE(plus4_internal_c2_rom) {
+    std::string err;
+    MachineDescriptor* m = plus4::create(plus4::Model::Plus4, false, &err);
+    if (!m) { printf("  (skipped: %s)\n", err.c_str()); return; }
+    IBus* bus = m->buses[0].bus;
+    auto* slot = m->expansionSlot("c2");
+    ASSERT(slot != nullptr);
+    char path[] = "/tmp/mmemu_c2_XXXXXX";
+    const int fd = mkstemp(path);
+    ASSERT(fd >= 0);
+    std::vector<uint8_t> rom(0x8000, 0x11);
+    rom[0x4000] = 0x22;
+    ASSERT(write(fd, rom.data(), rom.size()) == (ssize_t)rom.size());
+    close(fd);
+    ASSERT(slot->install("rom", path, err));
+    bus->write8(0xFDD0 + 0x03 + 0x0C, 0);                     // C2 low and high
+    EXPECT_EQ(bus->peek8(0x8000), 0x11);
+    EXPECT_EQ(bus->peek8(0xC000), 0x22);
+    bus->write8(0xFDD0 + 0x02 + 0x08, 0);                     // C1: no cartridge
+    EXPECT_EQ(bus->peek8(0x8000), 0xFF);
+    ASSERT(slot->install("", "", err));
+    bus->write8(0xFDD0 + 0x03 + 0x0C, 0);
+    EXPECT_EQ(bus->peek8(0x8000), 0xFF);
+    unlink(path);
     delete m;
 }

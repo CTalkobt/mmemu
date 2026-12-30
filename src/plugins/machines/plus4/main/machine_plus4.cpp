@@ -83,8 +83,35 @@ public:
     /** The cartridge ROMs, C1 low/high (bank 2) and C2 low/high (bank 3),
      *  16 KB each; an empty one reads $FF (plus4cart.c c1lo/c1hi_read). */
     using CartRoms = std::array<Rom, 4>;
-    void setCartridge(CartRoms roms, std::string label) { m_cart = std::move(roms); m_cartLabel = std::move(label); }
+    /**
+     * A bank-switching cartridge (VICE src/plus4/cart/): a register in I/O
+     * picks a 16 KB bank of a large ROM for C1 low (and, Multi Cart, C1 high).
+     * Magic Cart: $FDFE, 128 KB-2 MB; Multi Cart: $FDA0, two halves for low
+     * and high; 1MB Cartridge (Jacint): $FE00, 64 banks. Power-on bank 0.
+     */
+    struct Banked {
+        enum Kind { None, Magic, Multi, Jacint } kind = None;
+        std::vector<uint8_t> lo, hi;    // hi: Multi Cart only
+        uint32_t mask = 0;              // the offset's wrap (VICE's filesize - 1)
+        uint16_t reg = 0;               // the register's address
+        uint8_t bank = 0;
+    };
+    void setCartridge(CartRoms roms, std::string label) { setCartridge(std::move(roms), std::move(label), Banked()); }
+    void setCartridge(CartRoms roms, std::string label, Banked banked) {
+        m_cart = std::move(roms);
+        m_banked = std::move(banked);
+        m_cartLabel = std::move(label);
+    }
     const std::string& cartridgeLabel() const { return m_cartLabel; }
+    uint8_t cartridgeBank() const { return m_banked.bank; }
+    /** The internal C2 sockets (the board's spare ROM sockets, e.g. the V364's
+     *  speech software): read where a cartridge has no C2 ROM of its own. */
+    void setInternalC2(Rom lo, Rom hi, std::string label) {
+        m_c2Lo = std::move(lo);
+        m_c2Hi = std::move(hi);
+        m_c2Label = std::move(label);
+    }
+    const std::string& internalC2Label() const { return m_c2Label; }
 
     // The cassette port (plus4mem.c mem_proc_port_store/read, plus4pio1.c)
     /** Motor on: port bit 3 low (or an input). */
@@ -101,7 +128,7 @@ public:
     bool romOn() const { return m_romOn; }
     uint8_t romBanks() const { return m_banks; }        // bits 0-1 low, 2-3 high
     uint8_t keyboardLatch() const { return m_kbdLatch; }
-    void resetBanks() { m_romOn = true; m_banks = 0; m_kbdLatch = 0xFF; m_portDir = 0; m_portData = 0; portChanged(); }
+    void resetBanks() { m_romOn = true; m_banks = 0; m_kbdLatch = 0xFF; m_portDir = 0; m_portData = 0; m_banked.bank = 0; portChanged(); }
     void powerOn() {
         // VICE initialises RAM with a pattern; a fixed one keeps runs repeatable
         for (size_t i = 0; i < sizeof m_ram; ++i) m_ram[i] = (i & 0x40) ? 0xFF : 0x00;
@@ -171,7 +198,16 @@ private:
         }
     }
     uint8_t cartByte(int rom, uint16_t addr) const {
+        if (m_banked.kind != Banked::None && rom < 2) {
+            const auto& r = rom == 0 ? m_banked.lo : m_banked.hi;
+            if (r.empty()) return 0xFF;
+            return r[(((uint32_t)addr & 0x3FFF) + (uint32_t)m_banked.bank * 0x4000) & m_banked.mask];
+        }
         const Rom& r = m_cart[rom];
+        if (r.empty() && rom >= 2) {                        // the internal C2 sockets
+            const Rom& c2 = rom == 2 ? m_c2Lo : m_c2Hi;
+            return c2.empty() ? 0xFF : c2[addr & 0x3FFF];
+        }
         return r.empty() ? 0xFF : r[addr & 0x3FFF];
     }
 
@@ -238,6 +274,10 @@ private:
             if (write) m_banks = addr & 0x0F;
             return true;
         }
+        if (m_banked.kind != Banked::None && addr == m_banked.reg) {   // the cartridge's bank (write only)
+            if (write) m_banked.bank = *v;
+            return true;
+        }
         // $FE00-$FEFF (TCBM drives) and the rest: nothing there
         return true;
     }
@@ -247,6 +287,9 @@ private:
     uint8_t m_ram[0x10000];
     Rom m_basic, m_kernal, m_funcLo, m_funcHi;
     CartRoms m_cart;
+    Banked m_banked;
+    Rom m_c2Lo, m_c2Hi;
+    std::string m_c2Label;
     std::string m_cartLabel;
     Ted* m_ted = nullptr;
     IOHandler* m_acia = nullptr;
@@ -395,7 +438,8 @@ private:
  * bank 0 (C1) or 1 (C2) at $8000 (low) or $C000 (high), 4, 8 or 16 KB.
  * A short ROM is padded with $FF.
  */
-bool parseCartridge(const std::vector<uint8_t>& img, Plus4Bus::CartRoms& roms, std::string& type, std::string& err) {
+bool parseCartridge(const std::vector<uint8_t>& img, Plus4Bus::CartRoms& roms, Plus4Bus::Banked& banked,
+                    std::string& type, std::string& err) {
     auto put = [&](int rom, const uint8_t* data, size_t n) {
         roms[rom].assign(0x4000, 0xFF);
         std::memcpy(roms[rom].data(), data, std::min<size_t>(n, 0x4000));
@@ -404,8 +448,38 @@ bool parseCartridge(const std::vector<uint8_t>& img, Plus4Bus::CartRoms& roms, s
     auto be32 = [&](size_t o) { return be16(o) << 16 | be16(o + 2); };
     static const char kSig[] = "PLUS4 CARTRIDGE ";
     if (img.size() >= 0x40 && std::memcmp(img.data(), kSig, 16) == 0) {
-        if (be16(0x16) != 0) { err = "unsupported .crt hardware type " + std::to_string(be16(0x16)) + " (only generic, 0)"; return false; }
+        const uint32_t hw = be16(0x16);
+        std::string name(img.begin() + 0x20, img.begin() + 0x40);
+        name = name.substr(0, name.find('\0'));
         size_t o = std::max<uint32_t>(be32(0x10), 0x40);
+        if (hw >= 1 && hw <= 3) {
+            // Magic Cart (1), Multi Cart (2), 1MB Cartridge (3): 16 KB CHIPs by
+            // bank (magiccart.c, multicart.c, jacint1mb.c *_crt_attach)
+            static const char* kNames[] = {"", "Magic Cart", "Multi Cart", "1MB Cartridge"};
+            const uint32_t half = 0x200000;                 // the Multi Cart's low/high halves
+            banked.kind = hw == 1 ? Plus4Bus::Banked::Magic : hw == 2 ? Plus4Bus::Banked::Multi : Plus4Bus::Banked::Jacint;
+            banked.reg = hw == 1 ? 0xFDFE : hw == 2 ? 0xFDA0 : 0xFE00;
+            banked.lo.assign(hw == 2 ? half : hw == 3 ? 0x100000 : 0x200000, 0xFF);
+            if (hw == 2) banked.hi.assign(half, 0xFF);
+            const uint32_t maxBank = hw == 3 ? 64 : 128;
+            int chips = 0;
+            while (o + 16 <= img.size() && std::memcmp(&img[o], "CHIP", 4) == 0) {
+                uint32_t len = be32(o + 4), bank = be16(o + 10), start = be16(o + 12), size = be16(o + 14);
+                if (len < 16 + size || o + 16 + size > img.size()) { err = "truncated CHIP packet"; return false; }
+                if (bank >= maxBank || size != 0x4000 || (hw != 2 && start != 0x8000)) { err = "unsupported CHIP packet for a " + std::string(kNames[hw]); return false; }
+                auto& dest = (hw == 2 && start == 0xC000) ? banked.hi : banked.lo;
+                std::memcpy(dest.data() + bank * 0x4000, &img[o + 16], 0x4000);
+                ++chips;
+                o += len;
+            }
+            if (hw == 1 && chips != 8 && chips != 16 && chips != 32 && chips != 64 && chips != 128) { err = "a Magic Cart has 8-128 CHIPs (a power of two)"; return false; }
+            if (hw == 2 && chips != 128 && chips != 256) { err = "a Multi Cart has 128 or 256 CHIPs"; return false; }
+            if (hw == 3 && !chips) { err = "no CHIP packets"; return false; }
+            banked.mask = hw == 1 ? (uint32_t)chips * 0x4000 - 1 : hw == 2 ? ((uint32_t)chips * 0x4000 - 1) >> 1 : 0xFFFFF;
+            type = std::string(kNames[hw]) + (name.empty() ? std::string() : ": " + name);
+            return true;
+        }
+        if (hw != 0) { err = "unsupported .crt hardware type " + std::to_string(hw) + " (generic 0, Magic Cart 1, Multi Cart 2, 1MB Cartridge 3)"; return false; }
         int chips = 0;
         while (o + 16 <= img.size() && std::memcmp(&img[o], "CHIP", 4) == 0) {
             uint32_t len = be32(o + 4), bank = be16(o + 10), start = be16(o + 12), size = be16(o + 14);
@@ -423,8 +497,6 @@ bool parseCartridge(const std::vector<uint8_t>& img, Plus4Bus::CartRoms& roms, s
             o += len;
         }
         if (!chips) { err = "no CHIP packets"; return false; }
-        std::string name(img.begin() + 0x20, img.begin() + 0x40);
-        name = name.substr(0, name.find('\0'));
         type = "Plus/4 .crt" + (name.empty() ? std::string() : ": " + name);
         return true;
     }
@@ -439,7 +511,27 @@ bool parseCartridge(const std::vector<uint8_t>& img, Plus4Bus::CartRoms& roms, s
         type = "32 KB C1 low/high";
         return true;
     }
-    err = "not a Plus/4 cartridge (a raw 8, 16 or 32 KB image, or a .crt with a PLUS4 CARTRIDGE header)";
+    // Raw banked images (VICE takes their type from its command line): 128 KB-
+    // 2 MB a Magic Cart, 4 MB a Multi Cart (its low half, then its high)
+    const size_t n = img.size();
+    if (n == 0x20000 || n == 0x40000 || n == 0x80000 || n == 0x100000 || n == 0x200000) {
+        banked.kind = Plus4Bus::Banked::Magic;
+        banked.reg = 0xFDFE;
+        banked.lo = img;
+        banked.mask = (uint32_t)n - 1;
+        type = std::to_string(n >= 0x100000 ? n >> 20 : n >> 10) + (n >= 0x100000 ? " MB" : " KB") + " Magic Cart";
+        return true;
+    }
+    if (n == 0x400000) {
+        banked.kind = Plus4Bus::Banked::Multi;
+        banked.reg = 0xFDA0;
+        banked.lo.assign(img.begin(), img.begin() + 0x200000);
+        banked.hi.assign(img.begin() + 0x200000, img.end());
+        banked.mask = 0x1FFFFF;
+        type = "4 MB Multi Cart";
+        return true;
+    }
+    err = "not a Plus/4 cartridge (a raw 8, 16 or 32 KB image, a 128 KB-2 MB Magic Cart, a 4 MB Multi Cart, or a .crt with a PLUS4 CARTRIDGE header)";
     return false;
 }
 
@@ -457,9 +549,10 @@ bool insertCartridge(MachineDescriptor* m, const std::vector<uint8_t>& image,
     auto* bus = plus4Bus(m);
     if (!bus) { err = "Not a Plus/4, C16 or C116."; return false; }
     Plus4Bus::CartRoms roms;
+    Plus4Bus::Banked banked;
     std::string type;
-    if (!parseCartridge(image, roms, type, err)) return false;
-    bus->setCartridge(std::move(roms), label + " (" + type + ")");
+    if (!parseCartridge(image, roms, banked, type, err)) return false;
+    bus->setCartridge(std::move(roms), label + " (" + type + ")", std::move(banked));
     if (m->onReset) m->onReset(*m);   // the KERNAL polls the banks at reset
     return true;
 }
@@ -605,6 +698,30 @@ MachineDescriptor* create(Model model, bool ntsc, std::string* err) {
             return true;
         };
         s.info = [bus]() { return "ram (" + std::to_string(bus->ramKb()) + "K)"; };
+        desc->expansionSlots.push_back(std::move(s));
+    }
+    // The internal C2 sockets (VICE's c2lo/c2hi ROMs): bank 3 where a
+    // cartridge has no C2 ROM of its own
+    {
+        MachineDescriptor::ExpansionSlot s;
+        s.name = "c2";
+        s.description = "The internal C2 ROM sockets (bank 3): a 16 KB image is C2 low, 32 KB low and high";
+        s.devices = {{"rom", "A ROM image: 16 KB (C2 low, $8000) or 32 KB (low and high); option: its path", {}, ""}};
+        s.install = [bus](const std::string& device, const std::string& option, std::string& err) {
+            if (device.empty()) { bus->setInternalC2({}, {}, ""); return true; }
+            if (device != "rom") { err = "the slot's device is rom (option: the image)"; return false; }
+            std::ifstream f(option, std::ios::binary);
+            if (!f) { err = "can't read " + option; return false; }
+            std::vector<uint8_t> img((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            if (img.size() == 0x4002 || img.size() == 0x8002) img.erase(img.begin(), img.begin() + 2);   // a load address
+            if (img.size() != 0x4000 && img.size() != 0x8000) { err = "a C2 image is 16 or 32 KB"; return false; }
+            Rom lo(img.begin(), img.begin() + 0x4000), hi;
+            if (img.size() == 0x8000) hi.assign(img.begin() + 0x4000, img.end());
+            const size_t slash = option.find_last_of('/');
+            bus->setInternalC2(std::move(lo), std::move(hi), slash == std::string::npos ? option : option.substr(slash + 1));
+            return true;
+        };
+        s.info = [bus]() { return bus->internalC2Label().empty() ? std::string() : "rom (" + bus->internalC2Label() + ")"; };
         desc->expansionSlots.push_back(std::move(s));
     }
 

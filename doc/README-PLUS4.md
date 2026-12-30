@@ -166,12 +166,21 @@ The Cartridge pane shows what is attached. As in VICE (`plus4cart.c`,
 | raw `.bin`, 8 or 16 KB | C1 low ($8000, bank 2); an 8 KB image is padded with $FF |
 | raw `.bin`, 32 KB | C1 low and C1 high ($8000 and $C000) |
 | `.crt` with the `PLUS4 CARTRIDGE ` header, hardware type 0 (generic) | each CHIP packet: bank 0 = C1, 1 = C2; load address $8000 = low, $C000 = high; 4, 8 or 16 KB |
+| raw `.bin`, 128 KB-2 MB, or `.crt` type 1 | **Magic Cart** (`magiccart.c`): a write to `$FDFE` picks the 16 KB bank C1 low shows (wrapping at the image's size); 8-128 CHIPs at $8000 |
+| raw `.bin`, 4 MB, or `.crt` type 2 | **Multi Cart** (`multicart.c`): `$FDA0` picks the bank for C1 low and C1 high together, from the image's two halves (a raw image: the low half first); 128 or 256 CHIPs at $8000/$C000 |
+| `.crt` type 3 | **1MB Cartridge** (`jacint1mb.c`): `$FE00` picks one of 64 banks for C1 low |
 
 A ROM that is not there reads $FF. The KERNAL polls banks 3 to 0 at reset
 ($FC20-$FC55): a bank with `CBM` at $8007 is noted, and one with $8006 = 1
 is called at $8000 with that bank in both halves, which is how a game
-cartridge starts itself. `.crt` files with another hardware type (Magic Cart,
-Multi Cart, the 1 MB cartridge, Speedy) are refused.
+cartridge starts itself. The bank registers are write-only and go back to
+bank 0 at reset. VICE takes a raw banked image's type from its command line;
+mmsim goes by size, so a raw 1 MB Cartridge or 2 MB Multi Cart needs its
+`.crt`. Speedy (type 4, a freezer) is refused.
+
+**Internal C2 ROMs**: the `c2` expansion slot fits a ROM in the board's C2
+sockets (bank 3; VICE's `c2lo`/`c2hi`): `expansion c2 rom speech.bin` (16 KB
+is C2 low, 32 KB low and high). A cartridge's own C2 ROM takes precedence.
 
 `.crt` is shared with the C64: the C64 loader takes files with the
 `C64 CARTRIDGE` header and the Plus/4 one those with `PLUS4 CARTRIDGE `.
@@ -179,4 +188,4 @@ Multi Cart, the 1 MB cartridge, Speedy) are refused.
 ## Not yet emulated
 
 - Tape fast-forward/rewind timing, wobble and the motor's run-down delay (#549)
-- Bank-switching cartridges (Magic Cart, Multi Cart, 1 MB, Speedy) and the internal C2 ROMs (#547)
+- The Speedy freezer cartridge

@@ -21,6 +21,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 - `cartsave` writes a GMod2-C128's flash back as a type 5 `.crt` and its M93C86 EEPROM beside it as `NAME.eeprom` (read back when it's plugged in); the cartridge reports unsaved changes as the C64's do.
 
+### Plus/4, C16, C116: bank-switching cartridges and the internal C2 ROMs (#547)
+
+- Magic Cart (`$FDFE`, raw 128 KB-2 MB or `.crt` type 1), Multi Cart (`$FDA0`, C1 low and high, raw 4 MB or type 2) and the 1MB Cartridge (`$FE00`, type 3), after VICE's `src/plus4/cart/`.
+- A `c2` slot for the board's internal C2 ROM sockets (bank 3).
+
 ### Plus/4, C16, C116: RAM size (#548)
 
 - A `ram` slot: 16K, 32K or 64K on any TED machine, repeating through the map as VICE's `RamSize`; a change powers the machine on.
