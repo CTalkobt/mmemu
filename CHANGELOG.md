@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### PET: drives on units 9-15 (#550)
+
+- `disk mount 9 <folder or image>` (up to 15) puts another drive on the IEEE-488 bus, each with its own folder or image and channels; `disk eject` takes it off again (unit 8 returns to the host folder).
+
 ### Commodore host folders: CBM file types (#551)
 
 - The PET's drive and every `IecDrive` (C64, C128, VIC-20, Plus/4, C64U) read types from a host folder: `.prg`/`.seq`/`.usr` names (listed without the extension) and VICE's P00/S00/U00/R00 containers; other files stay PRG.
