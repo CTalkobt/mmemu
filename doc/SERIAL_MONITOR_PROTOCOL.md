@@ -69,6 +69,19 @@ PC=002000 A=42 X=01 Y=02 SP=01F8 P=30
 
 **Response**: `OK`
 
+As on the hardware, `g` only sets the PC: a running machine goes on from there, a stopped one stays stopped until `t0`.
+
+### Running and stopping (#571)
+
+The server runs the machine while the client lets it, as the MEGA65's monitor (mega65-core `src/monitor/monitor.a65`) lets the CPU run:
+
+- `t0` runs the machine (in real time, or as fast as it goes with `--speed max`). The instruction at the PC runs first, a breakpoint there or not.
+- `t1` or `t2` stops it. A bare `t` steps one instruction.
+- A breakpoint (`b`) or write watch (`w`) hit stops it, and the server prints, unprompted, a line `!` and then the registers (the `r` line), as the hardware's `break_or_watch_match` does.
+- `!` resets the machine (the hardware's reset command) and answers `OK`. It doesn't change whether the machine runs.
+
+Unlike the hardware, each client starts with the machine stopped, since the CLI may be running or stepping it. Commands are answered while it runs: `m`, `s`, `r` and the others see the machine as it is at that moment. A `create` or `cpu` switch in the CLI stops it.
+
 ### B - Breakpoint
 
 **Format**: 
@@ -94,8 +107,9 @@ PC=002000 A=42 X=01 Y=02 SP=01F8 P=30
 ### T - Trace
 
 **Format**:
-- `t on` or `t 1` - Enable instruction tracing
-- `t off` or `t 0` - Disable tracing
+- `t0` - Run the machine; `t1` or `t2` - stop it; `t` - step one instruction (the hardware's trace modes, above)
+- `t on` - Enable instruction tracing
+- `t off` - Disable tracing
 - `t dump` - Show last 16 traced instructions
 
 **Response**:
@@ -199,6 +213,9 @@ ERROR: ... (command format errors)
 - Example: `2000` = 0x2000 = 8192
 
 ### 28-bit Addresses (MEGA65)
+
+An address typed with more than 4 hex digits is a 28-bit address on the machine's widest bus (#570): on the MEGA65 its physical bus, as on the hardware's monitor. There the I/O registers are at `$FFD3000`-`$FFD3FFF` (the MEGA65 personality; `$FFD0xxx` C64, `$FFD1xxx` C65, `$FFD2xxx` Ethernet) whatever the CPU maps, and `$0000D000` is bank 0's RAM. `m`, `x`, `s` and `d` take them, and a 28-bit dump shows 7-digit addresses. An address of 4 digits or fewer is the CPU's view (I/O at `$D000` when the CPU maps it), an mmemu convenience.
+
 - Format: Up to 7 hex digits (28-bit = 0x0XXXXXX)
 - Range: $0000000 - $FFFFFFF (268MB)
 - Bank notation: $MM:XXXXX (megabyte:offset)

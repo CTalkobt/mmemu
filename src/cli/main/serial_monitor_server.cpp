@@ -7,6 +7,8 @@
 #include "machine_step.h"
 
 #include <mutex>
+#include <thread>
+#include <chrono>
 
 #include <iostream>
 #include <sstream>
@@ -143,12 +145,17 @@ void SerialMonitorServer::handleClient(int clientSocket) {
     std::string buffer;
     char readBuf[256];
 
+    m_cpuRunning = false;                  // each client starts with the machine stopped
     while (m_running && !m_stopRequested) {
         struct pollfd pfd = {clientSocket, POLLIN, 0};
-        int pr = poll(&pfd, 1, 100);
+        int pr = poll(&pfd, 1, m_cpuRunning ? 0 : 100);
 
         if (pr <= 0) {
             if (pr < 0) break; // Error
+            if (m_cpuRunning) {
+                std::string notice = runSlice();
+                if (!notice.empty()) send(clientSocket, notice.c_str(), notice.length(), 0);
+            }
             continue;
         }
 
@@ -183,6 +190,7 @@ void SerialMonitorServer::handleClient(int clientSocket) {
 
 std::string SerialMonitorServer::executeCommand(const std::string& cmdLine) {
     if (cmdLine.empty()) return "";
+    m_lastWide = false;                    // addresses are the CPU's unless a command parses a wide one
 
     std::istringstream ss(cmdLine);
     char cmd;
@@ -196,15 +204,16 @@ std::string SerialMonitorServer::executeCommand(const std::string& cmdLine) {
             case 'R': return cmd_registers();
             case 'M': {
                 uint32_t addr;
-                if (ss >> std::hex >> addr) {
+                if (parseAddr(ss, addr)) {
                     m_lastMemAddr = addr;
+                    m_memWide = m_lastWide;
                     return cmd_memory(addr);
                 }
                 return cmd_memory(); // Next 256 bytes
             }
             case 'X': {
                 uint32_t addr, size;
-                if (ss >> std::hex >> addr >> size) {
+                if (parseAddr(ss, addr) && ss >> std::hex >> size) {
                     return cmd_memory_raw(addr, size);
                 }
                 return "ERROR: X <addr> <size>";
@@ -212,18 +221,19 @@ std::string SerialMonitorServer::executeCommand(const std::string& cmdLine) {
             case 'S': {
                 uint32_t addr;
                 uint32_t value;
-                if (ss >> std::hex >> addr >> value) {
+                if (parseAddr(ss, addr) && ss >> std::hex >> value) {
                     return cmd_setmemory(addr, value & 0xFF);
                 }
                 return "ERROR: S <addr> <value>";
             }
             case 'D': {
                 uint32_t addr;
-                if (ss >> std::hex >> addr) {
+                if (parseAddr(ss, addr)) {
                     return cmd_disassemble(addr);
                 }
                 return "ERROR: D [addr]";
             }
+            case '!': return cmd_reset();
             case 'G': {
                 uint32_t addr;
                 if (ss >> std::hex >> addr) {
@@ -256,11 +266,13 @@ std::string SerialMonitorServer::executeCommand(const std::string& cmdLine) {
                 return "ERROR: L <start> <end>";
             }
             case 'T': {
+                // The MEGA65 monitor's trace modes: T0 runs the CPU, T1 and T2
+                // stop it, a bare T steps one instruction
                 std::string mode;
-                if (ss >> mode) {
-                    return cmd_trace(mode);
-                }
-                return "ERROR: T <mode>";
+                if (!(ss >> mode)) return cmd_step(1);
+                if (mode == "0") return setRunning(true);
+                if (mode == "1" || mode == "2") return setRunning(false);
+                return cmd_trace(mode);
             }
             case 'W': {
                 uint32_t addr;
@@ -336,6 +348,8 @@ std::string SerialMonitorServer::cmd_memory(uint32_t addr) {
         addr = m_lastMemAddr + 256;
     }
     m_lastMemAddr = addr;
+    m_lastWide = m_memWide;
+    IBus* bus = busFor(addr);
 
     std::ostringstream out;
     const int LINES = 16;
@@ -347,7 +361,7 @@ std::string SerialMonitorServer::cmd_memory(uint32_t addr) {
 
         // Hex bytes
         for (int col = 0; col < COLS; ++col) {
-            uint8_t byte = m_bus->peek8(lineAddr + col);
+            uint8_t byte = bus->peek8(lineAddr + col);
             out << std::hex << std::uppercase << std::setfill('0') << std::setw(2) << (int)byte << " ";
         }
 
@@ -355,7 +369,7 @@ std::string SerialMonitorServer::cmd_memory(uint32_t addr) {
 
         // ASCII representation
         for (int col = 0; col < COLS; ++col) {
-            uint8_t byte = m_bus->peek8(lineAddr + col);
+            uint8_t byte = bus->peek8(lineAddr + col);
             if (byte >= 0x20 && byte < 0x7F) {
                 out << (char)byte;
             } else {
@@ -371,10 +385,11 @@ std::string SerialMonitorServer::cmd_memory(uint32_t addr) {
 std::string SerialMonitorServer::cmd_memory_raw(uint32_t addr, uint32_t size) {
     if (!m_bus) return "ERROR: No bus";
 
+    IBus* bus = busFor(addr);
     std::ostringstream out;
     for (uint32_t i = 0; i < size; ++i) {
         if (i > 0) out << " ";
-        uint8_t byte = m_bus->peek8(addr + i);
+        uint8_t byte = bus->peek8(addr + i);
         out << std::hex << std::uppercase << std::setfill('0') << std::setw(2) << (int)byte;
     }
     return out.str();
@@ -383,20 +398,21 @@ std::string SerialMonitorServer::cmd_memory_raw(uint32_t addr, uint32_t size) {
 std::string SerialMonitorServer::cmd_setmemory(uint32_t addr, uint8_t value) {
     if (!m_bus) return "ERROR: No bus";
 
-    m_bus->write8(addr, value);
+    busFor(addr)->write8(addr, value);
     return "OK";
 }
 
 std::string SerialMonitorServer::cmd_disassemble(uint32_t addr, int count) {
     if (!m_cpu || !m_bus) return "ERROR: No CPU or bus";
 
+    IBus* bus = busFor(addr);
     std::ostringstream out;
     uint32_t pc = addr;
 
     for (int i = 0; i < count; ++i) {
         // Get instruction at PC using disassembleEntry
         DisasmEntry entry{};
-        m_cpu->disassembleEntry(m_bus, pc, &entry);
+        m_cpu->disassembleEntry(bus, pc, &entry);
 
         out << formatAddr(pc) << " " << entry.complete << "\n";
         pc = entry.addr + entry.bytes;
@@ -446,9 +462,10 @@ std::string SerialMonitorServer::cmd_breakpoint(uint32_t addr) {
 
 std::string SerialMonitorServer::cmd_help() {
     return "MEGA65 Serial Monitor Server v1.0\n"
-           "Commands: R M S D G B ? L T W Z + @ E I\n"
+           "Commands: R M S D G B ? L T W Z + @ E I !\n"
            "R=Registers, M=Memory, S=SetMem, D=Disasm, G=SetPC\n"
-           "B=Break, ?=Help, L=LoadMem, T=Trace, W=Watch";
+           "B=Break, ?=Help, L=LoadMem, T=Trace, W=Watch, !=Reset\n"
+           "T0=Run, T1=Stop, T=Step; a break or watch hit prints ! and the registers";
 }
 
 std::string SerialMonitorServer::cmd_trace(const std::string& mode) {
@@ -701,8 +718,8 @@ std::string SerialMonitorServer::formatAddr(uint32_t addr) {
         return out.str();
     }
 
-    // Format based on bus address width
-    uint32_t addrBits = m_bus->config().addrBits;
+    // Format based on the address's bus width (28-bit on the MEGA65's physical bus)
+    uint32_t addrBits = busFor(addr)->config().addrBits;
     int hexDigits = (addrBits + 3) / 4;
 
     std::ostringstream out;
@@ -727,4 +744,87 @@ uint32_t SerialMonitorServer::getLastPC() {
 
 bool SerialMonitorServer::sendToClient(int socket, const std::string& data) {
     return send(socket, data.c_str(), data.length(), 0) > 0;
+}
+
+// ============================================================================
+// Running (#571) and addresses (#570)
+// ============================================================================
+
+std::string SerialMonitorServer::setRunning(bool run) {
+    if (run && !m_cpuRunning) {
+        std::lock_guard<std::recursive_mutex> lock(m_ctx.machineLock);
+        m_cpu = m_ctx.cpu; m_bus = m_ctx.bus; m_dbg = m_ctx.dbg; m_machine = m_ctx.machine;
+        if (!m_cpu) return "ERROR: No CPU";
+        // The instruction at PC runs first, a breakpoint there or not: the
+        // machine goes on from where it stopped (as the GDB server's `c`)
+        machine_step::instruction(m_machine, m_cpu, m_dbg, &m_stopRequested);
+        if (m_dbg && m_dbg->isPaused()) return "OK\n!\n" + cmd_registers();
+        m_pacer.reset();
+    }
+    m_cpuRunning = run;
+    return "OK";
+}
+
+std::string SerialMonitorServer::runSlice() {
+    std::lock_guard<std::recursive_mutex> lock(m_ctx.machineLock);
+    // The CLI replaced the machine: stop rather than run the new one unasked
+    if (m_ctx.machineSwitchPending || m_ctx.cpu != m_cpu || m_ctx.machine != m_machine) {
+        m_cpu = m_ctx.cpu; m_bus = m_ctx.bus; m_dbg = m_ctx.dbg; m_machine = m_ctx.machine;
+        m_cpuRunning = false;
+        return "";
+    }
+    if (!m_cpu) { m_cpuRunning = false; return ""; }
+    // Real time, as the CLI's `run`, unless the machine runs at max speed;
+    // about 5 ms a slice, so commands and machine switches get in
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(5);
+    for (uint32_t steps = 0; !m_stopRequested; ++steps) {
+        if ((steps & 255) == 0) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= until || m_ctx.machineSwitchPending) break;
+            if (m_machine && m_pacer.ahead(*m_machine, now)) {
+                const auto wait = m_pacer.waitTime(machine_speed::deviceCycles(*m_machine), now);
+                m_ctx.machineLock.unlock();
+                std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(wait, std::chrono::milliseconds(2)));
+                m_ctx.machineLock.lock();
+                break;
+            }
+        }
+        machine_step::tick(m_machine, m_cpu);
+        if (m_dbg && m_dbg->isPaused()) {
+            m_cpuRunning = false;
+            m_lastWide = false;
+            return "!\n" + cmd_registers() + "\n";
+        }
+    }
+    return "";
+}
+
+std::string SerialMonitorServer::cmd_reset() {
+    if (!m_machine) return "ERROR: No machine";
+    if (m_machine->onReset) m_machine->onReset(*m_machine);
+    if (m_cpu) m_ctx.bus = m_bus = m_cpu->getDataBus() ? m_cpu->getDataBus() : m_machine->buses[0].bus;
+    return "OK";
+}
+
+bool SerialMonitorServer::parseAddr(std::istringstream& ss, uint32_t& addr) {
+    std::string tok;
+    if (!(ss >> tok)) return false;
+    size_t digits = 0;
+    while (digits < tok.size() && std::isxdigit((unsigned char)tok[digits])) ++digits;
+    if (digits == 0) return false;
+    // What followed the hex digits goes back for the next field
+    if (digits < tok.size()) ss.seekg(-(std::streamoff)(tok.size() - digits), std::ios::cur);
+    addr = (uint32_t)std::stoul(tok.substr(0, digits), nullptr, 16);
+    m_lastWide = digits > 4;
+    return true;
+}
+
+IBus* SerialMonitorServer::busFor(uint32_t addr) const {
+    (void)addr;
+    if (!m_lastWide || !m_machine) return m_bus;
+    IBus* wide = m_bus;
+    uint32_t bits = m_bus ? m_bus->config().addrBits : 0;
+    for (const auto& slot : m_machine->buses)
+        if (slot.bus && slot.bus->config().addrBits > bits) { wide = slot.bus; bits = slot.bus->config().addrBits; }
+    return wide;
 }
