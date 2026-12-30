@@ -3831,7 +3831,7 @@ void CliInterpreter::printHelpCategory(const std::string& category) {
                  "  turbo [...]         - The C64 Ultimate's turbo: turbo control off|manual|registers|enable-bit\n"
                  "                        | speed 1-64 (MHz) | badlines on|off; no arguments: its state\n"
                  "  drives [...]        - The serial drives: their power, unit and type; drives <drive>\n"
-                 "                        power on|off | unit 8-11 | type 1541|1571|1581 (c64u: a, b)\n"
+                 "                        power on|off | unit 8-11 | type 1541|1541-II|1571|1581 (c64u: a, b)\n"
                  "                        | mode dos|true (true: the drive's own CPU and DOS ROM)\n"
                  "  uci [...]           - The C64 Ultimate's command interface ($DF1C-$DF1F): uci on|off\n"
                  "                        | root <host dir> (Ultimate DOS's /Usb0/) | volume <name> | home <path>\n"

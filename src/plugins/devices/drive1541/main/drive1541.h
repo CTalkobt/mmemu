@@ -76,6 +76,14 @@ class SharedIrqManager;
 class Drive1541 : public IOHandler, public IPortDevice {
 public:
     explicit Drive1541(int unit = 8, int model = 1541);
+
+    /** The 1541-II: the 1541's hardware with its own ROM (251968-03, as
+     *  VICE's DRIVE_TYPE_1541II). Models are 1541, MODEL_1541II, 1571, 1581. */
+    static constexpr int MODEL_1541II = 15412;
+    static bool validModel(int m) { return m == 1541 || m == MODEL_1541II || m == 1571 || m == 1581; }
+    static std::string modelName(int m) { return m == MODEL_1541II ? "1541-II" : std::to_string(m); }
+    /** "1541", "1541-II" (or "1541ii", "15412"), "1571", "1581"; 0 if none */
+    static int parseModel(const std::string& s);
     ~Drive1541() override;
 
     const char* name() const override { return m_name.c_str(); }

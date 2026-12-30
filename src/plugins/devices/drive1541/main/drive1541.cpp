@@ -272,7 +272,18 @@ Drive1541::Drive1541(int unit, int model) : m_unit(unit) {
 Drive1541::~Drive1541() { flushTrack(); flushD81(); }
 
 std::string Drive1541::romPath(int model) {
-    return model == 1571 ? "roms/c64/dos1571.bin" : model == 1581 ? "roms/c64/dos1581.bin" : "roms/c64/dos1541.bin";
+    return model == 1571 ? "roms/c64/dos1571.bin" : model == 1581 ? "roms/c64/dos1581.bin"
+         : model == MODEL_1541II ? "roms/c64/dos1541ii.bin" : "roms/c64/dos1541.bin";
+}
+
+int Drive1541::parseModel(const std::string& s) {
+    std::string l;
+    for (char c : s) if (c != '-' && c != ' ') l += (char)tolower((unsigned char)c);
+    if (l == "1541") return 1541;
+    if (l == "1541ii" || l == "15412") return MODEL_1541II;
+    if (l == "1571") return 1571;
+    if (l == "1581") return 1581;
+    return 0;
 }
 
 bool Drive1541::takesImage(int model, const std::string& ext) {
@@ -300,7 +311,7 @@ bool Drive1541::loadRom(const std::string& path) {
 }
 
 bool Drive1541::setModel(int model) {
-    if (model != 1541 && model != 1571 && model != 1581) return false;
+    if (!validModel(model)) return false;
     if (model == m_model && m_romLoaded) return true;
     std::vector<uint8_t> saved(m_rom, m_rom + sizeof m_rom);
     const bool had = m_romLoaded;
@@ -402,7 +413,7 @@ void Drive1541::runDevicesTo(uint64_t t) {
             m_atnSeen = m_hostSeen.atn;
             if (m_model != 1581)
                 if (ISignalLine* ca1 = m_via1->getSignalLine("ca1")) ca1->set(m_atnSeen);
-            if (m_model != 1541) m_cia->signalFlag()->set(!m_atnSeen);   // FLAG: ATN in, low when asserted
+            if (m_model == 1571 || m_model == 1581) m_cia->signalFlag()->set(!m_atnSeen);   // FLAG: ATN in, low when asserted
         }
         if (m_model == 1581) {
             m_cia->tick(1);
@@ -516,7 +527,7 @@ bool Drive1541::fastDirOut() const {
 }
 
 void Drive1541::fastByteFromHost(uint8_t b) {
-    if (m_model == 1541 || !m_romLoaded) return;
+    if ((m_model != 1571 && m_model != 1581) || !m_romLoaded) return;
     catchUp();
     if (!fastDirOut()) m_cia->receiveSerialByte(b);
 }
@@ -827,7 +838,7 @@ bool Drive1541::getDiskStatus(int unit, int& track, int& sector, bool& led) {
 
 void Drive1541::getDeviceInfo(DeviceInfo& out) const {
     out.name = m_name;
-    out.state.push_back({"Type", std::to_string(m_model) + " (true drive)"});
+    out.state.push_back({"Type", modelName(m_model) + " (true drive)"});
     out.state.push_back({"PC", std::to_string(m_cpu->pc())});
     out.state.push_back({"Clock", std::to_string(cpuMhz()) + " MHz"});
     if (m_model == 1581) {

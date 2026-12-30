@@ -113,7 +113,7 @@ bool IecDrive::setMode(bool on, std::string& err) {
     if (on) {
         if (!m_true) {
             auto d = std::make_unique<Drive1541>(m_dos->unit(), m_type);
-            if (!d->romLoaded()) { err = "the true " + std::to_string(m_type) + " needs its DOS ROM (" + Drive1541::romPath(m_type) + ")"; return false; }
+            if (!d->romLoaded()) { err = "the true " + Drive1541::modelName(m_type) + " needs its DOS ROM (" + Drive1541::romPath(m_type) + ")"; return false; }
             d->setName(m_name);
             d->setClockHz(m_hostHz);
             d->setDdr(m_ddr);
@@ -121,7 +121,7 @@ bool IecDrive::setMode(bool on, std::string& err) {
             d->setFastSerialOut(m_fastToHost);
             m_true = std::move(d);
         } else if (!m_true->setModel(m_type)) {
-            err = "the true " + std::to_string(m_type) + " needs its DOS ROM (" + Drive1541::romPath(m_type) + ")";
+            err = "the true " + Drive1541::modelName(m_type) + " needs its DOS ROM (" + Drive1541::romPath(m_type) + ")";
             return false;
         }
         m_true->setUnit(m_dos->unit());
@@ -147,7 +147,7 @@ bool IecDrive::setTrueModel(int model, std::string& err) {
     if (model == m_true->model()) { m_type = model; return true; }
     const std::string img = m_true->getMountedDiskPath(m_true->unit());
     if (!m_true->setModel(model)) {
-        err = "the true " + std::to_string(model) + " needs its DOS ROM (" + Drive1541::romPath(model) + ")";
+        err = "the true " + Drive1541::modelName(model) + " needs its DOS ROM (" + Drive1541::romPath(model) + ")";
         return false;
     }
     m_type = model;
@@ -585,8 +585,8 @@ bool IecDrive::setOption(const std::string& key, const std::string& value, std::
         return true;
     }
     if (key == "type") {
-        const int t = atoi(value.c_str());
-        if (t != 1541 && t != 1571 && t != 1581) { err = "a drive's type is 1541, 1571 or 1581"; return false; }
+        const int t = Drive1541::parseModel(value);
+        if (!t) { err = "a drive's type is 1541, 1541-II, 1571 or 1581"; return false; }
         if (m_trueOn) return setTrueModel(t, err);
         m_type = t;
         return true;
@@ -594,10 +594,10 @@ bool IecDrive::setOption(const std::string& key, const std::string& value, std::
     if (key == "mode") {
         if (value == "true") return setMode(true, err);
         if (value == "dos") return setMode(false, err);
-        err = "a drive's mode is dos (mmsim's own) or true (a true 1541, 1571 or 1581)";
+        err = "a drive's mode is dos (mmsim's own) or true (a true 1541, 1541-II, 1571 or 1581)";
         return false;
     }
-    err = "a drive's options are unit (8-11), power (on, off), type (1541, 1571, 1581) and mode (dos, true)";
+    err = "a drive's options are unit (8-11), power (on, off), type (1541, 1541-II, 1571, 1581) and mode (dos, true)";
     return false;
 }
 
@@ -610,7 +610,7 @@ std::string IecDrive::statusLine() const {
         what = m_imageMounted ? "disk " + m_image.path() : "host folder " + m_host.rootPath();
     }
     return m_name + ": " + (m_powered ? "on" : "off") + ", unit " + std::to_string(m_dos->unit()) + ", " +
-           std::to_string(m_type) + ", " + what + "\n";
+           Drive1541::modelName(m_type) + ", " + what + "\n";
 }
 
 bool IecDrive::deviceCommand(const std::string& verb, const std::vector<std::string>& args, std::string& out) {
@@ -620,7 +620,7 @@ bool IecDrive::deviceCommand(const std::string& verb, const std::vector<std::str
     auto lower = [](std::string s) { for (auto& ch : s) ch = (char)tolower((unsigned char)ch); return s; };
     const std::string n = lower(m_name), a = lower(args[0]);
     if (a != n && !(n.rfind("drive", 0) == 0 && a == n.substr(5))) return false;
-    if (args.size() != 3) { out += "Usage: drives <drive> unit 8-11 | power on|off | type 1541|1571|1581 | mode dos|true\n"; return true; }
+    if (args.size() != 3) { out += "Usage: drives <drive> unit 8-11 | power on|off | type 1541|1541-II|1571|1581 | mode dos|true\n"; return true; }
     std::string key = lower(args[1]) == "id" ? "unit" : lower(args[1]), err;
     if (setOption(key, args[2], err)) out += statusLine();
     else out += "Error: " + err + "\n";
@@ -645,6 +645,6 @@ void IecDrive::getDeviceInfo(DeviceInfo& out) const {
                                   (m_imageMounted ? ": disk image " + m_image.path()
                                                   : ": host folder " + m_host.rootPath())});
     out.state.push_back({"Power", m_powered ? "on" : "off"});
-    out.state.push_back({"Type", std::to_string(m_type)});
+    out.state.push_back({"Type", Drive1541::modelName(m_type)});
     out.state.push_back({"Drive role", m_talker ? "talker" : m_listener ? "listener" : "idle"});
 }

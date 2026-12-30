@@ -2,6 +2,8 @@
 
 `Drive1541` (`src/plugins/devices/drive1541/`, device type `drive1541`) is a 1541 at the chip level (#341). Its own 6502 runs the DOS ROM against two 6522 VIAs and a disk under a rotating head. The C64's usual drive 8, `IecDrive` (README-IEC), answers the serial protocol itself, which is enough for loading and saving. The true drive is for software that runs code in the drive, or reads the disk below the DOS: fast loaders, copy protection, VICE's `drive/` test programs.
 
+**The 1541-II** (#552; `drives Drive8 type 1541-II`, `Drive1541::MODEL_1541II`) is the 1541's hardware with its own ROM, `roms/c64/dos1541ii.bin` (251968-03), as VICE's `DRIVE_TYPE_1541II`.
+
 The same class is a true 1571 or 1581 (#425; `setModel`, or `Drive1541(unit, model)`), wired as the C64 Ultimate's FPGA drives are (`cpu_part_1571.vhd`, `cpu_part_1581.vhd`). The serial bus and its timing are the 1541's; see the 1571 and 1581 sections below.
 
 ## The drive
@@ -143,7 +145,7 @@ The head turns the track's 1 cells into flux reversals at the density the track 
 ## Not yet
 
 - Fast serial at the bit level; the 1571's MFM disks (its WD1770 never has a disk); the 1581's raw tracks beyond what FloppyDisk holds (no G81/MFM G64 images).
-- The 1541-II, parallel cables, and a GUI choice between this and `IecDrive`.
+- Parallel cables, and a GUI choice between this and `IecDrive`.
 
 ## Tests
 

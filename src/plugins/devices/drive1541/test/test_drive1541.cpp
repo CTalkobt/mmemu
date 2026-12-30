@@ -146,6 +146,31 @@ TEST_CASE(drive1541_speed_zone_read_clock) {
     std::remove(path.c_str());
 }
 
+// The 1541-II (#552): the 1541's hardware with its own ROM (251968-03)
+TEST_CASE(drive1541_ii_model) {
+    ASSERT_EQ(Drive1541::parseModel("1541-II"), Drive1541::MODEL_1541II);
+    ASSERT_EQ(Drive1541::parseModel("1541ii"), Drive1541::MODEL_1541II);
+    ASSERT_EQ(Drive1541::parseModel("1541"), 1541);
+    ASSERT_EQ(Drive1541::parseModel("1551"), 0);
+    ASSERT(Drive1541::modelName(Drive1541::MODEL_1541II) == "1541-II");
+    Drive1541 one, two(8, Drive1541::MODEL_1541II);
+    if (!one.romLoaded() || !two.romLoaded()) return;
+    ASSERT_EQ(two.model(), Drive1541::MODEL_1541II);
+    bool differ = false;
+    for (uint32_t a = 0xC000; a < 0x10000; ++a) differ |= one.bus()->peek8(a) != two.bus()->peek8(a);
+    ASSERT(differ);                                 // its own ROM
+    const char* tmp = std::getenv("TMPDIR");
+    const std::string path = writeErrorD64(std::string(tmp ? tmp : "/tmp") + "/mmemu_1541ii.d64", {});
+    ASSERT(two.mountDisk(8, path));
+    two.reset();
+    two.setDdr(0x3F);
+    two.writePort(0x00);
+    two.tick(2000000);
+    ASSERT_EQ(runJob(two, 0xB0, 18, 0), 1);
+    ASSERT_EQ(runJob(two, 0x80, 1, 3, 4), 1);
+    std::remove(path.c_str());
+}
+
 #include "plugins/devices/drive1541/main/p64.h"
 
 // P64: pulses at the cell centres of a GCR track (as VICE's

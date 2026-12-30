@@ -14,6 +14,7 @@ The canonical version is defined in the `VERSION` file at the repository root.
   - The speed zone sets the read and write clock (UE7/UF4), and a flux reversal restarts it.
   - A track read two or more zones off its own loses its sectors.
   - With no flux for 18 µs, the amplifier's noise gives random bits.
+- **The 1541-II** (`drives Drive8 type 1541-II`): the 1541 with its own ROM (251968-03, from the 1541 Ultimate's `roms/`).
 - **D64/D71 write-back** finds SYNCs bit by bit, so rewritten sectors are found wherever the drive's write began.
 
 ### C128: C64 cartridges, page pointers in C64 mode (#543), the light pen (#542)
