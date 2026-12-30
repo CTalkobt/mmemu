@@ -940,6 +940,7 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
         auto attach = [&](IOHandler* chip, bool portA, IPortDevice* dev) {
             IPortDevice* existing = portA ? chip->portADevice() : chip->portBDevice();
             if (existing) {
+                existing->addPull(dev);             // a joystick pulls the keyboard's lines too
                 auto* both = new CombinedPortDevice();
                 both->addDevice(existing);
                 both->addDevice(dev);

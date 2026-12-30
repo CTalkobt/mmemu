@@ -65,18 +65,31 @@ private:
         uint8_t readPort() override { return m_val; }
         void    writePort(uint8_t v) override { m_latch = v; update(); }
         void    setDdr(uint8_t d) override { m_ddr = d; update(); }
+        /** A joystick in control port 2 shares the column lines (#554). */
+        void    addPull(IPortDevice* p) override { m_pulls.push_back(p); }
+        /** The lines with what the joystick holds low: those columns are selected. */
+        uint8_t lines() const {
+            uint8_t v = m_val;
+            for (auto* p : m_pulls) v &= p->peekPort();
+            return v;
+        }
+        bool    pulled() const { return !m_pulls.empty(); }
         uint8_t m_val = 0xFF;      // the column lines
     private:
         void update() { m_val = (uint8_t)((m_latch & m_ddr) | ~m_ddr); m_parent->updateMatrix(); }
         uint8_t m_latch = 0xFF, m_ddr = 0xFF;
         KbdC64* m_parent;
+        std::vector<IPortDevice*> m_pulls;
     };
 
     // CIA1 Port B device: CPU reads row-sense here.
     class RowPort : public IPortDevice {
     public:
         explicit RowPort(KbdC64* p) : m_parent(p) {}
-        uint8_t readPort() override { return m_parent->m_rowVal; }
+        uint8_t readPort() override {
+            if (m_parent->m_colPort.pulled()) m_parent->updateMatrix();   // the joystick moves without telling
+            return m_parent->m_rowVal;
+        }
         void    writePort(uint8_t) override {}
         void    setDdr(uint8_t) override {}
     private:

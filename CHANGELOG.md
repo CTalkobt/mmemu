@@ -7,6 +7,33 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### C64 and VIC-20: paddles (#553)
+
+- A `paddles` device (the host mouse turns them) in the C64's `control1` and new `control2` slots and the VIC-20's new `control` slot; fire buttons on the joystick's left and right lines.
+- C64: CIA1 PA6/PA7 choose which control port's pots the SID reads, as the 4066 switches do (both: the smaller count; neither: `$FF`); a 1351 mouse fits in port 2 too.
+- VIC-20: the VIC's `$9008`/`$9009` read the paddles, `$FF` without.
+
+### C64, C128: an REU and a cartridge on I/O2 (#557)
+
+- Every device on the expansion port sees each read of `$DE00-$DFFF`; where an REU and a cartridge both drive it the bus has the AND of the two (VICE's I/O collision default). The C128 also gives every port device and the cartridge each write.
+
+### C128: save the GMod2-C128 cartridge (#545)
+
+- `cartsave` writes a GMod2-C128's flash back as a type 5 `.crt` and its M93C86 EEPROM beside it as `NAME.eeprom` (read back when it's plugged in); the cartridge reports unsaved changes as the C64's do.
+
+### Plus/4, C16, C116: bank-switching cartridges and the internal C2 ROMs (#547)
+
+- Magic Cart (`$FDFE`, raw 128 KB-2 MB or `.crt` type 1), Multi Cart (`$FDA0`, C1 low and high, raw 4 MB or type 2) and the 1MB Cartridge (`$FE00`, type 3), after VICE's `src/plus4/cart/`.
+- A `c2` slot for the board's internal C2 ROM sockets (bank 3).
+
+### Plus/4, C16, C116: RAM size (#548)
+
+- A `ram` slot: 16K, 32K or 64K on any TED machine, repeating through the map as VICE's `RamSize`; a change powers the machine on.
+
+### C64 and VIC-20: joysticks on the keyboard's column lines (#554)
+
+- A joystick sharing the keyboard's column lines selects the columns it holds low (C64 port 2 on CIA1 port A; VIC-20 right on VIA2 PB7): keys held there show though the program selects none. `IPortDevice::addPull` gives a port device the other devices on its lines.
+
 ### PET: drives on units 9-15 (#550)
 
 - `disk mount 9 <folder or image>` (up to 15) puts another drive on the IEEE-488 bus, each with its own folder or image and channels; `disk eject` takes it off again (unit 8 returns to the host folder).

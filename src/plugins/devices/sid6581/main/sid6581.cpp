@@ -143,7 +143,7 @@ bool SID6581::readReg(uint32_t addr, uint8_t* val, bool peek) {
         case POTX:
         case POTY:
             // A pot source (a 1351 mouse) or nothing there: $FF
-            v = m_pots ? m_pots->pot(reg == POTY) : 0xFF;
+            v = readPot(reg == POTY);
             break;
         case OSC3:
             // Voice 3's waveform output as last clocked (8580: a cycle late
@@ -441,6 +441,17 @@ int SID6581::pullSamples(float* buffer, int maxSamples) {
 void SID6581::setLinkedDevice(const char* role, IOHandler* dev) {
     if (std::string(role) == "mix") m_mix = dynamic_cast<IAudioOutput*>(dev);
     else if (std::string(role) == "pots") m_pots = dynamic_cast<const IPotSource*>(dev);
+    else if (std::string(role) == "pots2") m_pots2 = dynamic_cast<const IPotSource*>(dev);
+}
+
+// The selected port's pot; with both selected the pots are in parallel and
+// the line charges at the faster one's rate (the smaller count)
+uint8_t SID6581::readPot(int n) const {
+    const uint8_t sel = m_potSelect.lines();
+    int v = 0xFF;
+    if ((sel & 0x40) && m_pots) v = std::min(v, (int)m_pots->pot(n));
+    if ((sel & 0x80) && m_pots2) v = std::min(v, (int)m_pots2->pot(n));
+    return (uint8_t)v;
 }
 
 bool SID6581::setOption(const std::string& key, const std::string& value, std::string& err) {

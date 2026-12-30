@@ -35,6 +35,7 @@
 #include "plugins/devices/u64_sids/main/u64_sids.h"
 #include "plugins/devices/acia6551/main/acia6551.h"
 #include "plugins/devices/mouse1351/main/mouse1351.h"
+#include "plugins/devices/paddles/main/paddles.h"
 #include "libdevices/main/debug_cart.h"
 #include <cstdlib>
 #include <fstream>
@@ -123,6 +124,7 @@ static void ensureBootTestRegistriesReady() {
     DeviceRegistry::instance().registerDevice("turbo232", []() -> IOHandler* {
         auto* a = new Acia6551(0xDE00); a->setMode(Acia6551::Mode::Turbo232); return a; });
     DeviceRegistry::instance().registerDevice("mouse1351", []() -> IOHandler* { return new Mouse1351(); });
+    DeviceRegistry::instance().registerDevice("paddles", []() -> IOHandler* { return new PaddlesDevice(); });
     DeviceRegistry::instance().registerDevice("georam",
         []() -> IOHandler* { return new GeoRam(); });
     DeviceRegistry::instance().registerDevice("u64_turbo",
@@ -547,6 +549,47 @@ TEST_CASE(c64_joysticks_on_cia1) {
     desc->onJoystick(0, (uint8_t)~0x04 & 0x1F);     // port 1: left
     ASSERT_EQ(rd(0xDC00), idleA);
     ASSERT_EQ(rd(0xDC01), 0xFB);
+    delete desc;
+}
+
+// A joystick in port 2 holding a column line low selects that column
+// (#554): with no column driven, a key held in it shows on port B
+TEST_CASE(c64_joystick_port2_selects_keyboard_columns) {
+    ensureRegistriesAndLoad();
+    auto* desc = MachineRegistry::instance().createMachine("c64");
+    ASSERT(desc != nullptr);
+    desc->onReset(*desc);
+    IBus* bus = desc->buses[0].bus;
+    bus->write8(0xDC02, 0xFF);
+    bus->write8(0xDC03, 0x00);
+    bus->write8(0xDC00, 0xFF);                      // no column selected
+    ASSERT(desc->onKey("return", true));            // column 0, row 1
+    EXPECT_EQ(bus->read8(0xDC01), 0xFF);
+    desc->onJoystick(1, 0x1E);                      // port 2 up: PA0 low
+    EXPECT_EQ(bus->read8(0xDC01), 0xFD);            // RETURN appears
+    desc->onJoystick(1, 0x1F);
+    EXPECT_EQ(bus->read8(0xDC01), 0xFF);
+    desc->onKey("return", false);
+    delete desc;
+}
+
+// The VIC-20's joystick right shares PB7, keyboard column 7 (#554): held,
+// keys in that column show though the program selects none
+TEST_CASE(vic20_joystick_right_selects_column_7) {
+    ensureRegistriesAndLoad();
+    auto* desc = MachineRegistry::instance().createMachine("vic20");
+    ASSERT(desc != nullptr);
+    desc->onReset(*desc);
+    IBus* bus = desc->buses[0].bus;
+    bus->write8(0x9122, 0xFF);                      // VIA2 PB: columns, outputs
+    bus->write8(0x9123, 0x00);                      // PA: rows, inputs
+    bus->write8(0x9120, 0xFF);                      // no column selected
+    ASSERT(desc->onKey("f7", true));                // column 7, row 7
+    EXPECT_EQ(bus->read8(0x9121), 0xFF);
+    desc->onJoystick(0, 0x17);                      // right
+    EXPECT_EQ(bus->read8(0x9121), 0x7F);
+    desc->onJoystick(0, 0x1F);
+    EXPECT_EQ(bus->read8(0x9121), 0xFF);
     delete desc;
 }
 
@@ -1110,6 +1153,76 @@ TEST_CASE(c64_1351_mouse) {
     EXPECT_TRUE(!desc->onMouse);
     EXPECT_EQ(bus->read8(0xD419), 0xFF);
     EXPECT_EQ(bus->read8(0xDC01) & 0x11, 0x11);     // buttons let go
+    delete desc;
+}
+
+// Paddles (#553): CIA1 PA6 connects control port 1's pots to the SID, PA7
+// port 2's (the 4066 switches); both: in parallel (the smaller count);
+// neither: $FF. Fire buttons are the joystick's left and right
+TEST_CASE(c64_paddles_follow_cia1_pa6_pa7) {
+    ensureRegistriesAndLoad();
+    auto* desc = MachineRegistry::instance().createMachine("c64");
+    ASSERT(desc != nullptr);
+    IBus* bus = desc->buses[0].bus;
+    desc->onReset(*desc);
+    for (uint64_t c = 0; c < 2500000;) c += desc->schedulerStep(*desc);
+    std::string err;
+    auto* port1 = desc->expansionSlot("control1");
+    auto* port2 = desc->expansionSlot("control2");
+    ASSERT(port1 && port2);
+    ASSERT(port2->install("paddles", "", err));
+    desc->onMouse(-28, 0, 0, 0);                    // paddle X 128 - 28
+    desc->onMouse(0, 28, 0, 0);                     // down: paddle Y 128 - 28
+    bus->write8(0xDC02, 0xFF);
+    bus->write8(0xDC00, 0x40);                      // port 1: nothing there
+    EXPECT_EQ(bus->read8(0xD419), 0xFF);
+    bus->write8(0xDC00, 0x80);                      // port 2
+    EXPECT_EQ(bus->read8(0xD419), 100);
+    EXPECT_EQ(bus->read8(0xD41A), 100);
+    bus->write8(0xDC00, 0x00);                      // neither
+    EXPECT_EQ(bus->read8(0xD419), 0xFF);
+    bus->write8(0xDC02, 0x3F);                      // PA6/PA7 inputs: pulled up, both
+    EXPECT_EQ(bus->read8(0xD419), 100);
+    // A 1351 in port 1 as well: both selected, the smaller count
+    ASSERT(port1->install("1351", "", err));
+    EXPECT_EQ(bus->read8(0xD419), 0);               // the mouse at 0
+    bus->write8(0xDC02, 0xFF);
+    bus->write8(0xDC00, 0x80);
+    EXPECT_EQ(bus->read8(0xD419), 100);             // port 2's paddles only
+    // Fire buttons: port 2 is CIA1 port A (bits 2 and 3)
+    ASSERT(port1->install("", "", err));
+    ASSERT(port2->install("", "", err));
+    ASSERT(port2->install("paddles", "", err));
+    bus->write8(0xDC02, 0x00);
+    bus->write8(0xDC03, 0x00);
+    EXPECT_EQ(bus->read8(0xDC00) & 0x0C, 0x0C);
+    desc->onMouse(0, 0, 1, 0);
+    EXPECT_EQ(bus->read8(0xDC00) & 0x0C, 0x08);     // X's fire: left
+    desc->onMouse(0, 0, 2, 0);
+    EXPECT_EQ(bus->read8(0xDC00) & 0x0C, 0x04);     // Y's fire: right
+    delete desc;
+}
+
+// VIC-20 paddles (#553): the VIC's $9008/$9009, $FF with none fitted
+TEST_CASE(vic20_paddles_on_the_vic) {
+    ensureRegistriesAndLoad();
+    auto* desc = MachineRegistry::instance().createMachine("vic20");
+    ASSERT(desc != nullptr);
+    IBus* bus = desc->buses[0].bus;
+    desc->onReset(*desc);
+    EXPECT_EQ(bus->read8(0x9008), 0xFF);
+    EXPECT_EQ(bus->read8(0x9009), 0xFF);
+    auto* slot = desc->expansionSlot("control");
+    ASSERT(slot != nullptr);
+    std::string err;
+    ASSERT(slot->install("paddles", "", err));
+    desc->onMouse(40, -20, 0, 0);
+    EXPECT_EQ(bus->read8(0x9008), 168);
+    EXPECT_EQ(bus->read8(0x9009), 148);
+    desc->onMouse(500, 0, 0, 0);                    // clamped
+    EXPECT_EQ(bus->read8(0x9008), 255);
+    ASSERT(slot->install("", "", err));
+    EXPECT_EQ(bus->read8(0x9008), 0xFF);
     delete desc;
 }
 
@@ -2472,4 +2585,33 @@ TEST_CASE(c64_reu_beside_cartridge) {
     ImageLoaderRegistry::instance().setActiveCartridge(bus, nullptr);
     delete desc;
     std::remove(ocean.c_str());
+}
+
+// An REU beside a cartridge that drives I/O2 too (#557): both drive a read
+// of $DF02 and the bus has the AND of them (VICE's IO collision default);
+// a write reaches both
+TEST_CASE(c64_reu_and_cartridge_io2_collide) {
+    ensureRegistriesAndLoad();
+    registerCrtFactory();
+    auto* desc = MachineRegistry::instance().createMachine("c64");
+    ASSERT(desc != nullptr);
+    std::string err;
+    ASSERT(desc->expansionSlot("port")->install("reu", "512K", err));
+    IBus* bus = desc->buses[0].bus;
+    std::vector<uint8_t> rom(0x2000, 0xFF);
+    rom[0x1F02] = 0xF0;                                                 // what I/O2 shows at $DF02
+    rom[0x1F1F] = 0x5A;
+    const auto epyx = writeTestCrt("epyx_reu", 10, {{0, 0x8000, rom}});
+    bool supported = false;
+    ICartridgeHandler* h = ImageLoaderRegistry::instance().attachCartridge(epyx, bus, desc, &supported);
+    ASSERT(h != nullptr);
+    desc->onReset(*desc);
+    bus->write8(0xDF02, 0x3C);                                          // the REU's C64 address low
+    EXPECT_EQ(bus->read8(0xDF02), 0x30);                                // $3C AND $F0
+    EXPECT_EQ(bus->read8(0xDF1F), 0x5A);                                // an unused REU register reads $FF
+    h->eject(bus);
+    ImageLoaderRegistry::instance().setActiveCartridge(bus, nullptr);
+    EXPECT_EQ(bus->read8(0xDF02), 0x3C);                                // the REU alone
+    delete desc;
+    std::remove(epyx.c_str());
 }

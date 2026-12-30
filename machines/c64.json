@@ -72,6 +72,7 @@
         "readPulse": "CIA1.flag"
       },
       "joystick": [ { "device": "CIA1", "port": "B" }, { "device": "CIA1", "port": "A" } ],
+      "portWiring": [ { "device": "CIA1", "port": "A", "from": "SID.potSelect" } ],
       "joystickPrimary": 1,
       "kbdWiring": {
         "device": "Keyboard",
@@ -95,11 +96,23 @@
               "description": "GeoRAM / NeoRAM: 512K-4M, a 256-byte page at $DE00 ($DFFE page, $DFFF block); or an image file",
               "options": ["512K", "1M", "2M", "4M"], "default": "512K", "optionKey": "size" } ] },
         { "name": "control1",
-          "description": "Control port 1: a mouse (the host's mouse moves it)",
+          "description": "Control port 1: a mouse or paddles (the host's mouse moves them); the SID reads its pots while CIA1 PA6 is high",
           "devices": [
             { "id": "1351", "type": "mouse1351", "name": "1351 Mouse",
               "description": "Commodore 1351 mouse, proportional mode: position on the SID's POTX/POTY, left button = fire, right = up",
+              "linkTo": { "device": "SID", "as": "pots" }, "pointer": { "joystickPort": 0 } },
+            { "id": "paddles", "type": "paddles", "name": "Paddles",
+              "description": "A pair of paddles: paddle X on POTX (mouse left/right), Y on POTY (up/down); the left button is X's fire (joystick left), the right Y's (joystick right)",
               "linkTo": { "device": "SID", "as": "pots" }, "pointer": { "joystickPort": 0 } } ] },
+        { "name": "control2",
+          "description": "Control port 2: a mouse or paddles (the host's mouse moves them); the SID reads its pots while CIA1 PA7 is high",
+          "devices": [
+            { "id": "1351", "type": "mouse1351", "name": "1351 Mouse",
+              "description": "Commodore 1351 mouse, proportional mode: position on the SID's POTX/POTY, left button = fire, right = up",
+              "linkTo": { "device": "SID", "as": "pots2" }, "pointer": { "joystickPort": 1 } },
+            { "id": "paddles", "type": "paddles", "name": "Paddles",
+              "description": "A pair of paddles: paddle X on POTX (mouse left/right), Y on POTY (up/down); the left button is X's fire (joystick left), the right Y's (joystick right)",
+              "linkTo": { "device": "SID", "as": "pots2" }, "pointer": { "joystickPort": 1 } } ] },
         { "name": "sid2",
           "description": "A second SID (a stereo-SID cartridge or mod), mixed with the first; its address is the option",
           "devices": [
@@ -202,6 +215,7 @@
         "readPulse": "CIA1.flag"
       },
       "joystick": [ { "device": "CIA1", "port": "B" }, { "device": "CIA1", "port": "A" } ],
+      "portWiring": [ { "device": "CIA1", "port": "A", "from": "SID.potSelect" } ],
       "joystickPrimary": 1,
       "kbdWiring": {
         "device": "Keyboard",
@@ -227,11 +241,23 @@
               "options": ["128K", "256K", "512K", "1M", "2M", "4M", "8M", "16M"], "default": "2M", "optionKey": "size",
               "settings": { "model": "ultimate" } } ] },
         { "name": "control1",
-          "description": "Control port 1: a mouse (the host's mouse moves it)",
+          "description": "Control port 1: a mouse or paddles (the host's mouse moves them); the SID reads its pots while CIA1 PA6 is high",
           "devices": [
             { "id": "1351", "type": "mouse1351", "name": "1351 Mouse",
               "description": "Commodore 1351 mouse, proportional mode: position on the SID's POTX/POTY, left button = fire, right = up",
+              "linkTo": { "device": "SID", "as": "pots" }, "pointer": { "joystickPort": 0 } },
+            { "id": "paddles", "type": "paddles", "name": "Paddles",
+              "description": "A pair of paddles: paddle X on POTX (mouse left/right), Y on POTY (up/down); the left button is X's fire (joystick left), the right Y's (joystick right)",
               "linkTo": { "device": "SID", "as": "pots" }, "pointer": { "joystickPort": 0 } } ] },
+        { "name": "control2",
+          "description": "Control port 2: a mouse or paddles (the host's mouse moves them); the SID reads its pots while CIA1 PA7 is high",
+          "devices": [
+            { "id": "1351", "type": "mouse1351", "name": "1351 Mouse",
+              "description": "Commodore 1351 mouse, proportional mode: position on the SID's POTX/POTY, left button = fire, right = up",
+              "linkTo": { "device": "SID", "as": "pots2" }, "pointer": { "joystickPort": 1 } },
+            { "id": "paddles", "type": "paddles", "name": "Paddles",
+              "description": "A pair of paddles: paddle X on POTX (mouse left/right), Y on POTY (up/down); the left button is X's fire (joystick left), the right Y's (joystick right)",
+              "linkTo": { "device": "SID", "as": "pots2" }, "pointer": { "joystickPort": 1 } } ] },
         { "name": "rs232",
           "description": "An RS-232 cartridge on the expansion port (through a port expander, beside a RAM expansion); its far end: CLI serial",
           "devices": [

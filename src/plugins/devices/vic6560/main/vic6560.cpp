@@ -44,6 +44,9 @@ bool VIC6560::ioRead(IBus* bus, uint32_t addr, uint8_t* val) {
         // Bit 7 is bit 8 of raster counter
         uint8_t raster8 = (uint8_t)(((m_rasterCounter / 65) >> 8) & 0x01);
         *val = (m_regs[0x03] & 0x7F) | (raster8 << 7);
+    } else if (reg == 0x08 || reg == 0x09) {
+        // The pots' counts (read-only); no paddles: $FF
+        *val = m_pots ? m_pots->pot(reg - 0x08) : 0xFF;
     } else {
         *val = m_regs[reg];
     }

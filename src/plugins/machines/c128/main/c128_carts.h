@@ -39,6 +39,18 @@ public:
     virtual bool freeze() { return false; }
     /** The KERNAL's NMI vector ($FFFA/$FFFB) is forced to $DEDE (Partner 128's freeze). */
     virtual bool nmiVectorForced() const { return false; }
+    /** Flash or EEPROM written since the image was loaded or saved. */
+    virtual bool unsaved() const { return false; }
+    /**
+     * The cartridge as it is now: a C128 .crt and, if it has one, its
+     * EEPROM's contents (saved beside the .crt as NAME.eeprom). False if
+     * nothing on it can change.
+     */
+    virtual bool saveImage(std::vector<uint8_t>& crt, std::vector<uint8_t>& eeprom) const { (void)crt; (void)eeprom; return false; }
+    virtual void markSaved() {}
+    /** The EEPROM's contents from its file (a wrong size is ignored). */
+    virtual void loadEeprom(const std::vector<uint8_t>&) {}
+    virtual bool hasEeprom() const { return false; }
 };
 
 /**

@@ -1,8 +1,10 @@
 #include "mmemu_plugin_api.h"
 #include "machine_c128.h"
+#include "c128_carts.h"
 #include "libcore/main/machines/machine_registry.h"
 #include "libcore/main/image_loader.h"
 #include "util/logging.h"
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <vector>
@@ -30,6 +32,37 @@ public:
         if (!readFile(m_path, data)) return false;
         if (!c128::insertCartridge(m, data, displayName(), err)) return false;
         m_machine = m;
+        // A GMod2-C128's EEPROM, as saved beside the image
+        if (auto* cart = c128::cartridge(m); cart && cart->hasEeprom()) {
+            std::vector<uint8_t> eeprom;
+            if (readFile(eepromName(m_path), eeprom)) cart->loadEeprom(eeprom);
+        }
+        return true;
+    }
+    bool unsaved() const override {
+        auto* cart = m_machine ? c128::cartridge(m_machine) : nullptr;
+        return cart && cart->unsaved();
+    }
+    /** A GMod2-C128 as it is now: the .crt with its flash, NAME.eeprom beside it. */
+    bool save(const std::string& path, std::string& err) override {
+        auto* cart = m_machine ? c128::cartridge(m_machine) : nullptr;
+        if (!cart) { err = "the cartridge isn't plugged in"; return false; }
+        std::vector<uint8_t> crt, eeprom;
+        if (!cart->saveImage(crt, eeprom)) { err = "this cartridge has nothing to save (a ROM)"; return false; }
+        const std::string dest = path.empty() ? m_path : path;
+        std::vector<std::pair<std::string, const std::vector<uint8_t>*>> parts{{dest, &crt}};
+        if (!eeprom.empty()) parts.push_back({eepromName(dest), &eeprom});
+        for (auto& p : parts) {                          // every file whole before any replaces the last save
+            std::ofstream f(p.first + ".tmp", std::ios::binary | std::ios::trunc);
+            if (!f || !f.write((const char*)p.second->data(), (std::streamsize)p.second->size()) || !f.flush()) {
+                err = "can't write " + p.first + ".tmp";
+                for (auto& q : parts) std::remove((q.first + ".tmp").c_str());
+                return false;
+            }
+        }
+        for (auto& p : parts)
+            if (std::rename((p.first + ".tmp").c_str(), p.first.c_str()) != 0) { err = "can't replace " + p.first; return false; }
+        cart->markSaved();
         return true;
     }
     void eject(IBus*) override {
@@ -48,6 +81,11 @@ public:
         return md;
     }
 private:
+    static std::string eepromName(const std::string& path) {
+        const size_t slash = path.find_last_of('/'), dot = path.find_last_of('.');
+        const bool ext = dot != std::string::npos && (slash == std::string::npos || dot > slash);
+        return (ext ? path.substr(0, dot) : path) + ".eeprom";
+    }
     std::string displayName() const {
         auto slash = m_path.find_last_of('/');
         return slash == std::string::npos ? m_path : m_path.substr(slash + 1);
