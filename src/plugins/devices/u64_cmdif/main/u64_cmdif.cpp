@@ -1,5 +1,6 @@
 #include "u64_cmdif.h"
 #include "ultimate_dos.h"
+#include "http_target.h"
 #include "network_target.h"
 #include "softiec_target.h"
 #include "plugins/devices/reu/main/reu.h"
@@ -55,6 +56,9 @@ U64CommandInterface::U64CommandInterface() {
     m_targets[3] = std::move(net);
     m_targets[4] = std::make_unique<ControlTarget>();
     m_targets[5] = std::make_unique<SoftIecTarget>(m_host);
+    auto http = std::make_unique<HttpTarget>([this] { return m_net->enabled(); });
+    m_http = http.get();
+    m_targets[6] = std::move(http);
     m_host.reuRam = [this]() -> std::vector<uint8_t>* {
         auto* reu = dynamic_cast<Reu*>(m_reu);
         return reu ? &reu->ram() : nullptr;
@@ -335,6 +339,7 @@ std::string U64CommandInterface::summary() const {
         if (d) s += "  DOS " + std::to_string(t) + " path: " + d->path() + "\n";
     }
     s += "  Network: " + m_net->summary() + "\n";
+    s += "  HTTP: " + m_http->summary() + "\n";
     if (m_host.softIec) {
         static const char* const MODES[3] = {"UCI only", "on (and on the bus)", "off"};
         s += std::string("  Software IEC: ") + MODES[m_host.softIecMode] + ", unit " + std::to_string(m_host.softIec->unit()) +
@@ -382,5 +387,6 @@ void U64CommandInterface::getDeviceInfo(DeviceInfo& out) const {
     out.state.push_back({"Status", std::to_string(m_statPtr) + "/" + std::to_string(m_statLen)});
     out.state.push_back({"Target", m_target < 0 ? "-" : std::to_string(m_target)});
     out.state.push_back({"Network", m_net->summary()});
+    out.state.push_back({"HTTP", m_http->summary()});
     out.state.push_back({"Volume", "/" + m_host.volume + "/ = " + (m_host.root.empty() ? "-" : m_host.root)});
 }

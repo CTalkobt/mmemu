@@ -12,6 +12,7 @@
 #include <vector>
 
 class IecDrive;
+class HttpTarget;
 class NetworkTarget;
 
 /**
@@ -79,7 +80,7 @@ public:
  *
  * | Addr  | Read | Write |
  * |-------|------|-------|
- * | $DF1B | SoftIEC bus ID ($00: SoftIEC off) | - |
+ * | $DF1B | the Software IEC drive's device number (31: none) | - |
  * | $DF1C | status: 7 data, 6 status, 5-4 state, 3 error, 2 abort, 1 accepted, 0 new command | control: 7 DMA, 6 trigger, 5 IRQ, 3 clear error, 2 abort, 1 data accepted, 0 push command |
  * | $DF1D | $C9 ($49 with the IRQ on) | command byte |
  * | $DF1E | response data ($00 when there is none) | - |
@@ -95,10 +96,11 @@ public:
  * Targets: 1 and 2 Ultimate DOS (each with its own path and file) on a
  * host directory ("root") seen as the volume "/Usb0/"; 3 the network
  * target (TCP and UDP sockets on the host's network, off until "uci
- * network on"); 4 the control target (identify and hardware info). The
- * others (SoftIEC, HTTP) answer as absent ones do. Network commands run
- * on a worker thread, as on the Ultimate, and the state reads Command Busy
- * until they finish; the rest finish at once. The DMA and trigger bits
+ * network on"); 4 the control target (identify and hardware info); 5 the
+ * Software IEC target; 6 the HTTP target (requests over the same host
+ * network). Network commands and HTTP exchanges run on worker threads, as
+ * on the Ultimate, and the state reads Command Busy until they finish;
+ * the rest finish at once. The DMA and trigger bits
  * (the Ultimate holding the C64 during a command) do nothing.
  */
 class U64CommandInterface : public IOHandler {
@@ -176,6 +178,7 @@ private:
     UciHost m_host;
     std::array<std::unique_ptr<UciTarget>, 16> m_targets;
     NetworkTarget* m_net = nullptr;                // target 3
+    HttpTarget* m_http = nullptr;                  // target 6
     bool m_dmaGiven = false;
     int m_target = -1;
     uint64_t m_commands = 0;

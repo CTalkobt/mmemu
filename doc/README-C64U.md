@@ -173,7 +173,8 @@ The machine JSON sets the same options on the `UCI` device (`enabled`, `root`, `
 - **4: Control** (`control_target.cc`): identify (`CONTROL TARGET V1.1`) and the hardware info's product, `Ultimate 64-II` (the Elite-II board's name; unverified on a C64U). Its other commands act on the Ultimate's own hardware and answer `21,UNKNOWN COMMAND`.
 - **3: Network** (`network_target.cc`): TCP and UDP sockets, on the host's own network stack. Off until `uci network on`, because a program then reaches the host's network. See Network below.
 - **5: Software IEC** (`softiec_target.cc`): LOAD, SAVE and the channel calls straight into the Software IEC drive, bypassing the serial bus. See Software IEC below.
-- **Others** (HTTP) answer as an absent target does: identify gives `NO TARGET`.
+- **6: HTTP** (`http_target.cc`): HTTP requests built from header and body handles, made on the host's network. See HTTP below.
+- **Others** answer as an absent target does: identify gives `NO TARGET`.
 
 Network commands that use a socket run in order on a worker thread, as on the Ultimate, and the state reads busy until each finishes. The rest answer at once. The DMA and trigger bits (the Ultimate holding the C64 while it works) do nothing.
 
@@ -233,6 +234,42 @@ Target 5's commands (the second byte; `doc/uci_softiec_target` v1.0). Its status
 - CHKIN reads ahead: the first part has up to 32 bytes, each later part (data more) up to 256. A program ends a CHKIN by aborting it, and the bytes it didn't read stay for the next CHKIN: the abort tells the target how many it read (the response pointer).
 - Not modelled: the firmware's partition and name commands (`$20`-`$23`: add and delete partition, FAT name, IEC name), which aren't in the v1.0 document; they answer `$04`, the target's unknown command.
 
+### HTTP
+
+Target 6 (`http_target.cc`, `doc/uci_http_target`) makes HTTP requests for the C64. A program creates a header from a URL, and optionally a body, then exchanges them with the server. There are 16 header and 16 body handles.
+
+| Cmd | Name | Command | Reply |
+|-----|------|---------|-------|
+| `$01` | IDENTIFY | | `ULTIMATE HTTP TARGET V1.0` |
+| `$10` | FREE_ALL | | |
+| `$11` | HEADER_CREATE | verb (1 GET, 2 PUT, 3 POST, 4 PATCH, 5 DELETE, 6 HEAD, 7 OPTIONS, 8 CONNECT, 9 TRACE), URL | handle |
+| `$12` | HEADER_FREE | handle | |
+| `$13` | HEADER_ADD | handle, `Key: value` (replaces the key) | |
+| `$14` | HEADER_QUERY | handle, key | value |
+| `$15` | HEADER_LIST | handle, index (0: all) | `Key: value` lines, each ending in CR |
+| `$21` | BODY_CREATE | format (1 binary, 2 JSON object, 3 JSON array, 4 URL encoded) | handle |
+| `$22` | BODY_FREE | handle | |
+| `$23`-`$27` | BODY_ADD_INT, BOOL, STRING, OBJECT, ARRAY | handle, key length, key, value | |
+| `$28` | BODY_UP | handle | |
+| `$29` | BODY_REMOVE | handle, path | |
+| `$2A` | BODY_QUERY | handle, path | type (1 integer, 2 bool, 3 string, 4 object, 5 array), value |
+| `$2B` | BODY_MOVE | handle, path | |
+| `$2C` | BODY_ADD_BINARY | handle, data | |
+| `$2D` | BODY_ADD | handle, typed values (as BODY_QUERY gives them) | |
+| `$2E` | BODY_CLEAR | handle | |
+| `$31` | DO_EXCHANGE_OBJ | header, body (none if not a body handle) | the response's header and body handles |
+| `$32` | DO_EXCHANGE_RAW | header, body | the response body, in parts |
+
+- The statuses are the firmware's texts: `000 OK`, `400 BAD COMMAND`, `400 BAD REQUEST`, `500 BAD FORMAT`, `507 NO HEADER SLOT` and so on. A path error names the path (`400 BAD FORMAT: ELEMENT nope NOT FOUND`).
+- A path is names separated by `/`, with a list index as `%n` or `[n]`: `user/cars%2`.
+- A JSON body goes out as the firmware renders it, one member a line. A URL encoded body goes out as `name=value&...`. A body adds `Content-Type` and `Content-Length` unless the header has them.
+- An object exchange parses the response body as JSON and gives a header handle with the response's lines and a body handle with its JSON. Its status is the response's status line (`200 OK`, `404 Not Found`), or `400 NO VALID JSON`. A raw exchange gives the body as it came, in parts of 895 bytes. The first part's status is the response header (up to 255 bytes); the later parts say `000 OK`.
+- An exchange runs on a worker thread while the interface reads Command Busy. One that fails (no connection, a response the firmware's parser refuses, a body cut short, 30 seconds without progress) answers `503 SERVICE UNAVAILABLE`. An abort lets the C64 go at once. Up to four exchanges can wait behind a running one.
+- Exchanges go over the host's network, which `uci network on` opens. With it off, every exchange answers 503.
+- As in the firmware, an `https://` URL only chooses port 443: the request still goes out as plain HTTP, so an HTTPS server refuses it.
+- A response body is kept up to 16383 bytes. Interim `1xx` responses are passed over. A HEAD request's response has no body.
+- Not modelled: multipart response bodies (the firmware keeps only the last part's data) and the firmware's limit of 20 response header lines.
+
 ---
 
 ## Drives
@@ -285,4 +322,4 @@ The freezers (Action Replay, Atomic Power, Retro Replay, Final Cartridge I and I
 
 ## Still to do (#425)
 
-- The command interface's HTTP target.
+- Nothing listed.
