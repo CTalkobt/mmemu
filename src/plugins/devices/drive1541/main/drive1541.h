@@ -295,7 +295,8 @@ private:
     // amplifier's noise starts giving random reversals.
     static constexpr uint32_t REF_PER_REV = ROTATION_UNITS * 8;   // 16 MHz clocks a turn
     int m_ue7 = 0, m_uf4 = 0;
-    bool m_writeFlux = false;                  // writing: the bit the head puts down
+    bool m_writeFlux = false;
+    void writeCell(std::vector<uint8_t>& t);                  // writing: the bit the head puts down
     uint32_t m_noiseIn = 300;                  // 16 MHz clocks to a random reversal
     uint32_t m_rng = 0x1541;
     uint32_t noise(uint32_t span, uint32_t base) {

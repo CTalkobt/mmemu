@@ -651,6 +651,11 @@ void Drive1541::diskStep(uint32_t units) {
     // cells; two zones off, garbage). Writing, the same clock takes the
     // bits of the byte from PA, and each cell that passes takes the last.
     const int zone = (pb >> 5) & 3;
+    // Written in about the track's own density (within 2 %), each bit takes
+    // the next cell, as VICE writes: a real disk has no cell grid for the
+    // bits to slip against. Written further off, the cells take what passes.
+    const uint64_t bitRefs = 4ull * (uint64_t)(16 - zone) * bits;
+    const bool locked = writing && (bitRefs > REF_PER_REV ? bitRefs - REF_PER_REV : REF_PER_REV - bitRefs) * 50 < REF_PER_REV;
     uint32_t ref = units * 8;                              // 16 MHz clocks
     while (ref) {
         // The next event: a cell boundary, UE7's carry or a noise reversal
@@ -665,16 +670,11 @@ void Drive1541::diskStep(uint32_t units) {
         bool flux = false;
         if (m_rot >= REF_PER_REV) {
             m_rot -= REF_PER_REV;
-            m_pos = (m_pos + 1) % bits;
             auto& t = track(m_halfTrack);
-            if (t.empty()) {
+            if (!locked) m_pos = (m_pos + 1) % bits;
+            if (t.empty() || locked) {
             } else if (writing) {
-                if (!m_writeProtect) {
-                    uint8_t& cell = t[m_pos >> 3];
-                    const uint8_t mask = (uint8_t)(0x80 >> (m_pos & 7));
-                    cell = m_writeFlux ? (uint8_t)(cell | mask) : (uint8_t)(cell & ~mask);
-                    m_dirty[(size_t)(m_side * 84 + m_halfTrack)] = true;
-                }
+                writeCell(t);
             } else {
                 flux = t[m_pos >> 3] & (0x80 >> (m_pos & 7));
             }
@@ -696,6 +696,11 @@ void Drive1541::diskStep(uint32_t units) {
         // A bit of the byte from PA onto the head; the next byte at each byte
         m_writeFlux = (m_writeShift & 0x80) != 0;
         m_writeShift = (uint8_t)(m_writeShift << 1);
+        if (locked) {
+            m_pos = (m_pos + 1) % bits;
+            auto& t = track(m_halfTrack);
+            if (!t.empty()) writeCell(t);
+        }
         m_readShift = 0;
         m_sync = false;
         if (++m_bitCount < 8) continue;
@@ -703,6 +708,15 @@ void Drive1541::diskStep(uint32_t units) {
         m_writeShift = m_via2A->out;
         byteReady();
     }
+}
+
+// The head puts the bit it writes into the cell under it
+void Drive1541::writeCell(std::vector<uint8_t>& t) {
+    if (m_writeProtect) return;
+    uint8_t& cell = t[m_pos >> 3];
+    const uint8_t mask = (uint8_t)(0x80 >> (m_pos & 7));
+    cell = m_writeFlux ? (uint8_t)(cell | mask) : (uint8_t)(cell & ~mask);
+    m_dirty[(size_t)(m_side * 84 + m_halfTrack)] = true;
 }
 
 // Ten 1 bits in a row are a SYNC, and restart the byte; a byte is ready
