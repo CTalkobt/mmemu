@@ -101,6 +101,51 @@ TEST_CASE(drive1541_error_map_job_codes) {
     std::remove(path.c_str());
 }
 
+// The speed zone sets the read clock (#552, VICE rotation.c): track 1 is
+// written in zone 3 (52 16 MHz clocks a cell); with zone 0's clock (64) a
+// run of two 0s reads as one and the sectors are lost. A zone apart still
+// reads, as the counters restart at each flux reversal.
+TEST_CASE(drive1541_speed_zone_read_clock) {
+    Drive1541 d;
+    if (!d.romLoaded()) return;
+    const char* tmp = std::getenv("TMPDIR");
+    const std::string path = writeErrorD64(std::string(tmp ? tmp : "/tmp") + "/mmemu_zone.d64", {});
+    ASSERT(d.mountDisk(8, path));
+    d.reset();
+    d.setDdr(0x3F);
+    d.writePort(0x00);
+    d.tick(2000000);
+    ASSERT_EQ(runJob(d, 0xB0, 1, 0), 1);
+    IBus* b = d.bus();
+    ASSERT_EQ((b->peek8(0x1C00) >> 5) & 3, 3);
+    ASSERT_EQ(runJob(d, 0x80, 1, 5, 4), 1);
+    // The DOS sets the zone for each job; between jobs (the motor still on)
+    // count the headers that pass in a turn: the first byte after a SYNC is
+    // $52 ($08 in GCR)
+    auto headers = [&](int zone) {
+        b->write8(0x1C00, (uint8_t)((b->peek8(0x1C00) & ~0x60) | (zone << 5)));
+        int n = 0;
+        bool synced = false;
+        for (int i = 0; i < 200000; ++i) {
+            d.tick(1);
+            uint8_t pb = b->peek8(0x1C00), ifr = b->peek8(0x1C0D);
+            if (!(pb & 0x80)) { synced = true; continue; }
+            if (!(ifr & 0x02)) continue;
+            b->write8(0x1C0D, 0x02);
+            if (synced && b->peek8(0x1C01) == 0x52) ++n;
+            synced = false;
+        }
+        return n;
+    };
+    ASSERT((b->peek8(0x1C00) & 0x04) != 0);         // the motor runs
+    const int right = headers(3), near = headers(2), wrong = headers(0);
+    printf("    track 1 headers in a turn: zone 3 %d, zone 2 %d, zone 0 %d\n", right, near, wrong);
+    ASSERT(right >= 20);
+    ASSERT(near >= 20);                              // a zone apart still reads
+    ASSERT(wrong <= 5);
+    std::remove(path.c_str());
+}
+
 #include "plugins/devices/drive1541/main/p64.h"
 
 // P64: pulses at the cell centres of a GCR track (as VICE's

@@ -576,43 +576,88 @@ void Drive1541::diskStep(uint32_t units) {
     const uint8_t pb = m_via2B->effective();
     if (!(pb & 0x04)) return;                              // motor off
     // The disk turns at 300 rpm, a turn every 200 ms, whatever the speed
-    // zone: the head passes the track's 8 * size bit cells in that time
+    // zone: the head passes the track's 8 * size bit cells in that time, at
+    // the density they were written with
     const uint32_t bits = (uint32_t)trackSize(m_halfTrack) * 8;
-    m_rot += bits * units;
-    while (m_rot >= ROTATION_UNITS) {
-        m_rot -= ROTATION_UNITS;
-        m_pos = (m_pos + 1) % bits;
-        auto& t = track(m_halfTrack);
-        const bool writing = !m_mode.level;
-        uint8_t& cell = t.empty() ? m_noCell : t[m_pos >> 3];
-        const uint8_t mask = (uint8_t)(0x80 >> (m_pos & 7));
-        if (writing) {
+    const bool writing = !m_mode.level;
+    if (writing) {
+        m_rot += bits * units * 8;
+        while (m_rot >= REF_PER_REV) {
+            m_rot -= REF_PER_REV;
+            m_pos = (m_pos + 1) % bits;
+            auto& t = track(m_halfTrack);
             // A bit of the byte from PA into the cell; the next byte at each byte
             if (!m_writeProtect && !t.empty()) {
+                uint8_t& cell = t[m_pos >> 3];
+                const uint8_t mask = (uint8_t)(0x80 >> (m_pos & 7));
                 cell = (m_writeShift & 0x80) ? (uint8_t)(cell | mask) : (uint8_t)(cell & ~mask);
                 m_dirty[(size_t)(m_side * 84 + m_halfTrack)] = true;
             }
             m_writeShift = (uint8_t)(m_writeShift << 1);
             m_readShift = 0;
             m_sync = false;
+            m_ue7 = (pb >> 5) & 3;
+            m_uf4 = 0;
             if (++m_bitCount < 8) continue;
             m_bitCount = 0;
             m_writeShift = m_via2A->out;
-        } else {
-            // Ten 1 bits in a row are a SYNC, and restart the byte; a byte is
-            // ready every 8 bits after one
-            m_readShift = (uint16_t)(((m_readShift << 1) | ((cell & mask) ? 1 : 0)) & 0x3FF);
-            if (m_readShift == 0x3FF) { m_sync = true; m_bitCount = 0; continue; }
-            m_sync = false;
-            if (++m_bitCount < 8) continue;
-            m_bitCount = 0;
-            m_readByte = (uint8_t)m_readShift;
+            byteReady();
         }
-        // Byte ready: VIA2 CA1, the 1571's latch, and V through SO while CA2 enables it
-        if (ISignalLine* ca1 = m_via2->getSignalLine("ca1")) { ca1->set(false); ca1->set(true); }
-        m_byteReady = true;
-        if (m_soe.level) m_cpu->setOverflow();
+        return;
     }
+    // Reading: each 1 cell is a flux reversal; the read circuit's clock,
+    // set by the speed zone, decides what bits they make. In the right zone
+    // that is the cells; in the wrong one, garbage.
+    const int zone = (pb >> 5) & 3;
+    uint32_t ref = units * 8;                              // 16 MHz clocks
+    while (ref) {
+        // The next event: a cell boundary, UE7's carry or a noise reversal
+        uint32_t step = (REF_PER_REV - m_rot + bits - 1) / bits;
+        step = std::min(step, (uint32_t)(16 - m_ue7));
+        step = std::min(step, m_noiseIn);
+        step = std::min(step, ref);
+        if (step == 0) step = 1;
+        ref -= step;
+        m_rot += bits * step;
+        m_ue7 += (int)step;
+        bool flux = false;
+        if (m_rot >= REF_PER_REV) {
+            m_rot -= REF_PER_REV;
+            m_pos = (m_pos + 1) % bits;
+            const auto& t = track(m_halfTrack);
+            flux = !t.empty() && (t[m_pos >> 3] & (0x80 >> (m_pos & 7)));
+        }
+        if (flux) {
+            m_noiseIn = noise(31, 289);                    // 18-20 us
+        } else if ((m_noiseIn -= std::min(m_noiseIn, step)) == 0) {
+            flux = true;                                   // the amplifier's noise
+            m_noiseIn = noise(367, 33);
+        }
+        if (flux) { m_ue7 = zone; m_uf4 = 0; continue; }
+        if (m_ue7 < 16) continue;
+        m_ue7 = zone;
+        m_uf4 = (m_uf4 + 1) & 15;
+        if ((m_uf4 & 3) == 2) readBit(m_uf4 == 2 ? 1 : 0);
+    }
+}
+
+// Ten 1 bits in a row are a SYNC, and restart the byte; a byte is ready
+// every 8 bits after one
+void Drive1541::readBit(int bit) {
+    m_readShift = (uint16_t)(((m_readShift << 1) | bit) & 0x3FF);
+    if (m_readShift == 0x3FF) { m_sync = true; m_bitCount = 0; return; }
+    m_sync = false;
+    if (++m_bitCount < 8) return;
+    m_bitCount = 0;
+    m_readByte = (uint8_t)m_readShift;
+    byteReady();
+}
+
+// Byte ready: VIA2 CA1, the 1571's latch, and V through SO while CA2 enables it
+void Drive1541::byteReady() {
+    if (ISignalLine* ca1 = m_via2->getSignalLine("ca1")) { ca1->set(false); ca1->set(true); }
+    m_byteReady = true;
+    if (m_soe.level) m_cpu->setOverflow();
 }
 
 // ---------------------------------------------------------------------------

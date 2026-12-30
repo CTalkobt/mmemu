@@ -254,6 +254,21 @@ private:
     uint8_t m_writeShift = 0;                  // the byte being written
     int m_bitCount = 0;                        // bits since the byte (or SYNC)
     uint8_t m_noCell = 0;                      // no disk: no flux
+    // The read circuit (VICE rotation.c): the 16 MHz clock divided by UE7
+    // (reloaded with the speed zone, carries at 16) clocks UF4; UF4's stage
+    // B shifts a bit in, 1 only at its count 2, so the zone sets the read
+    // clock. A flux reversal resets both. With no flux for 18 us the
+    // amplifier's noise starts giving random reversals.
+    static constexpr uint32_t REF_PER_REV = ROTATION_UNITS * 8;   // 16 MHz clocks a turn
+    int m_ue7 = 0, m_uf4 = 0;
+    uint32_t m_noiseIn = 300;                  // 16 MHz clocks to a random reversal
+    uint32_t m_rng = 0x1541;
+    uint32_t noise(uint32_t span, uint32_t base) {
+        m_rng = m_rng * 1103515245u + 12345u;
+        return ((m_rng >> 16) % span) + base;
+    }
+    void readBit(int bit);                     // a bit from the read circuit
+    void byteReady();
     uint8_t m_readByte = 0;                    // VIA2 PA's input
     bool m_sync = false;
     bool m_byteReady = false;                  // 1571: VIA1 PA7's latch (true = a byte)

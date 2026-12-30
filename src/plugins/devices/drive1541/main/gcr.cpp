@@ -115,29 +115,44 @@ void decodeTrack(int track, const std::vector<uint8_t>& g, std::vector<uint8_t>&
     found.assign((size_t)n, false);
     const size_t len = g.size();
     if (len < 20) return;
-    auto at = [&](size_t i) { return g[i % len]; };
+    // Bit by bit, as the head reads: a block is wherever a SYNC (10 or more
+    // 1 bits) ends, not only on a byte of the track (a sector the drive
+    // wrote starts where its write began)
+    const size_t bits = len * 8;
+    auto bit = [&](size_t i) { i %= bits; return (g[i >> 3] >> (7 - (i & 7))) & 1; };
+    auto byteAt = [&](size_t from) {
+        uint8_t v = 0;
+        for (int k = 0; k < 8; ++k) v = (uint8_t)((v << 1) | bit(from + (size_t)k));
+        return v;
+    };
     auto read = [&](size_t from, uint8_t* raw, int bytes) {
         for (int i = 0; i < bytes; i += 4) {
             uint8_t in[5];
-            for (int k = 0; k < 5; ++k) in[k] = at(from + (size_t)(i / 4) * 5 + (size_t)k);
+            for (int k = 0; k < 5; ++k) in[k] = byteAt(from + ((size_t)(i / 4) * 5 + (size_t)k) * 8);
             decode4(in, raw + i);
         }
     };
-    int sector = -1;
-    for (size_t i = 0; i < len; ++i) {
-        // The first byte after a SYNC ($FF run)
-        if (at(i) != 0xFF || at(i + 1) == 0xFF) continue;
-        if (i == 0 || at(i - 1) != 0xFF) continue;
-        const size_t p = i + 1;
+    // Start just after a 0 bit, so a SYNC that wraps the track's end is seen whole
+    size_t start = 0;
+    while (start < bits && bit(start)) ++start;
+    if (start == bits) return;
+    int sector = -1, ones = 0;
+    // A turn, and on past its start to the data block of a header there
+    for (size_t j = 1; j <= bits + 400 * 8; ++j) {
+        const size_t i = start + j;
+        if (bit(i)) { ++ones; continue; }
+        const bool sync = ones >= 10;
+        ones = 0;
+        if (!sync) continue;
         uint8_t first[4];
-        read(p, first, 4);
+        read(i, first, 4);
         if (first[0] == 0x08) {
             uint8_t h[8];
-            read(p, h, 8);
+            read(i, h, 8);
             sector = h[3] == headerTrack && h[2] < n ? h[2] : -1;
         } else if (first[0] == 0x07 && sector >= 0) {
             uint8_t b[260];
-            read(p, b, 260);
+            read(i, b, 260);
             for (int k = 0; k < 256; ++k) out[(size_t)sector * 256 + (size_t)k] = b[1 + k];
             found[(size_t)sector] = true;
             sector = -1;
