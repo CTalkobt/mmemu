@@ -3,6 +3,7 @@
 #include "plugins/devices/reu/main/reu.h"
 #include "plugins/devices/iec_drive/main/iec_drive.h"
 #include "plugins/devices/u64_cmdif/main/cbm_image_dir.h"
+#include "plugins/devices/u64_cmdif/main/http_target.h"
 #include "plugins/cbm-loader/main/d64_parser.h"
 #include "libdevices/main/simple_signal_line.h"
 #include "libmem/main/memory_bus.h"
@@ -1209,3 +1210,138 @@ TEST_CASE(u64_cmdif_http_exchange) {
     t.run(httpCmd(0x01, {}));
     EXPECT_EQ(t.all, std::string("ULTIMATE HTTP TARGET V1.0"));
 }
+
+#ifdef MMEMU_HAVE_OPENSSL
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+
+// https:// over TLS (built with OpenSSL): a server on the loopback with a
+// certificate made here for localhost
+namespace {
+// A self-signed certificate and its key, as PEM files in `dir`
+bool makeCert(const std::string& dir) {
+    EVP_PKEY* key = EVP_EC_gen("P-256");
+    X509* x = X509_new();
+    if (!key || !x) return false;
+    ASN1_INTEGER_set(X509_get_serialNumber(x), 1);
+    X509_gmtime_adj(X509_getm_notBefore(x), -60);
+    X509_gmtime_adj(X509_getm_notAfter(x), 3600);
+    X509_set_pubkey(x, key);
+    X509_NAME* name = X509_get_subject_name(x);
+    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char*)"localhost", -1, -1, 0);
+    X509_set_issuer_name(x, name);
+    X509V3_CTX v3;
+    X509V3_set_ctx_nodb(&v3);
+    X509V3_set_ctx(&v3, x, x, nullptr, nullptr, 0);
+    X509_EXTENSION* san = X509V3_EXT_conf_nid(nullptr, &v3, NID_subject_alt_name, "DNS:localhost");
+    X509_EXTENSION* bc = X509V3_EXT_conf_nid(nullptr, &v3, NID_basic_constraints, "critical,CA:TRUE");
+    X509_add_ext(x, san, -1);
+    X509_add_ext(x, bc, -1);
+    X509_EXTENSION_free(san);
+    X509_EXTENSION_free(bc);
+    X509_sign(x, key, EVP_sha256());
+    FILE* f = fopen((dir + "/cert.pem").c_str(), "w");
+    PEM_write_X509(f, x);
+    fclose(f);
+    f = fopen((dir + "/key.pem").c_str(), "w");
+    PEM_write_PrivateKey(f, key, nullptr, nullptr, 0, nullptr, nullptr);
+    fclose(f);
+    X509_free(x);
+    EVP_PKEY_free(key);
+    return true;
+}
+
+// Answers each TLS connection with `response`, keeping the requests
+struct TlsServer {
+    int fd = -1;
+    uint16_t port = 0;
+    std::string response;
+    std::vector<std::string> requests;
+    SSL_CTX* ctx = nullptr;
+    std::thread th;
+    std::atomic<bool> stop{false};
+    std::mutex mx;
+    explicit TlsServer(const std::string& dir) {
+        ctx = SSL_CTX_new(TLS_server_method());
+        SSL_CTX_use_certificate_file(ctx, (dir + "/cert.pem").c_str(), SSL_FILETYPE_PEM);
+        SSL_CTX_use_PrivateKey_file(ctx, (dir + "/key.pem").c_str(), SSL_FILETYPE_PEM);
+        fd = boundSocket(SOCK_STREAM, &port);
+        listen(fd, 8);
+        th = std::thread([this] { serve(); });
+    }
+    void serve() {
+        while (!stop) {
+            pollfd p{fd, POLLIN, 0};
+            if (poll(&p, 1, 50) <= 0) continue;
+            const int c = accept(fd, nullptr, nullptr);
+            if (c < 0) continue;
+            timeval tv{2, 0};
+            setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+            SSL* ssl = SSL_new(ctx);
+            SSL_set_fd(ssl, c);
+            if (SSL_accept(ssl) == 1) {
+                std::string req;
+                char buf[4096];
+                while (req.find("\r\n\r\n") == std::string::npos) {
+                    const int k = SSL_read(ssl, buf, sizeof buf);
+                    if (k <= 0) break;
+                    req.append(buf, (size_t)k);
+                }
+                {
+                    std::lock_guard<std::mutex> l(mx);
+                    requests.push_back(req);
+                }
+                SSL_write(ssl, response.data(), (int)response.size());
+                SSL_shutdown(ssl);
+            }
+            SSL_free(ssl);
+            close(c);
+        }
+    }
+    std::string request(size_t i) {
+        std::lock_guard<std::mutex> l(mx);
+        return i < requests.size() ? requests[i] : "";
+    }
+    ~TlsServer() {
+        stop = true;
+        th.join();
+        close(fd);
+        SSL_CTX_free(ctx);
+    }
+};
+}  // namespace
+
+TEST_CASE(u64_cmdif_http_tls) {
+    const std::string dir = tempDir();
+    ASSERT(makeCert(dir));
+    Rig t;
+    t.uci.setOption("network", "on", t.err);
+    TlsServer s(dir);
+    s.response = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecure";
+    const std::string port = std::to_string(s.port);
+    // Not among the host's trusted certificates: refused
+    t.run(httpCmd(0x11, {0x01}, "https://localhost:" + port + "/x"));
+    const uint8_t byName = (uint8_t)t.all[0];
+    t.run(httpCmd(0x32, {byName, 0xFF}));
+    EXPECT_EQ(t.status, std::string("503 SERVICE UNAVAILABLE"));
+    // Trusted
+    auto* http = t.uci.httpTarget();
+    ASSERT(http != nullptr);
+    http->setCaFile(dir + "/cert.pem");
+    t.run(httpCmd(0x32, {byName, 0xFF}));
+    EXPECT_EQ(t.status, std::string("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n"));
+    EXPECT_EQ(t.all, std::string("secure"));
+    EXPECT_EQ(s.request(0), std::string("GET /x HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+    // The same server by an address its certificate doesn't name: refused,
+    // whatever the Host line says
+    t.run(httpCmd(0x11, {0x01}, "https://127.0.0.1:" + port + "/z"));
+    const uint8_t ip = (uint8_t)t.all[0];
+    t.run(httpCmd(0x13, {ip}, "Host: localhost"));
+    t.run(httpCmd(0x32, {ip, 0xFF}));
+    EXPECT_EQ(t.status, std::string("503 SERVICE UNAVAILABLE"));
+    EXPECT_EQ(s.request(1), std::string(""));       // nothing was sent
+    fs::remove_all(dir);
+}
+#endif

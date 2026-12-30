@@ -66,6 +66,13 @@ ifneq ($(SDL2_LIBS),)
 SDL2_CXXFLAGS := $(shell pkg-config --cflags sdl2) -DMMEMU_HAVE_SDL2
 endif
 
+# HTTPS in the C64 Ultimate's HTTP target (optional: OpenSSL; without it
+# https:// goes out as plain HTTP to port 443, as in the firmware)
+OPENSSL_LIBS := $(shell pkg-config --libs openssl 2>/dev/null)
+ifneq ($(OPENSSL_LIBS),)
+OPENSSL_CXXFLAGS := $(shell pkg-config --cflags openssl) -DMMEMU_HAVE_OPENSSL
+endif
+
 # Plugins must NOT link spdlog/fmt themselves; they use host API function pointers.
 # The host binary (BASE_LIBS) exports spdlog symbols; dlopen resolves them at load time.
 # Each plugin is named by its file (soname) and finds the plugins it links
@@ -1300,7 +1307,9 @@ $(LIBDIR)/mmemu-plugin-u64-sids.so: $(PLUGIN_U64_SIDS_OBJS) $(LIBDIR)/mmemu-plug
 	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(PLUGIN_LIBS)
 
 $(LIBDIR)/mmemu-plugin-u64-cmdif.so: $(PLUGIN_U64_CMDIF_OBJS) $(LIBDIR)/mmemu-plugin-reu.so $(LIBDIR)/mmemu-plugin-virtual-iec.so $(LIBDIR)/mmemu-plugin-cbm-loader.so | $(LIBDIR)
-	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(PLUGIN_LIBS)
+	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(OPENSSL_LIBS) $(PLUGIN_LIBS)
+
+src/plugins/devices/u64_cmdif/main/http_target.o src/plugins/devices/u64_cmdif/test/test_u64_cmdif.o: CXXFLAGS += $(OPENSSL_CXXFLAGS)
 
 $(LIBDIR)/mmemu-plugin-mouse1351.so: $(PLUGIN_MOUSE1351_OBJS) | $(LIBDIR)
 	$(CXX) $(CXXFLAGS) -shared -o $@ $^ $(WXLIBS) $(PLUGIN_LIBS)
@@ -1511,7 +1520,7 @@ $(TEST_RUNNER_BIN): $(TEST_RUNNER_OBJS) $(LIBS) | $(BINDIR)
 test-runner: $(TEST_RUNNER_BIN) plugins
 
 $(TEST_BIN): $(TEST_OBJS) $(TEST_CLI_OBJS) $(LIBS) | $(BINDIR)
-	$(CXX) $(CXXFLAGS) $(INCLUDES) -DTEST_BUILD -Itests/src -rdynamic -o $@ $(TEST_OBJS) $(TEST_CLI_OBJS) $(CA45_LIBS) $(BASE_LIBS) $(WXLIBS) -lasound -lz
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -DTEST_BUILD -Itests/src -rdynamic -o $@ $(TEST_OBJS) $(TEST_CLI_OBJS) $(CA45_LIBS) $(BASE_LIBS) $(WXLIBS) $(OPENSSL_LIBS) -lasound -lz
 
 src/plugins/45gs02/main/ca45_assembler.o src/plugins/45gs02/test/test_ca45_assemble_line.o: CXXFLAGS += $(CA45_CXXFLAGS)
 src/gui/main/host_gamepad.o: CXXFLAGS += $(SDL2_CXXFLAGS)

@@ -94,9 +94,15 @@ struct UciJson {
  * up to four may wait behind the one running (aborted ones still wait
  * or run till they end), and one more answers 503 at once. They go over the host's
  * network, which the network target's switch ("uci network on") opens:
- * with it off, an exchange fails as with no connection. As in the
- * firmware, "https://" only chooses port 443: the request goes out as
- * plain HTTP. A response body is kept up to 16383 bytes.
+ * with it off, an exchange fails as with no connection. A response body
+ * is kept up to 16383 bytes.
+ *
+ * "https://" chooses port 443. In the firmware that is all it does: the
+ * request goes out as plain HTTP. Built with OpenSSL, mmsim goes further
+ * and speaks TLS (1.2 or later, the server's certificate checked against
+ * the host's trusted ones and the URL's host name); a handshake or
+ * certificate that fails answers 503. Without OpenSSL it does what the
+ * firmware does.
  *
  * Not modelled: multipart response bodies (the firmware keeps only the
  * last part's data) and the firmware's limit of 20 header fields kept.
@@ -115,6 +121,10 @@ public:
 
     /** How long an exchange may go without progress (HTTP_REQUEST_TIMEOUT_MS). */
     void setTimeoutMs(int ms) { m_timeoutMs = ms; }
+    /** The certificates an https:// server's must chain to ("" = the host's). */
+    void setCaFile(const std::string& path) { m_caFile = path; }
+    /** Whether https:// requests go over TLS (built with OpenSSL). */
+    static bool tlsAvailable();
     std::string summary() const;
 
     static constexpr int MAX_HANDLES = 16;          // MAX_HTTP_HANDLES
@@ -153,6 +163,8 @@ private:
         std::string host, request;
         uint16_t port = 80;
         bool networkOn = false;
+        bool secure = false;                        // https://: TLS when built with OpenSSL
+        std::string caFile;
         int timeoutMs = 30000;
         // the worker's results
         bool ok = false;
@@ -193,6 +205,7 @@ private:
     size_t m_exchAt = 0;
     bool m_hasExch = false;
     int m_timeoutMs = 30000;
+    std::string m_caFile;
 
     std::shared_ptr<Job> m_job;                     // the exchange the C64 waits for
     std::mutex m_mx;

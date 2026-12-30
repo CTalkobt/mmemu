@@ -326,6 +326,7 @@ The **45GS02 test suite** uses **ca45**, a cross-assembler for the 45GS02 CPU:
 ### Prerequisites
 - **C++17 Compiler** (GCC 9+, Clang 10+).
 - **Libraries**: `spdlog`, `fmt`, `wxWidgets` (3.0+), `ALSA` (`libasound`), `nlohmann/json`.
+- **Optional**: `SDL2` (game controllers in the GUI), `OpenSSL` (HTTPS in the C64 Ultimate's HTTP target; `libssl-dev`).
 - **Test Tools**: `ca45` assembler (from [github.com/CTalkobt/m65compiler](https://github.com/CTalkobt/m65compiler)).
 - **Documentation**: `pandoc` (optional, required for `make man`).
 

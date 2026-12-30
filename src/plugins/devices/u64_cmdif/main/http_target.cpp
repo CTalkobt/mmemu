@@ -14,6 +14,13 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <arpa/inet.h>
+
+#ifdef MMEMU_HAVE_OPENSSL
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+#endif
 
 // ---------------------------------------------------------------------------
 // UciJson (software/api/json.h, json.cc)
@@ -876,6 +883,8 @@ void HttpTarget::exchange(const std::vector<uint8_t>& cmd, UciReply& r, bool raw
         hdr.render(job->request, nullptr, -1);
     }
     job->networkOn = m_networkOn ? m_networkOn() : false;
+    job->secure = hdr.secure;
+    job->caFile = m_caFile;
     job->timeoutMs = m_timeoutMs;
 
     resetResponses();
@@ -1043,7 +1052,90 @@ void keep(std::vector<uint8_t>& body, const char* p, size_t n) {
     body.insert(body.end(), p, p + std::min(n, room));
 }
 
+// The connection: the socket, or TLS over it. send/recv give a count, 0 at
+// the end of the stream, or -1 to wait (`wantWrite` says for what) and -2
+// on an error.
+struct Conn {
+    int fd;
+#ifdef MMEMU_HAVE_OPENSSL
+    SSL_CTX* ctx = nullptr;
+    SSL* ssl = nullptr;
+    ~Conn() {
+        if (ssl) SSL_free(ssl);
+        if (ctx) SSL_CTX_free(ctx);
+    }
+    int sslResult(int rc, bool& wantWrite) {
+        if (rc > 0) return rc;
+        switch (SSL_get_error(ssl, rc)) {
+        case SSL_ERROR_WANT_READ: wantWrite = false; return -1;
+        case SSL_ERROR_WANT_WRITE: wantWrite = true; return -1;
+        case SSL_ERROR_ZERO_RETURN: return 0;
+        default: return -2;
+        }
+    }
+#endif
+    bool waitFor(bool write, Wait& wait) {
+        pollfd p{fd, (short)(write ? POLLOUT : POLLIN), 0};
+        ::poll(&p, 1, SLICE_MS);
+        return wait.again();
+    }
+    long send(const char* d, size_t n, bool& wantWrite) {
+#ifdef MMEMU_HAVE_OPENSSL
+        if (ssl) return sslResult(SSL_write(ssl, d, (int)n), wantWrite);
+#endif
+        wantWrite = true;
+        const ssize_t k = ::send(fd, d, n, MSG_NOSIGNAL);
+        if (k >= 0) return (long)k;
+        return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? -1 : -2;
+    }
+    long recv(char* d, size_t n, bool& wantWrite) {
+#ifdef MMEMU_HAVE_OPENSSL
+        if (ssl) return sslResult(SSL_read(ssl, d, (int)n), wantWrite);
+#endif
+        wantWrite = false;
+        const ssize_t k = ::recv(fd, d, n, 0);
+        if (k >= 0) return (long)k;
+        return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? -1 : -2;
+    }
+#ifdef MMEMU_HAVE_OPENSSL
+    // TLS 1.2 or later, the certificate checked against the trusted ones
+    // and the host (a name, or an address written as one).
+    bool startTls(const std::string& host, const std::string& caFile, Wait& wait) {
+        ctx = SSL_CTX_new(TLS_client_method());
+        if (!ctx) return false;
+        SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+        SSL_CTX_set_options(ctx, SSL_OP_IGNORE_UNEXPECTED_EOF);   // a server closing ends the body
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
+        if (caFile.empty() ? SSL_CTX_set_default_verify_paths(ctx) != 1
+                           : SSL_CTX_load_verify_locations(ctx, caFile.c_str(), nullptr) != 1) return false;
+        ssl = SSL_new(ctx);
+        if (!ssl || SSL_set_fd(ssl, fd) != 1) return false;
+        in_addr a{};
+        if (inet_pton(AF_INET, host.c_str(), &a) == 1) {
+            if (X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host.c_str()) != 1) return false;
+        } else {
+            SSL_set_tlsext_host_name(ssl, host.c_str());
+            if (SSL_set1_host(ssl, host.c_str()) != 1) return false;
+        }
+        for (;;) {
+            bool wantWrite = false;
+            const int rc = sslResult(SSL_connect(ssl), wantWrite);
+            if (rc > 0) return true;
+            if (rc != -1 || !waitFor(wantWrite, wait)) return false;
+        }
+    }
+#endif
+};
+
 } // namespace
+
+bool HttpTarget::tlsAvailable() {
+#ifdef MMEMU_HAVE_OPENSSL
+    return true;
+#else
+    return false;
+#endif
+}
 
 void HttpTarget::runJob(Job& job) {
     if (!job.networkOn || job.host.empty()) return;
@@ -1077,13 +1169,15 @@ void HttpTarget::runJob(Job& job) {
         if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) < 0 || err) return;
     }
 
+    Conn conn{fd};
+#ifdef MMEMU_HAVE_OPENSSL
+    if (job.secure && !conn.startTls(job.host, job.caFile, wait)) return;
+#endif
     for (size_t sent = 0; sent < job.request.size();) {
-        const ssize_t n = send(fd, job.request.data() + sent, job.request.size() - sent, MSG_NOSIGNAL);
+        bool wantWrite = true;
+        const long n = conn.send(job.request.data() + sent, job.request.size() - sent, wantWrite);
         if (n > 0) { sent += (size_t)n; wait.progress(); continue; }
-        if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return;
-        pollfd p{fd, POLLOUT, 0};
-        ::poll(&p, 1, SLICE_MS);
-        if (!wait.again()) return;
+        if (n != -1 || !conn.waitFor(wantWrite, wait)) return;
     }
 
     // The response: headers (interim 1xx ones skipped, up to 8), then the body.
@@ -1176,17 +1270,16 @@ void HttpTarget::runJob(Job& job) {
             break;
         }
         char tmp[1024];
-        const ssize_t n = recv(fd, tmp, sizeof tmp, 0);
+        bool wantWrite = false;
+        const long n = conn.recv(tmp, sizeof tmp, wantWrite);
         if (n > 0) {
             buf.append(tmp, (size_t)n);
             wait.progress();
             if (job.cancel) return;
         } else if (n == 0) {
             eof = true;
-        } else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
-            pollfd p{fd, POLLIN, 0};
-            ::poll(&p, 1, SLICE_MS);
-            if (!wait.again()) return;
+        } else if (n == -1) {
+            if (!conn.waitFor(wantWrite, wait)) return;
         } else {
             return;
         }
