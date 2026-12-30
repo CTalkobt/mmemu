@@ -125,6 +125,13 @@ public:
     uint16_t rasterCycle() const { return (uint16_t)(m_cycleAccum % m_cyclesPerLine); }
     int cyclesPerLine() const { return m_cyclesPerLine; }
     int linesPerFrame() const { return m_linesPerFrame; }
+    bool rasterNow(int& line, int& cycleInLine, int& cyclesPerLine, int& linesPerFrame) const override {
+        line = m_rasterLine;
+        cycleInLine = rasterCycle();
+        cyclesPerLine = m_cyclesPerLine;
+        linesPerFrame = m_linesPerFrame;
+        return true;
+    }
 
     /** BA (#266), after VICE's viciisc cycle tables (vicii-chip-model.c):
      *  low on cycles 12-54 of a badline, and from 3 cycles before each
