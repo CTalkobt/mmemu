@@ -1077,6 +1077,8 @@ int MOS6502::step() {
     // NMI handling (falling edge)
     if (takeNmi) {
         log(SIM_LOG_DEBUG, "6502: Taking NMI");
+        // the debugger: the next step is the handler's first instruction (its history marks it)
+        if (m_observer) m_observer->onInterrupt(this, ExecutionObserver::InterruptKind::Nmi);
         if (!m_sync) m_state.nmiPrev = 1;
         // IRQ/NMI pushes P with B=0 and U=1
         interruptSequence((m_state.p & ~FLAG_B) | FLAG_U, 0xFFFA);
@@ -1088,6 +1090,8 @@ int MOS6502::step() {
 
     if (takeIrq) {
         log(SIM_LOG_DEBUG, "6502: Taking IRQ");
+        // the debugger: the next step is the handler's first instruction (its history marks it)
+        if (m_observer) m_observer->onInterrupt(this, ExecutionObserver::InterruptKind::Irq);
         // IRQ/NMI pushes P with B=0 and U=1
         interruptSequence((m_state.p & ~FLAG_B) | FLAG_U, 0xFFFE);
         m_state.cycles += 7;

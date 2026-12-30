@@ -25,6 +25,7 @@
 #include "libdevices/main/simple_signal_line.h"
 #include "libdevices/main/ipointer.h"
 #include "libdevices/main/iba_source.h"
+#include "libdevices/main/ivideo_inspect.h"
 #include "util/logging.h"
 #include <fstream>
 #include <sstream>
@@ -1207,6 +1208,23 @@ MachineDescriptor* JsonMachineLoader::buildFromSpec(const nlohmann::json& spec) 
             // The CPU's cycles outrun the bus's: pace and count by the bus
             desc->deviceCycles = [clock]() { return clock->busCycles; };
             desc->cpuSpeedMHz = [clock]() { return (double)clock->ratio->cpuCyclesPerPhi(); };
+        }
+        // The debugger's history stamps each instruction with the bus cycles (turbo or not), and the
+        // video chip that pulls BA (the VIC-II) places a stamp on its raster line
+        desc->deviceCycleCounter = &clock->busCycles;
+        if (auto* video = dynamic_cast<IVideoInspect*>(baSource)) {
+            int line, cyc, cpl, lpf;
+            if (video->rasterNow(line, cyc, cpl, lpf))
+                desc->rasterPosition = [clock, video](RasterPosition& r) {
+                    int line, cyc, cpl, lpf;
+                    if (!video->rasterNow(line, cyc, cpl, lpf)) return false;
+                    r.clock = clock->busCycles;
+                    r.line = line;
+                    r.cycleInLine = cyc;
+                    r.cyclesPerLine = cpl;
+                    r.linesPerFrame = lpf;
+                    return true;
+                };
         }
         for (auto& s : desc->cpus)
             if (s.cpu) {

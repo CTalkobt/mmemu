@@ -136,4 +136,9 @@ public:
     virtual int  layerCount() const { return 1; }
     /** A layer's character/tile set; layer 0 is charsetInfo() unless overridden. */
     virtual bool layerCharsetInfo(int layer, CharsetInfo& out) const { return layer == 0 && charsetInfo(out); }
+    /** The raster now: the line being drawn, the cycles into it, the frame's geometry (in the chip's
+     *  own cycles). False if the chip doesn't say. A machine's rasterPosition is built on it. */
+    virtual bool rasterNow(int& /*line*/, int& /*cycleInLine*/, int& /*cyclesPerLine*/, int& /*linesPerFrame*/) const {
+        return false;
+    }
 };
