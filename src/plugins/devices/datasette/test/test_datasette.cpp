@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <vector>
 #include "test_harness.h"
@@ -70,6 +72,8 @@ TEST_CASE(datasette_mount_and_play) {
     ds.setReadPulseLine(&readPulse);
 
     ASSERT(ds.mount(path.string()));
+    ds.setWobble(0, 0);                                      // exact timing
+    ds.tick(Datasette::MOTOR_DELAY);                         // the motor up to speed
     // Sense should go low (button pressed)
     ASSERT(!sense.m_level);
 
@@ -221,6 +225,8 @@ TEST_CASE(datasette_end_of_tape) {
     ds.setMotorLine(&motor);
     ds.setReadPulseLine(&readPulse);
     ds.mount(path.string());
+    ds.setWobble(0, 0);                                      // exact timing
+    ds.tick(Datasette::MOTOR_DELAY);                         // the motor up to speed
 
     // Tick past the pulse
     for (int i = 0; i < 100; i++) ds.tick(1);
@@ -252,6 +258,8 @@ TEST_CASE(datasette_halfwave_v2_playback) {
     ds.setMotorLine(&motor);
     ds.setReadPulseLine(&read);
     ASSERT(ds.mount(p.string()));
+    ds.setWobble(0, 0);                                      // exact timing
+    ds.tick(Datasette::MOTOR_DELAY);                         // the motor up to speed
     ds.tick(1);
     ASSERT(!read.m_level);                                   // first edge: low
     for (int i = 0; i < 158; ++i) ds.tick(1);               // 10 x 16 = 160 cycles
@@ -276,6 +284,8 @@ TEST_CASE(datasette_halfwave_v1_fullwaves) {
     ds.setMotorLine(&motor);
     ds.setReadPulseLine(&read);
     ASSERT(ds.mount(p.string()));
+    ds.setWobble(0, 0);                                      // exact timing
+    ds.tick(Datasette::MOTOR_DELAY);                         // the motor up to speed
     bool last = read.m_level;
     std::vector<int> at;
     for (int t = 0; t < 400; ++t) {
@@ -319,4 +329,120 @@ TEST_CASE(datasette_halfwave_record) {
     ASSERT(b[12] == 2 && b[13] == 2);                        // version 2, C16
     ASSERT(b[20] == 20 && b[21] == 20 && b[22] == 40);
     fs::remove(p);
+}
+
+// The motor (#549, VICE datasette.c MOTOR_DELAY): the tape starts moving
+// 32000 cycles after the motor line turns on and runs down for 32000
+// cycles after it turns off
+TEST_CASE(datasette_motor_start_up_and_run_down) {
+    auto path = writeTapFile(std::vector<uint8_t>(2000, 0x10));   // 128-cycle waves
+    MockSignalLine sense, motor, readPulse;
+    motor.m_level = false;
+    Datasette ds;
+    ds.setSenseLine(&sense);
+    ds.setMotorLine(&motor);
+    ds.setReadPulseLine(&readPulse);
+    ASSERT(ds.mount(path.string()));
+    for (int i = 0; i < 31900; i += 100) ds.tick(100);
+    EXPECT_EQ(readPulse.m_setCount, 0);                          // not up to speed yet
+    ASSERT(!ds.tapeMoving());
+    for (int i = 0; i < 1000; i += 100) ds.tick(100);
+    ASSERT(ds.tapeMoving());
+    ASSERT(readPulse.m_setCount > 0);
+    motor.m_level = true;                                        // motor off: runs down
+    int before = readPulse.m_setCount;
+    for (int i = 0; i < 30000; i += 100) ds.tick(100);
+    ASSERT(readPulse.m_setCount > before + 400);                 // ~234 more waves
+    for (int i = 0; i < 3000; i += 100) ds.tick(100);
+    ASSERT(!ds.tapeMoving());
+    before = readPulse.m_setCount;
+    for (int i = 0; i < 10000; i += 100) ds.tick(100);
+    EXPECT_EQ(readPulse.m_setCount, before);                     // stopped
+    fs::remove(path);
+}
+
+// Rewind and fast forward wind at the reels' speed (VICE datasette_read_bit:
+// 4 turns a second through a 0.525 gear, the hub's radius growing with the
+// tape on it): 11 to 21 times playing speed, stopping at the end
+TEST_CASE(datasette_rewind_and_fast_forward_take_time) {
+    auto path = writeTapFile(std::vector<uint8_t>(2000, 0xFF));   // 2040-cycle waves: ~4.1M cycles
+    MockSignalLine sense, motor, readPulse;
+    motor.m_level = false;
+    Datasette ds;
+    ds.setSenseLine(&sense);
+    ds.setMotorLine(&motor);
+    ds.setReadPulseLine(&readPulse);
+    ASSERT(ds.mount(path.string()));
+    ds.setWobble(0, 0);
+    ds.tick(Datasette::MOTOR_DELAY);
+    for (int i = 0; i < 1000000; i += 500) ds.tick(500);        // play ~1M cycles
+    const double played = ds.tapePosition();
+    ASSERT(played > 990000 && played < 1010000);
+    ds.rewind();
+    ASSERT(!sense.m_level);                                      // the button is down
+    for (int i = 0; i < 40000; i += 1000) ds.tick(1000);
+    EXPECT_EQ(ds.winding(), -1);                                 // still winding
+    ASSERT(ds.tapePosition() < played && ds.tapePosition() > 0);
+    int t = 40000;
+    while (ds.winding() && t < 200000) { ds.tick(1000); t += 1000; }
+    EXPECT_EQ(ds.winding(), 0);
+    ASSERT(t > (int)(played / 22) && t < (int)(played / 10));    // ~90000 cycles
+    EXPECT_EQ(ds.tapePosition(), 0.0);
+    ASSERT(sense.m_level);                                       // released at the start
+    // Fast forward to the end: the whole tape at 11-21 times
+    const double length = 2000.0 * 0xFF * 8;
+    ds.fastForward();
+    t = 0;
+    while (ds.winding() && t < 1000000) { ds.tick(1000); t += 1000; }
+    EXPECT_EQ(ds.winding(), 0);
+    ASSERT(t > (int)(length / 22) && t < (int)(length / 10));
+    ASSERT(ds.tapePosition() > length - 2100);
+    // Rewinding part way, then play: playing goes on from there
+    ds.rewind();
+    for (int i = 0; i < 20000; i += 1000) ds.tick(1000);
+    const double at = ds.tapePosition();
+    ds.play();
+    ASSERT(std::abs(ds.tapePosition() - at) <= 2040);
+    // "start" goes back at once
+    ds.toStart();
+    EXPECT_EQ(ds.tapePosition(), 0.0);
+    fs::remove(path);
+}
+
+// Speed wobble (VICE's default +/- 0.5% at 3 Hz): wave lengths vary about
+// their recorded length; off, they are exact (the first wave, one cycle
+// early, left out)
+TEST_CASE(datasette_wobble) {
+    auto path = writeTapFile(std::vector<uint8_t>(400, 0xFF));    // 2040 cycles each
+    for (int pass = 0; pass < 2; ++pass) {
+        MockSignalLine sense, motor, readPulse;
+        motor.m_level = false;
+        Datasette ds;
+        ds.setSenseLine(&sense);
+        ds.setMotorLine(&motor);
+        ds.setReadPulseLine(&readPulse);
+        ASSERT(ds.mount(path.string()));
+        if (pass) ds.setWobble(0, 0);
+        ds.tick(Datasette::MOTOR_DELAY);
+        int last = -1, count = readPulse.m_setCount, lo = 1 << 30, hi = 0;
+        long sum = 0, n = 0;
+        for (int t = 0; t < 400 * 2040; ++t) {
+            ds.tick(1);
+            if (readPulse.m_setCount != count) {
+                count = readPulse.m_setCount;
+                if (last >= 0 && n++ > 0) { const int d = t - last; lo = std::min(lo, d); hi = std::max(hi, d); sum += d; }
+                last = t;
+            }
+        }
+        ASSERT(n > 300);
+        if (pass == 0) {
+            ASSERT(lo < 2035 && hi > 2045);                      // +/- ~10 cycles
+            ASSERT(lo > 2025 && hi < 2055);
+            ASSERT(std::abs((double)sum / (n - 1) - 2040) < 3);
+        } else {
+            EXPECT_EQ(lo, 2040);
+            EXPECT_EQ(hi, 2040);
+        }
+    }
+    fs::remove(path);
 }

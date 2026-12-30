@@ -658,12 +658,12 @@ Json handleDescribe() {
     ctProps.oVal["machine_id"] = midProp;
     Json opProp(Json::OBJ);
     opProp.oVal["type"] = Json("string");
-    opProp.oVal["description"] = Json("Tape operation: \"play\", \"stop\", \"rewind\", \"record\", or \"stoprecord\"");
+    opProp.oVal["description"] = Json("Tape operation: \"play\", \"stop\", \"rewind\", \"ff\" (fast forward) or \"start\" (back to the start at once)");
     ctProps.oVal["operation"] = opProp;
     ctSchema.oVal["properties"] = ctProps;
     Json ctReq(Json::ARR); ctReq.push_back(Json("machine_id")); ctReq.push_back(Json("operation"));
     ctSchema.oVal["required"] = ctReq;
-    addTool("control_tape", "Control the datasette tape transport (play, stop, rewind, record, stoprecord)", ctSchema);
+    addTool("control_tape", "Control the datasette tape transport (play, stop, rewind, ff, start)", ctSchema);
 
     Json rtSchema(Json::OBJ);
     rtSchema.oVal["type"] = Json("object");
@@ -2483,6 +2483,8 @@ Json handleToolsCall(const Json& params) {
                 if      (op == "play")   tape->controlTape("play");
                 else if (op == "stop")   tape->controlTape("stop");
                 else if (op == "rewind") tape->controlTape("rewind");
+                else if (op == "ff")     tape->controlTape("ff");
+                else if (op == "start")  tape->controlTape("start");
                 else {
                     textItem.oVal["text"] = Json("Error: Unknown operation " + op);
                     textItem.oVal["isError"] = Json(true);

@@ -3,6 +3,7 @@
 #include "libdevices/main/io_handler.h"
 #include "libdevices/main/isignal_line.h"
 #include "plugins/cbm-loader/main/tap_parser.h"
+#include <cstdio>
 #include <vector>
 #include <string>
 
@@ -22,11 +23,32 @@ public:
     void tick(uint64_t cycles) override;
     void getDeviceInfo(DeviceInfo& out) const override;
 
-    // Tape controls
+    // Tape controls (the deck's buttons). Like a real deck (and VICE's
+    // datasette.c), the tape moves only while the computer's motor line
+    // drives it: it starts 32000 cycles after the line turns on and runs
+    // down for 32000 cycles after it turns off. Fast forward and rewind
+    // wind at the reels' speed (4 turns a second, the hub growing with the
+    // tape on it: about 11 to 21 times playing speed) and stop at the end.
     bool mount(const std::string& path);
     void play();
     void stop();
     void rewind();
+    void fastForward();
+    /** Back to the start of the tape at once (no winding). */
+    void toStart();
+    /**
+     * Speed wobble: the playing speed varies by +/- `amplitude` (a fraction,
+     * VICE's default 0.005) at `hz` (default 3). 0 turns it off.
+     */
+    void setWobble(double amplitude, double hz) { m_wobbleAmp = amplitude; m_wobbleHz = hz; }
+    /** The clock `tick` counts (985248 Hz, a PAL C64, unless set). */
+    void setClockHz(double hz) { if (hz > 0) m_clockHz = hz; }
+    /** Where the tape is, in cycles of playing from its start. */
+    double tapePosition() const;
+    /** -1 rewinding, +1 fast forwarding, 0 otherwise. */
+    int winding() const { return m_wind; }
+    /** The tape is moving (the motor up to speed and not yet run down). */
+    bool tapeMoving() const { return m_running; }
 
     // Recording controls
     bool startRecord();
@@ -42,7 +64,11 @@ public:
      * the write line's half-waves. Cycles are those `tick` counts (the TED's
      * 1,773,447 Hz on a PAL Plus/4, as in VICE).
      */
-    void setHalfWaveMode(bool on, bool ntsc = false) { m_halfWave = on; m_tape.setRecordC16(on, ntsc); }
+    void setHalfWaveMode(bool on, bool ntsc = false) {
+        m_halfWave = on;
+        m_tape.setRecordC16(on, ntsc);
+        if (on) m_clockHz = ntsc ? 1789772.0 : 1773447.0;   // the TED's clock (VICE)
+    }
 
     // Wiring
     void setSenseLine(ISignalLine* line) { m_senseLine = line; }
@@ -55,6 +81,13 @@ public:
         if      (op == "play")       play();
         else if (op == "stop")       stop();
         else if (op == "rewind")     rewind();
+        else if (op == "ff" || op == "forward") fastForward();
+        else if (op == "start")      toStart();
+        else if (op.rfind("wobble", 0) == 0) {
+            double a = 0, f = 3;                // "wobble <percent> [hz]", "wobble off"
+            if (std::sscanf(op.c_str(), "wobble %lf %lf", &a, &f) < 1) a = 0;
+            setWobble(a / 100.0, f);
+        }
         else if (op == "record")     startRecord();
         else if (op == "stoprecord") stopRecord();
     }
@@ -72,8 +105,16 @@ public:
         if (n == "readPulse") m_readPulseLine = line;
     }
 
+    static constexpr uint64_t MOTOR_DELAY = 32000;   // VICE: start-up and run-down
+
 private:
     uint32_t nextHalfWave();
+    uint32_t nextPlayPulse();
+    uint64_t moveMotor(uint64_t cycles);
+    void wind(uint64_t cycles);
+    void seekTo(double pos);
+    void releaseButton();
+    double windRatio(double reelCycles) const;
 
     TapArchive m_tape;
     uint32_t   m_offset = 0;
@@ -92,6 +133,16 @@ private:
     uint64_t   m_writePulseStart = 0;
     bool       m_haveWriteEdge = false;   // a 0->1 edge seen since recording began
     uint64_t   m_totalCycles = 0;
+
+    bool       m_running = false;         // the tape moving
+    uint64_t   m_motorCount = 0;          // cycles since the line changed (start-up / run-down)
+    int        m_wind = 0;                // +1 fast forward, -1 rewind
+    double     m_windPos = 0;             // the position while winding, cycles of playing
+    double     m_playPos = 0;             // cycles of playing from the start to m_offset
+    double     m_tapeLength = 0;          // all of the tape, cycles of playing
+    double     m_clockHz = 985248.0;
+    double     m_wobbleAmp = 0.005, m_wobbleHz = 3.0;
+    double     m_wobblePhase = 0, m_wobbleRest = 0;
 
     ISignalLine* m_senseLine     = nullptr;
     ISignalLine* m_motorLine     = nullptr;

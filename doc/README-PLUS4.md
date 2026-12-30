@@ -187,5 +187,4 @@ is C2 low, 32 KB low and high). A cartridge's own C2 ROM takes precedence.
 
 ## Not yet emulated
 
-- Tape fast-forward/rewind timing, wobble and the motor's run-down delay (#549)
 - The Speedy freezer cartridge

@@ -12,6 +12,16 @@ The canonical version is defined in the `VERSION` file at the repository root.
 - Multi-SID tunes (v3/v4 `$7A`/`$7B`) get their second and third SIDs fitted at the header's addresses: the C64's `sid2` and new `sid3` slots (the SID's new `mix2` link; three SIDs at equal shares) or the C64 Ultimate's UltiSID 2 and socket 1.
 - RSID tunes run after a reset and boot to READY, in VICE `psiddrv.a65`'s environment (CIA 1 at 60 Hz, acknowledging handlers, `$01` from init and the data's end, the song in A/X/Y and 780-782); BASIC RSIDs are RUN.
 - Data loading into `$D000-$DFFF` goes into the RAM under the I/O area.
+### Commodore datasette: winding, wobble and the motor (#549)
+
+- Rewind and the new fast forward take time, at VICE's reel speeds (11-21 times playing speed), while the motor runs; `tape start` goes back at once.
+- The motor takes 32000 cycles to start the tape and runs down for 32000 after the line drops (VICE `MOTOR_DELAY`).
+- Playing speed wobbles by +/- 0.5% at 3 Hz (VICE's defaults; `tape wobble <percent> [hz]|off`).
+
+### C128/1571: raw MFM images and variable sector sizes (#544)
+
+- Raw `.img`/`.dsk` sector images of MFM disks, their geometry from their size (IBM 160/180/320/360 KB, Kaypro II/4), read and written back raw.
+- ImageDisk tracks with variable sector sizes (size code `$FF` and its table).
 
 ### C64 and VIC-20: paddles (#553)
 
