@@ -7,6 +7,11 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### Plus/4: the true 1541 answers (#546)
+
+- The Plus/4's 7501 port drives the serial bus through the drive's CIA-port interface, so `drives Drive8 mode true` reaches the true 1541 as well as mmsim's DOS-level drive: `LOAD"$",8` and fast-loaders work through its own DOS ROM.
+- 1541: VIA1 CA1 starts at the bus's ATN level at reset (`VIA6522::setCa1Level`), so the first ATN after power-on interrupts the drive even when the computer never asserted it before (the Plus/4; the C64 got away with it because its CIA starts with every line asserted).
+
 ### MEGA65: Amiga mouse, paddles, GeoRAM far writes, Ethernet debug (#558)
 
 - The control ports pass through the core's input stage (`mouse_input.vhdl`, `Mega65MouseInput`): pots sampled every 514 NTSC phi and de-jittered; `$D61B` enables or assumes Amiga mouse translation per port (quadrature counted into 1351-style pots, the right button on POTX as up, the 6 s release timeout) and reads back `mouse_debug`.

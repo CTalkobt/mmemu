@@ -72,7 +72,13 @@ public:
     }
     void setTed(Ted* ted) { m_ted = ted; }
     void setAcia(IOHandler* acia) { m_acia = acia; }
-    void setDrive(IecDrive* d) { m_drive = d; }
+    /** The serial bus's drive, on the same lines as a C64's CIA2 port A
+     *  (bits 3-5 out, a 1 pulling ATN/CLK/DATA low; bits 6/7 in): so the
+     *  true drive hears and answers too, not only the DOS-level one */
+    void setDrive(IecDrive* d) {
+        m_drive = d;
+        if (d) { d->setDdr(0x38); portChanged(); }
+    }
 
     /** The cartridge ROMs, C1 low/high (bank 2) and C2 low/high (bank 3),
      *  16 KB each; an empty one reads $FF (plus4cart.c c1lo/c1hi_read). */
@@ -175,8 +181,8 @@ private:
             uint8_t input = 0xFF;
             if (!m_tapeRead) input &= (uint8_t)~0x10;
             if (m_drive) {
-                if (!m_drive->clkLine())  input &= (uint8_t)~0x40;
-                if (!m_drive->dataLine()) input &= (uint8_t)~0x80;
+                const uint8_t bus = peek ? m_drive->peekPort() : m_drive->readPort();
+                input &= (uint8_t)(bus | 0x3F);
             }
             return (uint8_t)(((input & ~m_portDir) | (m_portData & m_portDir)) & 0xDF);
         }
@@ -192,8 +198,8 @@ private:
      *  line low (through a 7406), an input bit leaves it released. */
     void portChanged() {
         if (!m_drive) return;
-        uint8_t out = m_portData & m_portDir;
-        m_drive->setComputerLines(out & 0x04, out & 0x02, out & 0x01);
+        const uint8_t out = m_portData & m_portDir;
+        m_drive->writePort((uint8_t)((out & 0x04) << 1 | (out & 0x02) << 3 | (out & 0x01) << 5));
     }
 
     /** An I/O access at $FD00-$FF3F; false where the TED leaves it to the

@@ -126,3 +126,27 @@ TEST_CASE(p64_pulses_to_gcr_round_trip) {
                                    4, 0, 0, 0, 1, 2, 3, 4, 'D', 'O', 'N', 'E'};
     ASSERT(!p64::readPulses(badCrc, ht));
 }
+
+// The first ATN after power-on (#546): a computer whose port releases the
+// bus from the start (the Plus/4's 7501) still interrupts the drive, which
+// answers under ATN: its ATN service runs ($E85B-) and it holds DATA itself
+TEST_CASE(drive1541_first_atn_interrupts) {
+    Drive1541 d(8);
+    if (!d.romLoaded()) { printf("  (skipped: no 1541 DOS ROM)\n"); return; }
+    d.setClockHz(1000000);
+    d.setDdr(0x38);
+    d.writePort(0x00);                       // ATN, CLK, DATA released
+    d.reset();
+    for (int i = 0; i < 2000; ++i) d.tick(1000);   // DOS initialised (2 s)
+    ASSERT_EQ((int)(d.readPort() & 0xC0), 0xC0);
+    d.writePort(0x18);                       // ATN and CLK: a computer about to talk
+    bool service = false;
+    for (int i = 0; i < 5000 && !service; ++i) {
+        d.tick(1);
+        const uint32_t pc = d.cpu()->pc();
+        service = pc >= 0xE85B && pc < 0xE900;
+    }
+    ASSERT(service);
+    for (int i = 0; i < 100; ++i) d.tick(10);
+    ASSERT_EQ((int)(d.readPort() & 0x80), 0);      // DATA held low: present
+}
