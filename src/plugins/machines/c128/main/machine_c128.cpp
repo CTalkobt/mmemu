@@ -370,15 +370,27 @@ private:
             }
             case 0xDC00: dev(m_cia1, 0xDC00 | (addr & 0x0F)); break;
             case 0xDD00: dev(m_cia2, 0xDD00 | (addr & 0x0F)); break;
-            case 0xDE00: case 0xDF00:                       // I/O1, I/O2: the cartridge
-                if (portIo(addr, wr, peek, v)) break;      // the port's devices first; what they don't take goes on
+            case 0xDE00: case 0xDF00: {                     // I/O1, I/O2: the expansion port
+                // Every device on the port sees the access; where several
+                // drive a read (an REU's registers and a cartridge's I/O2)
+                // the bus has the AND of them (VICE's IO collision default)
+                bool driven = false;
+                uint8_t bus = 0xFF;
+                for (IOHandler* d : m_port) {
+                    if (!d) continue;
+                    if (wr) { d->ioWrite(this, addr, *wr); continue; }
+                    uint8_t dv = 0xFF;
+                    if (peek ? d->ioPeek(this, addr, &dv) : d->ioRead(this, addr, &dv)) { bus &= dv; driven = true; }
+                }
                 if (m_cart && !c64Mode()) {
                     uint8_t cv = 0xFF;
                     const bool drives = (addr & 0xFF00) == 0xDE00 ? m_cart->io1(addr, wr, peek, cv)
                                                                   : m_cart->io2(addr, wr, peek, cv);
-                    if (drives && !wr) v = cv;
+                    if (drives && !wr) { bus &= cv; driven = true; }
                 }
+                if (driven) v = bus;
                 break;
+            }
             default:                                        // $D700: open, or a SwiftLink there
                 portIo(addr, wr, peek, v);
                 break;

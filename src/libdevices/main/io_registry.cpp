@@ -151,6 +151,20 @@ IORegistry::~IORegistry() {
 }
 
 bool IORegistry::dispatchRead(IBus* bus, uint32_t addr, uint8_t* val) {
+    if (addr >= m_broadcastLo && addr <= m_broadcastHi) {
+        // The expansion port's I/O (a cartridge and an REU): every device
+        // sees the read; where several drive it the bus has the AND of them
+        // (VICE's IO collision default)
+        bool driven = false;
+        uint8_t acc = 0xFF;
+        for (auto* handler : handlersFor(addr)) {
+            if (handler->m_tickParked) catchUp(handler);
+            uint8_t v = 0xFF;
+            if (handler->ioRead(bus, addr, &v)) { acc &= v; driven = true; }
+        }
+        if (driven) *val = acc;
+        return driven;
+    }
     for (auto* handler : handlersFor(addr)) {
         if (handler->m_tickParked) catchUp(handler);
         if (handler->ioRead(bus, addr, val)) {
@@ -161,6 +175,16 @@ bool IORegistry::dispatchRead(IBus* bus, uint32_t addr, uint8_t* val) {
 }
 
 bool IORegistry::dispatchPeek(IBus* bus, uint32_t addr, uint8_t* val) {
+    if (addr >= m_broadcastLo && addr <= m_broadcastHi) {
+        bool driven = false;
+        uint8_t acc = 0xFF;
+        for (auto* handler : handlersFor(addr)) {
+            uint8_t v = 0xFF;
+            if (handler->ioPeek(bus, addr, &v)) { acc &= v; driven = true; }
+        }
+        if (driven) *val = acc;
+        return driven;
+    }
     for (auto* handler : handlersFor(addr)) {
         if (handler->ioPeek(bus, addr, val)) {
             return true;

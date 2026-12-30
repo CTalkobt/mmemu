@@ -92,7 +92,7 @@ Where a real cartridge and the Ultimate differ, mmsim follows the real one, as V
 
 **Saving.** `cartsave [file]` (CLI), Control > Save Cartridge... (GUI) or MCP `save_cartridge` saves the cartridge as the Ultimate's Save Cartridge does (`C64_CRT::save_crt`, `save_store`): the `.crt` (the one it came from, or another) with an EasyFlash's flash and a GMod2's EEPROM as they are now, and a Magic Desk Plus's `GAME.sram`/`GAME.eeprom` beside it. Each file is written whole under a temporary name before it replaces the old one. As on the Ultimate, an EasyFlash's EAPI is replaced at load by the Ultimate's (`software/6502/eapi.tas`, which writes the flash through `$DE09` = `$65`), and the image's own goes back into the saved file. The banks are copied through the 1 MB of flash at load (`auto_mirror`), so a save has every 8 KB bank that isn't erased, copies included. A GMod2 image without an EEPROM chip gets an erased 2 KB one. Ejecting or replacing a cartridge with unsaved changes warns (CLI, MCP) or asks whether to save (GUI); nothing is saved without being asked.
 
-Limitations: GMod2's flash is read-only. Zaxxon switches banks only on reads the PLA gives the cartridge. A cartridge's IO1/IO2 reads come before an REU's at the same address; writes to `$DE00-$DFFF` reach every device, as on the bus, and never the RAM underneath.
+Limitations: GMod2's flash is read-only. Zaxxon switches banks only on reads the PLA gives the cartridge. Every device on the expansion port sees each access to `$DE00-$DFFF`: writes reach them all (never the RAM underneath), and where a cartridge and an REU both drive a read the bus has the AND of the two, VICE's default for an I/O collision (#557).
 
 ### 2.4 VIC-II Bank Selection
 CIA2 Port A bits 1–0 (inverted) select which 16 KB window the VIC-II DMA engine sees:
@@ -232,7 +232,6 @@ It is the `reu` device plugin (`src/plugins/devices/reu/`), after VICE's `src/c6
 - **IRQ:** the REU's IRQ goes to the expansion port's /IRQ, which is the `expansion_irq` line of the machine's shared IRQ.
 
 Not modelled:
-- The REU's pass-through doesn't arbitrate with a cartridge that also uses I/O2: the cartridge answers first.
 
 ### 2.11 GeoRAM / NeoRAM
 The `port` slot also takes a GeoRAM (Berkeley Softworks' RAM expansion for GEOS), after VICE's `src/c64/cart/georam.c`:

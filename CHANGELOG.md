@@ -13,6 +13,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 - C64: CIA1 PA6/PA7 choose which control port's pots the SID reads, as the 4066 switches do (both: the smaller count; neither: `$FF`); a 1351 mouse fits in port 2 too.
 - VIC-20: the VIC's `$9008`/`$9009` read the paddles, `$FF` without.
 
+### C64, C128: an REU and a cartridge on I/O2 (#557)
+
+- Every device on the expansion port sees each read of `$DE00-$DFFF`; where an REU and a cartridge both drive it the bus has the AND of the two (VICE's I/O collision default). The C128 also gives every port device and the cartridge each write.
+
 ### C128: save the GMod2-C128 cartridge (#545)
 
 - `cartsave` writes a GMod2-C128's flash back as a type 5 `.crt` and its M93C86 EEPROM beside it as `NAME.eeprom` (read back when it's plugged in); the cartridge reports unsaved changes as the C64's do.

@@ -2586,3 +2586,32 @@ TEST_CASE(c64_reu_beside_cartridge) {
     delete desc;
     std::remove(ocean.c_str());
 }
+
+// An REU beside a cartridge that drives I/O2 too (#557): both drive a read
+// of $DF02 and the bus has the AND of them (VICE's IO collision default);
+// a write reaches both
+TEST_CASE(c64_reu_and_cartridge_io2_collide) {
+    ensureRegistriesAndLoad();
+    registerCrtFactory();
+    auto* desc = MachineRegistry::instance().createMachine("c64");
+    ASSERT(desc != nullptr);
+    std::string err;
+    ASSERT(desc->expansionSlot("port")->install("reu", "512K", err));
+    IBus* bus = desc->buses[0].bus;
+    std::vector<uint8_t> rom(0x2000, 0xFF);
+    rom[0x1F02] = 0xF0;                                                 // what I/O2 shows at $DF02
+    rom[0x1F1F] = 0x5A;
+    const auto epyx = writeTestCrt("epyx_reu", 10, {{0, 0x8000, rom}});
+    bool supported = false;
+    ICartridgeHandler* h = ImageLoaderRegistry::instance().attachCartridge(epyx, bus, desc, &supported);
+    ASSERT(h != nullptr);
+    desc->onReset(*desc);
+    bus->write8(0xDF02, 0x3C);                                          // the REU's C64 address low
+    EXPECT_EQ(bus->read8(0xDF02), 0x30);                                // $3C AND $F0
+    EXPECT_EQ(bus->read8(0xDF1F), 0x5A);                                // an unused REU register reads $FF
+    h->eject(bus);
+    ImageLoaderRegistry::instance().setActiveCartridge(bus, nullptr);
+    EXPECT_EQ(bus->read8(0xDF02), 0x3C);                                // the REU alone
+    delete desc;
+    std::remove(epyx.c_str());
+}
