@@ -266,6 +266,38 @@ TEST_CASE(c16_ram_mirrors) {
     delete m;
 }
 
+// The "ram" slot (#548): a C16 with 32K or 64K, a Plus/4 with 16K; the RAM
+// repeats through the map and BASIC counts what is there
+TEST_CASE(plus4_c16_ram_sizes) {
+    std::string err;
+    MachineDescriptor* m = plus4::create(plus4::Model::C16, false, &err);
+    if (!m) { printf("  (skipped: %s)\n", err.c_str()); return; }
+    auto* slot = m->expansionSlot("ram");
+    ASSERT(slot != nullptr);
+    ASSERT_EQ(slot->info(), std::string("ram (16K)"));
+    ASSERT(slot->install("ram", "32K", err));
+    ASSERT_EQ(slot->info(), std::string("ram (32K)"));
+    IBus* bus = m->buses[0].bus;
+    bus->write8(0xFF3F, 0);                                  // RAM in the upper half
+    bus->write8(0x2345, 0xA5);
+    ASSERT(bus->read8(0x6345) != 0xA5);                      // 32K: $4000 is its own
+    ASSERT(bus->read8(0xA345) == 0xA5);                      // ... $8000 is $0000 again
+    ASSERT(slot->install("ram", "32K", err));                // powers on: ROM back
+    run(m, 6000000);
+    ASSERT(screenHas(m, "28661 BYTES FREE"));
+    ASSERT(slot->install("ram", "64K", err));
+    run(m, 6000000);
+    ASSERT(screenHas(m, "60671 BYTES FREE"));
+    ASSERT(!slot->install("ram", "4K", err));
+    ASSERT(!slot->install("", "", err));
+    delete m;
+    m = plus4::create(plus4::Model::Plus4, false, &err);
+    ASSERT(m->expansionSlot("ram")->install("ram", "16K", err));
+    run(m, 6000000);
+    ASSERT(screenHas(m, "12277 BYTES FREE"));
+    delete m;
+}
+
 // The C116 is a C16 in a smaller case: 16 KB, no ACIA, boots to READY
 TEST_CASE(c116_boots_as_c16) {
     std::string err;

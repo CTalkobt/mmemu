@@ -13,6 +13,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 - C64: CIA1 PA6/PA7 choose which control port's pots the SID reads, as the 4066 switches do (both: the smaller count; neither: `$FF`); a 1351 mouse fits in port 2 too.
 - VIC-20: the VIC's `$9008`/`$9009` read the paddles, `$FF` without.
 
+### Plus/4, C16, C116: RAM size (#548)
+
+- A `ram` slot: 16K, 32K or 64K on any TED machine, repeating through the map as VICE's `RamSize`; a change powers the machine on.
+
 ### C64 and VIC-20: joysticks on the keyboard's column lines (#554)
 
 - A joystick sharing the keyboard's column lines selects the columns it holds low (C64 port 2 on CIA1 port A; VIC-20 right on VIA2 PB7): keys held there show though the program selects none. `IPortDevice::addPull` gives a port device the other devices on its lines.

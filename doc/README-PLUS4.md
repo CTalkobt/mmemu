@@ -22,6 +22,12 @@ smaller case with a rubber keyboard (VICE models it as the C16). The CPU runs si
 TED fetches the display and stalls on bad lines and attribute lines, as on
 the real machine.
 
+**RAM size**: the `ram` expansion slot fits 16K, 32K or 64K on any of them
+(`expansion ram ram 32K`; VICE's `RamSize`). The RAM repeats through the
+64K map (32K: `$8000` is `$0000` again), and a change powers the machine on,
+so BASIC counts it: 12277, 28661 or 60671 bytes free. (No TED machine had
+4 KB; VICE offers none either.)
+
 ## Memory map
 
 | Range | Contents |
@@ -174,4 +180,3 @@ Multi Cart, the 1 MB cartridge, Speedy) are refused.
 
 - Tape fast-forward/rewind timing, wobble and the motor's run-down delay (#549)
 - Bank-switching cartridges (Magic Cart, Multi Cart, 1 MB, Speedy) and the internal C2 ROMs (#547)
-- The 4 KB / 32 KB RAM variants (#548)

@@ -109,6 +109,9 @@ public:
     }
 
     uint8_t ramByte(uint16_t addr) const { return m_ram[addr & m_ramMask]; }
+    /** 16, 32 or 64 KB (VICE's RamSize): the RAM repeats through the 64K map. */
+    void setRamKb(int kb) { m_ramMask = (uint16_t)(kb * 1024 - 1); }
+    int ramKb() const { return (m_ramMask + 1) / 1024; }
     /** What the TED sees: RAM, or ROM in the current banking (character data from ROM). */
     uint8_t tedFetch(uint16_t addr, bool fromRom) {
         if (fromRom && addr >= 0x8000) return romRead(addr);
@@ -580,6 +583,30 @@ MachineDescriptor* create(Model model, bool ntsc, std::string* err) {
         io->resetAll();
         cpu->reset();
     };
+
+    // The RAM fitted: 16 KB (C16, C116), 32 KB (the C232 prototype; an
+    // upgraded C16) or 64 KB (Plus/4, a C16 with a 64K board), repeating
+    // through the map as VICE's RamSize. Changing it powers the machine on.
+    {
+        MachineDescriptor::ExpansionSlot s;
+        s.name = "ram";
+        s.description = "The RAM fitted: 16K, 32K or 64K (it repeats through the 64K map); a change powers the machine on";
+        s.devices = {{"ram", "RAM: 16K (C16/C116), 32K, 64K (Plus/4)", {"16K", "32K", "64K"},
+                      model == Model::Plus4 ? "64K" : "16K"}};
+        s.canEmpty = false;
+        MachineDescriptor* self = desc;
+        s.install = [bus, self](const std::string& device, const std::string& option, std::string& err) {
+            if (device != "ram") { err = "the slot's device is ram (16K, 32K, 64K)"; return false; }
+            const uint64_t bytes = MachineDescriptor::parseMemorySize(option.empty() ? "64K" : option);
+            if (bytes != 16384 && bytes != 32768 && bytes != 65536) { err = "16K, 32K or 64K"; return false; }
+            bus->setRamKb((int)(bytes / 1024));
+            bus->powerOn();
+            if (self->onReset) self->onReset(*self);
+            return true;
+        };
+        s.info = [bus]() { return "ram (" + std::to_string(bus->ramKb()) + "K)"; };
+        desc->expansionSlots.push_back(std::move(s));
+    }
 
     // The CPU runs at the TED's single clock (half speed) while it says so
     // and loses the cycles TED takes for DMA; time is counted in TED cycles.
