@@ -8,7 +8,7 @@ The MEGA65 is a modern, high-end 8-bit computer that is highly compatible with t
 
 - **CPU**: 45GS02 (running at 40 MHz in Fast mode).
 - **Video**: VIC-IV (compatible with VIC-II and VIC-III, supports Full Colour Mode and 80-column text).
-- **Audio**: Dual SID (6581/8580 compatible).
+- **Audio**: four SIDs (6581/8580), the OPL2 FM chip and four channels of audio DMA.
 - **RAM**: 384 KB Chip RAM, expandable to 128 MB Attic RAM.
 - **I/O**:
   - Dual CIA 6526 for legacy C64 compatibility.
@@ -63,7 +63,7 @@ The VIC-IV supports traditional C64 modes plus advanced features:
 The F018B handles high-speed memory transfers within the 28-bit address space:
 - **Copy**, **Fill**, **Swap**, and **Mix** operations.
 - Fractional step sizes for non-contiguous transfers.
-- Overlap-safe copying (automatic backward copy when source and destination overlap).
+- Each address steps up or down, as the job's direction bits say (F018A command bits 4/5, F018B bank bit 6). A downwards job starts at its address and goes down from there, wrapping within its megabyte as in gs4510.vhdl (#576), so a `memmove` that overlaps upwards copies from its last byte. The DMA doesn't reverse a job by itself: the program chooses the direction.
 - Enhanced DMA mode with extended option lists.
 
 ### 4.3 Math Accelerator
@@ -118,7 +118,7 @@ The MEGA65 includes a privileged hypervisor mode implemented in the 45GS02 CPU:
   - The first push, the top byte, is never written: SP drops by 4, but that stack byte keeps what was there (a byte left by `PHA`/`PLA` shows up as the top byte). The VHDL's memory process has no write data for that state.
   - So on a real MEGA65 a far `RTS` doesn't return to its far `JSR`. An address with bit 31 set is virtual: it is looked up in the four page registers `$D660-$D66F` (logical and physical page each), and a miss traps to the hypervisor (trap `$41`). `$D65D-$D65F` show the current page.
 - Writing `$D67F` exits hypervisor mode and restores user-mode state.
-- **RAM over a reset**: a reset keeps RAM, as a real MEGA65 does (a program sees what an earlier one left); only the ROM image at `$20000` is restored.
+- **RAM over a reset**: a reset keeps RAM, as a real MEGA65 does (a program sees what an earlier one left); only what the machine loaded at power-on is written back: the ROM image at `$20000` and the flash utility (`mflash.prg` or its stand-in) and freezer in bank 5 (#574). HYPPO runs the flash utility at `$50000` on its first boot after a reset, so a program that used bank 5 would otherwise be run instead of booting to READY.
 
 The machine factory searches for `HICKUP.M65` in the `hyppo` paths of `machines/mega65.json` (`roms/mega65/`, the current directory, `~/.local/share/mmsim/`); `importmega65` extracts it from an installed xemu. If not found, the machine falls back to the standard C64 reset vector.
 
@@ -358,7 +358,7 @@ Debug features (ethernet.vhdl):
 
 ## 5. Development Status in mmsim
 
-The MEGA65 implementation includes the **45GS02 CPU** with hypervisor support, **VIC-IV** video (VIC-II/III/IV modes, FCM, NCM), **F018B DMA**, **MAP MMU**, **Math Accelerator**, dual SID, dual CIA, the **hardware keyboard scanner** and virtual keys, **buffered UARTs**, and **HYPPO hypervisor ROM** loading. Integration testing and further peripheral work is ongoing.
+The MEGA65 implementation includes the **45GS02 CPU** with hypervisor support, **VIC-IV** video (VIC-II/III/IV modes, FCM, NCM), **F018B DMA**, **MAP MMU**, **Math Accelerator**, four SIDs, the OPL2, audio DMA, dual CIA, the **hardware keyboard scanner** and virtual keys, **buffered UARTs**, and **HYPPO hypervisor ROM** loading. Integration testing and further peripheral work is ongoing.
 
 The keyboard registers, `$D67D`, the flat 32-bit jumps, the buffered UARTs, the divider and the raster frame were checked against mega65-core's VHDL (`c65uart.vhdl`, `matrix_to_ascii.vhdl`, `iomapper.vhdl`, `gs4510.vhdl`, `buffereduart.vhdl`, `fast_divide.vhdl`, `viciv.vhdl`) and cc45's hardware runs: `src/plugins/machines/mega65/test/test_mega65_io_accuracy.cpp`, `src/plugins/devices/vic4/test/test_vic4.cpp`.
 

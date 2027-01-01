@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: bank 5 restored at each reset (#574)
+
+- A reset writes back what the machine loaded at power-on into bank 5 (the flash utility, `mflash.prg` or its stand-in, and the freezer), as it already did for the ROM at `$20000`. HYPPO's first-boot flag runs the flash utility at `$50000` again after a reset, so a program that had used bank 5 had its own data run instead of booting to READY.
+
 ### MEGA65: downwards DMA jobs (#576)
 
 - An F018B (or F018A) DMA job that steps its source or destination down now goes down from the job's address. The second byte used to land 16 MB up, so an overlapping `memmove` copied from its last byte (cc45's `dma_mem.s45`) left all but one byte unchanged. As in gs4510.vhdl, the address wraps within its megabyte while it steps.
