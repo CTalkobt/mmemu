@@ -1332,3 +1332,62 @@ TEST_CASE(f018b_line_mode_y_card_after_its_last_row) {
     ASSERT_EQ(f.sparseBus.read8(0x4A03), 0xAA);
     ASSERT_NE(f.sparseBus.read8(0x4043), 0xAA);     // (no row 8 in the same card)
 }
+
+// #576: an overlapping memmove one byte up, copied downwards from the last
+// byte (cc45's dma_mem.s45 job: $0B $80 0 $81 0 $00, command $30, bank
+// byte $80, through $D705). gs4510.vhdl subtracts the step from the 28.8
+// address, so the addresses go down from the job's start.
+TEST_CASE(f018b_downwards_overlapping_copy) {
+    F018bFixture f;
+    const uint32_t buf = 0x8000;
+    const int len = 300;
+    for (int i = 0; i < len + 1; ++i) f.sparseBus.write8(buf + i, (uint8_t)(i * 7 + 1));
+    f.sparseBus.write8(buf - 1, 0x5A);
+    const uint32_t src = buf + len - 1, dst = buf + len;
+
+    const uint32_t list = 0x1000;
+    const uint8_t job[] = {
+        0x0B, 0x80, 0x00, 0x81, 0x00, 0x00,               // F018B, MB 0/0
+        0x30, len & 0xFF, len >> 8,                       // COPY, both down
+        (uint8_t)src, (uint8_t)(src >> 8), 0x80,          // src, I/O bit
+        (uint8_t)dst, (uint8_t)(dst >> 8), 0x80,          // dst, I/O bit
+        0x00, 0x00, 0x00                                  // sub-command, modulo
+    };
+    for (size_t i = 0; i < sizeof(job); ++i) f.sparseBus.write8(list + i, job[i]);
+
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD701, (list >> 8) & 0xFF));
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD702, 0x00));
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD705, list & 0xFF));
+    for (int i = 0; i < len + 50 && f.dma.isHaltRequested(); ++i) f.dma.tick(1);
+    ASSERT(!f.dma.isHaltRequested());
+
+    ASSERT_EQ((int)f.sparseBus.read8(buf), 1);            // untouched
+    for (int i = 0; i < len; ++i)
+        ASSERT_EQ((int)f.sparseBus.read8(buf + 1 + i), (int)(uint8_t)(i * 7 + 1));
+    // nothing written past the bottom of the range
+    ASSERT_EQ((int)f.sparseBus.read8(buf - 1), 0x5A);
+}
+
+// gs4510.vhdl keeps the megabyte part of the address (35..28) while it
+// steps, unless option $01 or $D703 bit 1 lets it cross: a copy down from
+// the bottom of a megabyte wraps to its top.
+TEST_CASE(f018b_downwards_copy_wraps_within_megabyte) {
+    F018bFixture f;
+    f.sparseBus.write8(0x00000, 0x11);
+    f.sparseBus.write8(0xFFFFF, 0x22);
+    const uint32_t list = 0x1000;
+    const uint8_t job[] = {
+        0x0B, 0x00,
+        0x10, 0x02, 0x00,                                 // COPY, source down, 2
+        0x00, 0x00, 0x00,                                 // src $00000
+        0x00, 0x40, 0x00,                                 // dst $04000
+        0x00, 0x00, 0x00
+    };
+    for (size_t i = 0; i < sizeof(job); ++i) f.sparseBus.write8(list + i, job[i]);
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD701, (list >> 8) & 0xFF));
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD702, 0x00));
+    ASSERT(f.dma.ioWrite(&f.flatBus, 0xD705, list & 0xFF));
+    for (int i = 0; i < 50 && f.dma.isHaltRequested(); ++i) f.dma.tick(1);
+    ASSERT_EQ((int)f.sparseBus.read8(0x4000), 0x11);
+    ASSERT_EQ((int)f.sparseBus.read8(0x4001), 0x22);
+}

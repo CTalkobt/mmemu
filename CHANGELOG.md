@@ -7,6 +7,10 @@ The canonical version is defined in the `VERSION` file at the repository root.
 
 ## [0.4.0] - Unreleased
 
+### MEGA65: downwards DMA jobs (#576)
+
+- An F018B (or F018A) DMA job that steps its source or destination down now goes down from the job's address. The second byte used to land 16 MB up, so an overlapping `memmove` copied from its last byte (cc45's `dma_mem.s45`) left all but one byte unchanged. As in gs4510.vhdl, the address wraps within its megabyte while it steps.
+
 ### Serial monitor: runs the machine and reports stops (#571), 28-bit addresses (#570)
 
 - The serial monitor server runs the machine while the client lets it, as the MEGA65's monitor does: `T0` runs it (in real time unless `--speed max`), `T1`/`T2` stop it, a bare `T` steps one instruction. A breakpoint or write watch hit stops it and prints `!` and the registers, unprompted. `!` resets the machine. Each client starts with it stopped.
