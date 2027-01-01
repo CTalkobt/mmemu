@@ -30,7 +30,7 @@ CPU cores: 6502/6510/65C02, 45GS02, 65816, 6801/6803, 6809/HD6309, Z80, 8085, SM
 
 - **`make -j 12 all`** — CLI, GUI, MCP and all plugins (~70 `.so` in `lib/`).
 - **`make cli` / `gui` / `mcp`** — `bin/mmemu-cli`, `bin/mmemu-gui` (wxWidgets, SDL2, ALSA), `bin/mmemu-mcp`.
-- **`make -j 12 test`** — unit tests (**2253**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`, `test-monitor`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
+- **`make -j 12 test`** — unit tests (**2256**, `bin/mmemu-test`) plus `test-mega65`, `test-mcp`, `test-gdb`, `test-monitor`. The full run takes **over 10 minutes**: run it in the background, not as a foreground command with the default timeout.
 - **`make test-mega65`** — 45GS02 cross-validation (needs `ca45`). **`make test-mcp`**, **`make test-gdb`**, **`make test-monitor`** (serial and VICE monitor servers).
 - **`make man`** — man pages from the Markdown docs (`pandoc`; docs are read as GitHub Markdown).
 - **`make clean`**, **`make serve`**.
@@ -188,9 +188,9 @@ Run from the repository directory: copies under `~/.local/share/mmsim/machines/`
 
 ---
 
-## Current State (2026-12-17)
+## Current State (2027-01-01)
 
-- Build clean; 2253/2253 unit tests, MCP, GDB (6502, 45GS02, SM83, 8085) and serial/VICE monitor suites pass.
-- Recent work: VIC-IV text modes through the raster rewrite buffer and a per-pixel source report in `IVideoInspect` (#467); GDB server step/continue through the machine's scheduler, real-time continue, machine switches, IDE fixes and protocol fixes (#438-#453); serial/VICE monitors follow machine switches and step the whole machine (#459, #465); GUI `-i`/`-t` wait for READY on the Commodore machines (#455, #468); 45GS02 timing and interrupts from a GHDL run of gs4510.vhdl (#2); MEGA65 Ethernet, F011 format, GeoRAM, OPL2, VDC simulation, audio DMA (#423-#434).
-- Open: leftovers #355 (CoCo 1/2, Dragon), #356 (CoCo 3/6309), #358 (Model 100), #372 (TRS-80); new machines #397-#410 (8-bit consoles), #413 (LOBO Max-80), #425 (C64 Ultimate).
+- Build clean; 2256/2256 unit tests (in a worktree, `validate_all_plugins` needs the local-only ROMs under `roms/`, such as the Apple IIc's), MCP, GDB (6502, 45GS02, SM83, 8085) and serial/VICE monitor suites pass.
+- Recent work: the C64 Ultimate (`c64u`: turbo, SIDs, REU/GeoRAM, drives A/B, command interface with network, HTTP(S) and Software IEC targets; #425); true 1541, 1541-II, 1571 and 1581 drives with the 6522 shift register, speed-zone read/write clocks, MFM images and the parallel cable (#552); the Commodore gap list (#542-#555: C128 light pen and C64 cartridges, Plus/4 cartridges and RAM size, PET drives 9-15, paddles, datasette timing, multi-SID player, REU plus I/O2 cartridge); MEGA65 speed for real time, lazy device ticks and the debugger's execution history (#490); CLI `run ready`, `--run`, `--steps`/`--screenshot`/`--dumpmem` (#522, #523); the serial monitor runs the machine and takes 28-bit addresses (#570, #571); MEGA65 bank 5 restored at reset (#574) and downwards DMA jobs (#576).
+- Open: leftovers #355 (CoCo 1/2, Dragon), #356 (CoCo 3/6309), #358 (Model 100), #372 (TRS-80); new machines #397-#410 (8-bit consoles), #413 (LOBO Max-80); #556 (transistor-level 6581, deferred).
 - No GitHub release has been published yet.

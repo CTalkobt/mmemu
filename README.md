@@ -46,7 +46,7 @@ A single plugin module can provide multiple resources, which are automatically r
 
 ## 3. Supported Machines
 
-**mmsim** currently supports several 8-bit machine presets from the Commodore family:
+**mmsim** has 99 machine presets in 19 families; `echo list | bin/mmemu-cli` lists them. Each family has its own page under `doc/`.
 
 ### Commodore VIC-20
 - **Profiles**: `vic20`, `vic20+3k`, `vic20+8k`, `vic20+16k`, `vic20+32k`.
@@ -55,7 +55,19 @@ A single plugin module can provide multiple resources, which are automatically r
 
 ### Commodore 64
 - **Profile**: `c64`.
-- **Hardware**: MOS 6510 CPU, 6567/6569 VIC-II Video, 6581 SID Sound, dual 6526 CIAs, PLA banking, keyboard matrix.
+- **Hardware**: MOS 6510 CPU, 6567/6569 VIC-II Video, 6581 SID Sound, dual 6526 CIAs, PLA banking, keyboard matrix, datasette, cartridges (banked, freezer and flash types), REU, paddles and mice. Drives are mmsim's own DOS or true 1541, 1541-II, 1571 and 1581 drives (with the parallel cable). See `doc/README-C64.md` and `doc/README-1541.md`.
+
+### Commodore 64 Ultimate
+- **Profile**: `c64u`.
+- **Hardware**: the C64 plus the Ultimate's additions: turbo modes, UltiSID and socket SIDs with stereo panning, its REU and GeoRAM, drives A and B (true 1541/1571/1581 or the Ultimate's DOS), and the command interface with its network, HTTP(S) and Software IEC targets. See `doc/README-C64U.md`.
+
+### MEGA65
+- **Profiles**: `mega65`, `rawMega65`, `rawMega65_io`.
+- **Hardware**: 45GS02 CPU (1, 2, 3.5 and 40.5 MHz, timed from a simulation of gs4510.vhdl), VIC-IV (VIC-II/III/IV modes, FCM, NCM, the raster rewrite buffer), four SIDs, OPL2, audio DMA, two CIAs, F018B DMA, MAP MMU, the math accelerator, the F011 floppy controller and SD card, the keyboard scanner and virtual keys, buffered UARTs, Ethernet, GeoRAM and the VDC simulation. It boots through the HYPPO hypervisor as the hardware does. See `doc/README-MEGA65.md`.
+
+### Commander X16
+- **Profile**: `x16`.
+- **Hardware**: WDC 65C02 at 8 MHz, VERA video and sound, YM2151, two 65C22 VIAs, the I2C system management controller and RTC, SD card, after x16-emulator. See `doc/README-X16.md`.
 - **Symbols**: Standard KERNAL jump table symbols are auto-loaded from `roms/c64/kernal.sym`.
 
 ### Commodore 128
@@ -72,11 +84,11 @@ A single plugin module can provide multiple resources, which are automatically r
 - **Hardware**: 7501/8501 CPU, MOS 7360/8360 TED video/sound/timers, ROM banking (BASIC 3.5, KERNAL, 3-plus-1), keyboard matrix, two joysticks, IEC drive on unit 8, 1531 datasette, 6551 ACIA (Plus/4). See `doc/README-PLUS4.md`.
 
 ### Apple II
-- **Profiles**: `apple2` (Integer BASIC), `apple2plus` (Applesoft), `apple2e` (128 KB, 80 columns), `apple2e-enhanced` (65C02), `apple2c` (Apple //c; its ROM is downloaded separately, see `doc/README-APPLE2.md`).
+- **Profiles**: `apple2` (Integer BASIC), `apple2plus` (Applesoft), `apple2e` (128 KB, 80 columns), `apple2e-enhanced` (65C02), `apple2c` (Apple //c; its ROM is downloaded separately, see `doc/README-APPLE2.md`), `apple2gs` and `apple2gs-rom03` (Apple IIgs, 65816).
 - **Hardware**: MOS 6502 at 1.02 MHz, 48 KB RAM and a 16 KB language card, the soft switches, keyboard latch, speaker, paddles and buttons, the floating bus, the IIe's 64 KB aux RAM, 80 columns and double hi-res, the NTSC video (text, lo-res, hi-res, mixed) and the Disk II (slot 6, two drives, `.dsk`/`.do`/`.po`/`.nib`/`.woz`, read and write) after AppleWin. See `doc/README-APPLE2.md`.
 
 ### BBC Micro
-- **Profiles**: `bbca` (Model A, 16 KB), `bbcb` (Model B, OS 1.20, DFS, BASIC 2), `bbcb-6502` (with the 6502 Second Processor on the Tube), `electron` (Acorn Electron, after Elkulator; see `doc/README-ELECTRON.md`).
+- **Profiles**: `bbca` (Model A, 16 KB), `bbcb` (Model B, OS 1.20, DFS, BASIC 2), `bbcb-6502`, `bbcb-z80`, `bbcb-6809`, `bbcb-arm` (with a Second Processor on the Tube), `electron` (Acorn Electron, after Elkulator; see `doc/README-ELECTRON.md`).
 - **Hardware**: MOS 6502 at 2 MHz, 32 KB RAM, sideways ROMs, the 6845, video ULA and SAA5050 teletext (Modes 0-7), the System and User VIAs, the keyboard matrix on the slow data bus, the SN76489, the 1 MHz bus, the 8271 with Acorn DFS and `.ssd`/`.dsd` discs, UEF cassettes and the ADC (analogue joysticks), after b-em. See `doc/README-BBC.md`.
 
 ### ZX Spectrum
@@ -88,9 +100,33 @@ A single plugin module can provide multiple resources, which are automatically r
 - **Hardware**: MOS 6507 CPU, TIA video/sound/inputs, RIOT 6532 (RAM, ports, timer), two joysticks, the console switches, bank-switched cartridges (`.a26`/`.bin`: 2K, 4K, F8/F6/F4 with or without Superchip RAM, E0, 3F, FA). See `doc/README-A2600.md`.
 
 ### Nintendo Game Boy
-- **Profiles**: `gameboy` (also `dmg`).
+- **Profiles**: `gameboy` (also `dmg`), `gameboycolor` (also `gbc`, `cgb`).
 - **Hardware**: Sharp SM83 CPU at 4.19 MHz, the DMG PPU (160x144, four shades), APU, timer, OAM DMA, joypad, serial port; cartridges (`.gb`: ROM only, MBC1, MBC2, MBC3 with its clock, MBC5) with battery saves beside the ROM, after Mesen2. The SM83 has full debugger support (registers, step, breakpoints, watchpoints, trace, disassembly with CB opcodes). See `doc/README-GAMEBOY.md`.
 - **Symbols**: The hardware registers (`LCDC`, `LY`, `IE`, ...) are auto-loaded from `roms/gameboy/hardware.sym`.
+
+### Atari 8-bit
+- **Profiles**: `atari800`, `atari800xl`, `atari65xe`, each with a `-pal` variant.
+- **Hardware**: 6502 at 1.79 MHz (PAL 1.77 MHz), ANTIC, GTIA, POKEY, 6520 PIA. See `doc/README-ATARI.md`.
+
+### Nintendo NES and SNES
+- **Profiles**: `nes`, `famicom`, `snes`, `superfamicom`.
+- **Hardware**: the NES's 2A03, PPU, APU and mappers; the SNES's 65816, PPU, DMA/HDMA, SPC700 sound and the Super Game Boy; after Mesen2. See `doc/README-NES.md` and `doc/README-SNES.md`.
+
+### Tandy TRS-80 Model I, III, 4 and 4P
+- **Profiles**: `trs80m1`, `trs80m1l1`, `trs80m3`, `trs80m4`, `trs80m4p`.
+- **Hardware**: Z80, the WD17xx floppy controllers (FD1771, FD1793), Level I/II BASIC and the Expansion Interface. See `doc/README-TRS80.md`.
+
+### Tandy Color Computer, Dragon, MC-10 and Matra Alice
+- **Profiles**: `coco`, `coco1`, `coco2`, `coco2b`, `coco3`, `coco3h` (HD6309), `coco3p`, `cocopal`; `dragon32`, `dragon64`, `dragon200e`, `dragonpro`, `tano`; `mc10`, `mc10-4k`, `alice`, `alice32`, `alice90`.
+- **Hardware**: MC6809E (or HD6309), MC6883 SAM / GIME, MC6847 VDG, MC6821 PIAs, the Dragon's disk cartridges; the MC-10 and Alice on the MC6803 (the Alice 32/90 with the EF9345), after XRoar. See `doc/README-COCO.md`, `doc/README-DRAGON.md` and `doc/README-MC10.md`.
+
+### Tandy Model 100 family
+- **Profiles**: `model100` (also `m100`), `model102`, `model200`, `kc85`, `pc8201`, `pc8201a`, `m10`.
+- **Hardware**: the 8085 and the Kyocera portables' LCD, keyboard, RTC, sound and serial chips, after VirtualT. See `doc/README-M100.md`.
+
+### Raw CPUs
+- **Profiles**: `raw6502`, `raw6510`, `raw65816`, `raw6803`, `raw6809`, `raw6309`, `raw8085`, `rawz80`, `rawarm`, `rawMega65`.
+- A CPU and flat RAM, for working on code with no machine around it.
 
 ---
 
@@ -334,7 +370,7 @@ The **45GS02 test suite** uses **ca45**, a cross-assembler for the 45GS02 CPU:
 ```bash
 make all      # Build everything
 make man      # Generate man pages
-make test     # Build and run the test suite (161+ tests)
+make -j 12 test   # Build and run the test suite (2200+ unit tests plus the MCP, GDB and monitor suites)
 ```
 
 ---
