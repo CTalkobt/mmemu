@@ -496,8 +496,13 @@ void F018bDmaDevice::tickOneByte() {
     // A copy or fill byte waits while an audio DMA fetch is in flight
     if ((m_currentOp == DMA_COPY || m_currentOp == DMA_FILL) && m_audioBusy && m_audioBusy()) return;
 
-    uint32_t srcAddr = m_srcBase + (m_srcAccum >> 8);
-    uint32_t dstAddr = m_dstBase + (m_dstAccum >> 8);
+    // gs4510.vhdl steps the whole 28.8 address (dmagic_src_addr +/- skip)
+    // but keeps its megabyte part (35..28): the offset wraps within the
+    // job's megabyte. The accumulator is the signed distance travelled, in
+    // 256ths: a downwards job takes it below 0, and its two's complement
+    // wraps the same way (#576).
+    uint32_t srcAddr = (m_srcBase & 0x0FF00000) | ((m_srcBase + (m_srcAccum >> 8)) & 0x000FFFFF);
+    uint32_t dstAddr = (m_dstBase & 0x0FF00000) | ((m_dstBase + (m_dstAccum >> 8)) & 0x000FFFFF);
 
     switch (m_currentOp) {
         case DMA_COPY: {
